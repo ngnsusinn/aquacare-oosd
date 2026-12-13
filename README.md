@@ -160,6 +160,6 @@ aquacare-oosd/
 | 3 | Trần Hồng Sơn | 060206012202 | Thành viên |
 | 4 | Trần Duy Tân | 083206003584 | Thành viên |
 | 5 | Nguyễn Sun Sin | 054206005638 | Thành viên |
-| 6 | Nguyễn Phúc Cẩm Tú | 070306003130 | Thành viên (chỉ học môn OOSD, không học môn Kiểm chứng phần mềm) |
+| 6 | Nguyễn Phúc Cẩm Tú | 070306003130 | Thành viên |
 
 Việc gán vai trò `M2`–`M6` cho từng người sẽ được chốt ở buổi Sprint Planning đầu tiên và cập nhật đồng thời vào bảng này và [`docs/RACI-matrix.md`](./docs/RACI-matrix.md).
