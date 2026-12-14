@@ -1,0 +1,226 @@
+name: CI Build & Contract Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+      - 'sprint-*'
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  REDOCLY_CLI_VERSION: '1.25.0'
+  ASYNCAPI_CLI_VERSION: '6.3.1'
+
+jobs:
+  validate-openapi:
+    name: Validate OpenAPI
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Cache Redocly CLI
+        id: cache-redocly
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/aquacare-ci/redocly
+          key: ${{ runner.os }}-redocly-${{ env.REDOCLY_CLI_VERSION }}
+
+      - name: Install Redocly CLI
+        if: steps.cache-redocly.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/aquacare-ci/redocly
+          npm install --prefix ~/.cache/aquacare-ci/redocly --no-audit --no-fund "@redocly/cli@${REDOCLY_CLI_VERSION}"
+
+      - name: Lint contracts/openapi.yaml
+        run: ~/.cache/aquacare-ci/redocly/node_modules/.bin/redocly lint contracts/openapi.yaml
+
+  validate-asyncapi:
+    name: Validate AsyncAPI
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Cache AsyncAPI CLI
+        id: cache-asyncapi
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/aquacare-ci/asyncapi
+          key: ${{ runner.os }}-asyncapi-${{ env.ASYNCAPI_CLI_VERSION }}
+
+      - name: Install AsyncAPI CLI
+        if: steps.cache-asyncapi.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/aquacare-ci/asyncapi
+          npm install --prefix ~/.cache/aquacare-ci/asyncapi --no-audit --no-fund "@asyncapi/cli@${ASYNCAPI_CLI_VERSION}"
+
+      - name: Validate contracts/asyncapi.yaml
+        env:
+          CI: 'true'
+        run: ~/.cache/aquacare-ci/asyncapi/node_modules/.bin/asyncapi validate contracts/asyncapi.yaml
+
+  build-services:
+    name: Build Service (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - svc-identity
+          - svc-pond-config
+          - svc-iot-device
+          - svc-feeding-vision
+          - svc-ai-rag
+          - svc-commerce-ops
+          - svc-notification
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check service Dockerfile
+        id: check
+        run: |
+          SVC_DIR="services/${{ matrix.service }}"
+          if [ -f "${SVC_DIR}/Dockerfile" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [ -d "${SVC_DIR}" ] && find "${SVC_DIR}" -mindepth 1 -maxdepth 2 \
+            ! -name 'README.md' ! -name '.gitkeep' | grep -q .; then
+            echo "::error::Directory ${SVC_DIR} contains source files but is missing Dockerfile."
+            exit 1
+          else
+            echo "::notice::${SVC_DIR}/Dockerfile does not exist yet — skipping Docker build."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.check.outputs.exists == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (${{ matrix.service }})
+        if: steps.check.outputs.exists == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./services/${{ matrix.service }}
+          file: ./services/${{ matrix.service }}/Dockerfile
+          build-contexts: |
+            contracts=./contracts
+          push: false
+          load: false
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=service-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=service-${{ matrix.service }}
+
+  build-web:
+    name: Build Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect web application directory
+        id: check
+        run: |
+          if [ -d "web-app" ]; then
+            WEB_DIR="web-app"
+          elif [ -d "web" ]; then
+            WEB_DIR="web"
+          else
+            WEB_DIR=""
+          fi
+
+          if [ -z "${WEB_DIR}" ]; then
+            echo "::notice::web-app/ directory does not exist yet — skipping web build."
+            echo "has_package=false" >> "$GITHUB_OUTPUT"
+            echo "has_dockerfile=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "web_dir=${WEB_DIR}" >> "$GITHUB_OUTPUT"
+
+          HAS_PKG=false
+          HAS_DOCKERFILE=false
+          [ -f "${WEB_DIR}/package.json" ] && HAS_PKG=true
+          [ -f "${WEB_DIR}/Dockerfile" ] && HAS_DOCKERFILE=true
+
+          if [ "${HAS_PKG}" = "false" ] && [ "${HAS_DOCKERFILE}" = "false" ]; then
+            if find "${WEB_DIR}" -mindepth 1 -maxdepth 2 ! -name 'README.md' ! -name '.gitkeep' | grep -q .; then
+              echo "::error::Directory ${WEB_DIR} contains files but is missing package.json and Dockerfile."
+              exit 1
+            fi
+            echo "::notice::${WEB_DIR}/ has no package.json or Dockerfile yet — skipping web build."
+          fi
+
+          echo "has_package=${HAS_PKG}" >> "$GITHUB_OUTPUT"
+          echo "has_dockerfile=${HAS_DOCKERFILE}" >> "$GITHUB_OUTPUT"
+          if [ -f "${WEB_DIR}/package-lock.json" ]; then
+            echo "has_lockfile=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_lockfile=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        if: steps.check.outputs.has_package == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Cache npm dependencies
+        if: steps.check.outputs.has_package == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-web-npm-${{ hashFiles('web-app/package-lock.json', 'web/package-lock.json', 'web-app/package.json', 'web/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-web-npm-
+
+      - name: Install dependencies and build web
+        if: steps.check.outputs.has_package == 'true'
+        working-directory: ${{ steps.check.outputs.web_dir }}
+        run: |
+          if [ "${{ steps.check.outputs.has_lockfile }}" = "true" ]; then
+            npm ci
+          else
+            npm install
+          fi
+          npm run build
+
+      - name: Set up Docker Buildx
+        if: steps.check.outputs.has_dockerfile == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build web Docker image
+        if: steps.check.outputs.has_dockerfile == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ steps.check.outputs.web_dir }}
+          file: ./${{ steps.check.outputs.web_dir }}/Dockerfile
+          push: false
+          load: false
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=web-app
+          cache-to: type=gha,mode=max,scope=web-app
