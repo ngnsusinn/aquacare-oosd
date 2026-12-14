@@ -1,0 +1,216 @@
+"""Bộ giả lập bo mạch AquaCare (OOP-6).
+
+Gửi telemetry và heartbeat lên Mosquitto đúng hợp đồng contracts/asyncapi.yaml
+(MqttTelemetry, MqttHeartbeat), để backend không phải chờ bo mạch thật.
+
+Ví dụ:
+    python simulator.py --mac A1B2C3D4E5F6 --password <mật khẩu>
+    python simulator.py --mac A1B2C3D4E5F6 --ph 5.5 --drop 60
+"""
+
+import argparse
+import json
+import logging
+import os
+import random
+import re
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+
+import paho.mqtt.client as mqtt
+
+FW_VERSION = "sim-0.1.0"
+
+# Kênh (SensorChannel trong asyncapi.yaml): giá trị nền, biên độ dao động mỗi mẫu, min, max, số chữ số thập phân
+CHANNELS = {
+    "PH": (7.2, 0.05, 0.0, 14.0, 2),
+    "TDS": (350.0, 5.0, 0.0, 2000.0, 0),
+    "TEMP": (28.0, 0.1, 0.0, 50.0, 1),
+    "LEVEL": (80.0, 0.5, 0.0, 100.0, 1),
+}
+
+# Mã CONNACK của paho cho sai tài khoản / không được phép: thử lại vô ích nên dừng hẳn.
+AUTH_FAILURES = {134, 135}
+
+log = logging.getLogger("node-simulator")
+
+
+def mac_arg(value):
+    value = value.upper().replace(":", "").replace("-", "")
+    if not re.fullmatch(r"[0-9A-F]{12}", value):
+        raise argparse.ArgumentTypeError("MAC phải gồm 12 ký tự hex, ví dụ A1B2C3D4E5F6")
+    return value
+
+
+def heartbeat_arg(value):
+    value = float(value)
+    if not 15 <= value <= 30:
+        raise argparse.ArgumentTypeError("chu kỳ heartbeat phải trong khoảng 15–30 giây (asyncapi.yaml)")
+    return value
+
+
+def positive_arg(value):
+    value = float(value)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("phải lớn hơn 0")
+    return value
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class Sensors:
+    """Số đo dao động quanh giá trị nền; kênh bị ép thì luôn trả đúng giá trị ép."""
+
+    def __init__(self, forced):
+        self.forced = forced
+        self.values = {code: spec[0] for code, spec in CHANNELS.items()}
+
+    def read(self):
+        readings = {}
+        for code, (base, step, low, high, digits) in CHANNELS.items():
+            if code in self.forced:
+                readings[code] = self.forced[code]
+                continue
+            value = self.values[code] + random.uniform(-step, step) + (base - self.values[code]) * 0.1
+            self.values[code] = min(high, max(low, value))
+            readings[code] = round(self.values[code], digits)
+        return readings
+
+
+def telemetry_payload(seq, readings):
+    return {"seq": seq, "recordedAt": now_iso(), "readings": readings}
+
+
+def heartbeat_payload(uptime_sec):
+    return {"uptimeSec": uptime_sec, "fwVersion": FW_VERSION, "rssi": random.randint(-75, -45)}
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(description="Giả lập bo mạch AquaCare gửi telemetry/heartbeat qua MQTT.")
+    p.add_argument("--mac", required=True, type=mac_arg, help="MAC của bo mạch, ví dụ A1B2C3D4E5F6")
+    p.add_argument("--host", default="localhost")
+    p.add_argument("--port", type=int, default=1883)
+    p.add_argument("--username", help="mặc định là MAC (ACL của Mosquitto dựa vào username)")
+    p.add_argument("--password", default=os.environ.get("MQTT_PASSWORD"), help="mặc định lấy từ biến môi trường MQTT_PASSWORD")
+    p.add_argument("--interval", type=positive_arg, default=5.0, help="chu kỳ gửi telemetry, giây (mặc định 5)")
+    p.add_argument("--heartbeat", type=heartbeat_arg, default=20.0, help="chu kỳ heartbeat, 15–30 giây (mặc định 20)")
+    for code in CHANNELS:
+        p.add_argument(f"--{code.lower()}", type=float, help=f"ép kênh {code} luôn bằng giá trị này")
+    p.add_argument("--drop", type=positive_arg, help="giả mất mạng trong N giây (ngừng gửi cả telemetry lẫn heartbeat)")
+    p.add_argument("--drop-after", type=float, default=30.0, help="bắt đầu mất mạng sau N giây chạy (mặc định 30)")
+    p.add_argument("--count", type=int, default=0, help="dừng sau N bản tin telemetry (mặc định 0 = chạy mãi)")
+    p.add_argument("--seq-start", type=int, help="seq đầu tiên (mặc định là Unix time hiện tại)")
+    args = p.parse_args(argv)
+    if not args.password:
+        p.error("thiếu mật khẩu: dùng --password hoặc biến môi trường MQTT_PASSWORD")
+    return args
+
+
+def run(args):
+    username = args.username or args.mac
+    topic_telemetry = f"aquacare/nodes/{args.mac}/telemetry"
+    topic_heartbeat = f"aquacare/nodes/{args.mac}/heartbeat"
+    forced = {code: getattr(args, code.lower()) for code in CHANNELS if getattr(args, code.lower()) is not None}
+    sensors = Sensors(forced)
+    stop = threading.Event()
+    state = {"offline": False, "auth_failed": False}
+
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"sim-{args.mac}", protocol=mqtt.MQTTv311)
+    client.username_pw_set(username, args.password)
+    client.reconnect_delay_set(min_delay=1, max_delay=30)
+
+    def on_connect(c, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            log.error("Broker từ chối kết nối: %s", reason_code)
+            if reason_code.value in AUTH_FAILURES:
+                state["auth_failed"] = True
+                stop.set()
+                c.disconnect()
+            return
+        log.info("Đã kết nối %s:%s với username %s", args.host, args.port, username)
+
+    def on_disconnect(c, userdata, flags, reason_code, properties):
+        if not state["offline"] and not stop.is_set():
+            log.warning("Mất kết nối broker (%s), đang tự kết nối lại...", reason_code)
+
+    client.on_connect = on_connect
+    client.on_disconnect = on_disconnect
+
+    def go_online():
+        client.connect_async(args.host, args.port, keepalive=60)
+        client.loop_start()  # luồng nền tự kết nối lại khi broker sập rồi lên lại
+
+    # Mặc định lấy Unix time làm seq đầu để chạy lại giả lập không trùng khóa lũy đẳng {mac}:{seq}:{kênh} của svc-iot-device.
+    seq = args.seq_start if args.seq_start is not None else int(time.time())
+    sent = 0
+    last_info = None
+    start = time.monotonic()
+    next_telemetry = next_heartbeat = start
+    drop_at = start + args.drop_after if args.drop else None
+    drop_until = None
+
+    log.info("Giả lập MAC %s: telemetry mỗi %ss, heartbeat mỗi %ss, ép %s", args.mac, args.interval, args.heartbeat, forced or "không")
+    go_online()
+    try:
+        while not stop.is_set():
+            now = time.monotonic()
+
+            if drop_at is not None and now >= drop_at:
+                log.warning("Giả mất mạng %ss: ngắt kết nối, ngừng gửi", args.drop)
+                state["offline"] = True
+                client.disconnect()
+                client.loop_stop()
+                drop_at, drop_until = None, now + args.drop
+            if drop_until is not None and now >= drop_until:
+                log.info("Hết giả mất mạng, kết nối lại")
+                state["offline"] = False
+                drop_until = None
+                go_online()
+
+            if now >= next_telemetry:
+                payload = telemetry_payload(seq, sensors.read())
+                if state["offline"]:
+                    log.info("Bỏ telemetry seq=%s (đang giả mất mạng)", seq)
+                else:
+                    last_info = client.publish(topic_telemetry, json.dumps(payload), qos=1)
+                    log.info("telemetry seq=%s %s", seq, payload["readings"])
+                seq += 1
+                sent += 1
+                next_telemetry += args.interval
+                if args.count and sent >= args.count:
+                    break
+
+            if now >= next_heartbeat:
+                if not state["offline"]:
+                    client.publish(topic_heartbeat, json.dumps(heartbeat_payload(int(now - start))), qos=0)
+                    log.info("heartbeat")
+                next_heartbeat += args.heartbeat
+
+            wake = min(t for t in (next_telemetry, next_heartbeat, drop_at, drop_until) if t is not None)
+            stop.wait(max(0.0, wake - time.monotonic()))
+    except KeyboardInterrupt:
+        log.info("Dừng giả lập")
+
+    if last_info is not None and not state["auth_failed"]:
+        try:
+            last_info.wait_for_publish(timeout=5)  # bản tin QoS 1 cuối chưa được broker xác nhận thì chờ thêm
+        except (RuntimeError, ValueError):
+            pass
+    stop.set()
+    client.disconnect()
+    client.loop_stop()
+    return 1 if state["auth_failed"] else 0
+
+
+def main(argv=None):
+    sys.stderr.reconfigure(encoding="utf-8")  # log tiếng Việt không bị lỗi khi chuyển hướng ra file trên Windows
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    sys.exit(run(parse_args(argv)))
+
+
+if __name__ == "__main__":
+    main()
