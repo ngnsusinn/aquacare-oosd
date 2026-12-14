@@ -28,16 +28,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Cache Redocly CLI
         id: cache-redocly
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/aquacare-ci/redocly
           key: ${{ runner.os }}-redocly-${{ env.REDOCLY_CLI_VERSION }}
@@ -57,16 +57,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Cache AsyncAPI CLI
         id: cache-asyncapi
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/aquacare-ci/asyncapi
           key: ${{ runner.os }}-asyncapi-${{ env.ASYNCAPI_CLI_VERSION }}
@@ -99,7 +99,7 @@ jobs:
           - svc-notification
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check service Dockerfile
         id: check
@@ -118,11 +118,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.check.outputs.exists == 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build Docker image (${{ matrix.service }})
         if: steps.check.outputs.exists == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ./services/${{ matrix.service }}
           file: ./services/${{ matrix.service }}/Dockerfile
@@ -140,7 +140,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Detect web application directory
         id: check
@@ -185,13 +185,13 @@ jobs:
 
       - name: Setup Node.js
         if: steps.check.outputs.has_package == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Cache npm dependencies
         if: steps.check.outputs.has_package == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.npm
           key: ${{ runner.os }}-web-npm-${{ hashFiles('web-app/package-lock.json', 'web/package-lock.json', 'web-app/package.json', 'web/package.json') }}
@@ -211,11 +211,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.check.outputs.has_dockerfile == 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build web Docker image
         if: steps.check.outputs.has_dockerfile == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ./${{ steps.check.outputs.web_dir }}
           file: ./${{ steps.check.outputs.web_dir }}/Dockerfile
