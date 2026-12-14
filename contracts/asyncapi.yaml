@@ -489,3 +489,5 @@ components:
           localMinterm: { type: integer }
           detail: { type: string }
 
+
+invalid_asyncapi_field: [broken
