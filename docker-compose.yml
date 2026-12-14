@@ -1,0 +1,4 @@
+name: aquacare
+
+include:
+  - infra/docker-compose.yml
