@@ -11,6 +11,7 @@ Ví dụ:
 import argparse
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -18,6 +19,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
@@ -33,6 +35,12 @@ CHANNELS = {
 
 # Mã CONNACK của paho cho sai tài khoản / không được phép: thử lại vô ích nên dừng hẳn.
 AUTH_FAILURES = {134, 135}
+
+# Số giây chờ broker xác nhận (PUBACK) các telemetry QoS 1 còn dở trước khi thoát.
+ACK_TIMEOUT = 10
+
+# seq tiếp theo của từng MAC, giữ giữa các lần chạy để không trùng khóa lũy đẳng {mac}:{seq}:{kênh} của svc-iot-device.
+STATE_DIR = Path(__file__).resolve().parent / ".state"
 
 log = logging.getLogger("node-simulator")
 
@@ -56,6 +64,30 @@ def positive_arg(value):
     if value <= 0:
         raise argparse.ArgumentTypeError("phải lớn hơn 0")
     return value
+
+
+def finite_arg(value):
+    value = float(value)
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError("phải là số hữu hạn (không nhận nan, inf, -inf)")
+    return value
+
+
+def load_seq(mac):
+    """seq lần trước dừng ở đâu thì chạy tiếp từ đó; lần đầu trên máy này lấy Unix time."""
+    try:
+        return int((STATE_DIR / f"{mac}.seq").read_text())
+    except (FileNotFoundError, ValueError):
+        return int(time.time())
+
+
+def save_seq(mac, seq):
+    STATE_DIR.mkdir(exist_ok=True)
+    (STATE_DIR / f"{mac}.seq").write_text(str(seq))
+
+
+def encode(payload):
+    return json.dumps(payload, allow_nan=False)  # NaN/Infinity không phải JSON hợp lệ: báo lỗi thay vì gửi bản tin sai schema
 
 
 def now_iso():
@@ -99,11 +131,11 @@ def parse_args(argv):
     p.add_argument("--interval", type=positive_arg, default=5.0, help="chu kỳ gửi telemetry, giây (mặc định 5)")
     p.add_argument("--heartbeat", type=heartbeat_arg, default=20.0, help="chu kỳ heartbeat, 15–30 giây (mặc định 20)")
     for code in CHANNELS:
-        p.add_argument(f"--{code.lower()}", type=float, help=f"ép kênh {code} luôn bằng giá trị này")
+        p.add_argument(f"--{code.lower()}", type=finite_arg, help=f"ép kênh {code} luôn bằng giá trị này")
     p.add_argument("--drop", type=positive_arg, help="giả mất mạng trong N giây (ngừng gửi cả telemetry lẫn heartbeat)")
     p.add_argument("--drop-after", type=float, default=30.0, help="bắt đầu mất mạng sau N giây chạy (mặc định 30)")
-    p.add_argument("--count", type=int, default=0, help="dừng sau N bản tin telemetry (mặc định 0 = chạy mãi)")
-    p.add_argument("--seq-start", type=int, help="seq đầu tiên (mặc định là Unix time hiện tại)")
+    p.add_argument("--count", type=int, default=0, help="gửi đủ N telemetry được broker xác nhận rồi dừng; thiếu thì thoát mã 2 (mặc định 0 = chạy mãi)")
+    p.add_argument("--seq-start", type=int, help="seq đầu tiên (mặc định chạy tiếp seq lần trước của MAC này)")
     args = p.parse_args(argv)
     if not args.password:
         p.error("thiếu mật khẩu: dùng --password hoặc biến môi trường MQTT_PASSWORD")
@@ -144,10 +176,19 @@ def run(args):
         client.connect_async(args.host, args.port, keepalive=60)
         client.loop_start()  # luồng nền tự kết nối lại khi broker sập rồi lên lại
 
-    # Mặc định lấy Unix time làm seq đầu để chạy lại giả lập không trùng khóa lũy đẳng {mac}:{seq}:{kênh} của svc-iot-device.
-    seq = args.seq_start if args.seq_start is not None else int(time.time())
-    sent = 0
-    last_info = None
+    seq = args.seq_start if args.seq_start is not None else load_seq(args.mac)
+    generated = published = acked = 0
+    pending = []  # telemetry QoS 1 đã publish, chưa được broker xác nhận
+
+    def collect_acks():
+        nonlocal acked, pending
+        still = []
+        for info in pending:
+            if info.is_published():
+                acked += 1
+            else:
+                still.append(info)
+        pending = still
     start = time.monotonic()
     next_telemetry = next_heartbeat = start
     drop_at = start + args.drop_after if args.drop else None
@@ -173,37 +214,53 @@ def run(args):
 
             if now >= next_telemetry:
                 payload = telemetry_payload(seq, sensors.read())
+                generated += 1
                 if state["offline"]:
                     log.info("Bỏ telemetry seq=%s (đang giả mất mạng)", seq)
                 else:
-                    last_info = client.publish(topic_telemetry, json.dumps(payload), qos=1)
+                    info = client.publish(topic_telemetry, encode(payload), qos=1)
+                    if info.rc == mqtt.MQTT_ERR_NO_CONN:
+                        info.rc = mqtt.MQTT_ERR_SUCCESS  # chưa kết nối: paho giữ bản tin QoS 1 trong hàng đợi, gửi khi kết nối lại
+                    pending.append(info)
+                    published += 1
                     log.info("telemetry seq=%s %s", seq, payload["readings"])
                 seq += 1
-                sent += 1
                 next_telemetry += args.interval
-                if args.count and sent >= args.count:
+                if args.count and published >= args.count:
                     break
 
             if now >= next_heartbeat:
                 if not state["offline"]:
-                    client.publish(topic_heartbeat, json.dumps(heartbeat_payload(int(now - start))), qos=0)
+                    client.publish(topic_heartbeat, encode(heartbeat_payload(int(now - start))), qos=0)
                     log.info("heartbeat")
                 next_heartbeat += args.heartbeat
 
+            collect_acks()
             wake = min(t for t in (next_telemetry, next_heartbeat, drop_at, drop_until) if t is not None)
             stop.wait(max(0.0, wake - time.monotonic()))
     except KeyboardInterrupt:
         log.info("Dừng giả lập")
+    finally:
+        save_seq(args.mac, seq)
 
-    if last_info is not None and not state["auth_failed"]:
-        try:
-            last_info.wait_for_publish(timeout=5)  # bản tin QoS 1 cuối chưa được broker xác nhận thì chờ thêm
-        except (RuntimeError, ValueError):
-            pass
+    deadline = time.monotonic() + ACK_TIMEOUT
+    while not state["auth_failed"] and time.monotonic() < deadline:
+        collect_acks()
+        if not pending:
+            break
+        time.sleep(0.05)
     stop.set()
     client.disconnect()
     client.loop_stop()
-    return 1 if state["auth_failed"] else 0
+
+    log.info("Telemetry: sinh %d, bỏ do giả mất mạng %d, publish %d, broker xác nhận %d",
+             generated, generated - published, published, acked)
+    if state["auth_failed"]:
+        return 1
+    if args.count and acked < args.count:
+        log.error("Chỉ %d/%d telemetry được broker xác nhận trong %ss", acked, args.count, ACK_TIMEOUT)
+        return 2
+    return 0
 
 
 def main(argv=None):
