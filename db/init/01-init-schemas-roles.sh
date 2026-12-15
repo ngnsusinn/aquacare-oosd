@@ -9,11 +9,11 @@
 (
 set -eu
 
-# Locate companion SQL file (handles executed mode, sourced mode in docker-entrypoint.sh, and /db/init mount)
+# Locate companion SQL file (prefer sibling sql/ beside script, then Docker initdb.d / /db/init mounts)
 SQL_FILE=""
 for candidate in \
-    "/docker-entrypoint-initdb.d/sql/init-schemas-roles.sql" \
     "$(dirname "$0")/sql/init-schemas-roles.sql" \
+    "/docker-entrypoint-initdb.d/sql/init-schemas-roles.sql" \
     "/db/init/sql/init-schemas-roles.sql"
 do
     if [ -f "$candidate" ]; then

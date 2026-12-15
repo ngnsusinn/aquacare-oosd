@@ -95,8 +95,13 @@ BEGIN
 
     -- Validate optional dedicated Flyway migration role (if different from bootstrap user)
     v_migrator := nullif(trim(regexp_replace(coalesce(current_setting('aquacare.migrator_role', true), ''), E'\\r$', '')), '');
-    IF v_migrator IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_migrator) THEN
-        RAISE EXCEPTION 'Configured DB_MIGRATOR_ROLE "%" does not exist in pg_roles', v_migrator;
+    IF v_migrator IS NOT NULL THEN
+        IF v_migrator = ANY(supabase_roles) OR v_migrator = ANY(all_roles) OR lower(v_migrator) = 'public' THEN
+            RAISE EXCEPTION 'Configured DB_MIGRATOR_ROLE "%" cannot be a service, PostgREST, or PUBLIC role', v_migrator;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_migrator) THEN
+            RAISE EXCEPTION 'Configured DB_MIGRATOR_ROLE "%" does not exist in pg_roles', v_migrator;
+        END IF;
     END IF;
 
     -- Tighten schema public so service roles cannot inherit CREATE from PUBLIC
