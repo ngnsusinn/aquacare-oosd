@@ -24,3 +24,27 @@ CREATE TABLE IF NOT EXISTS iot_device_schema.telemetry_logs (
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_logs_pond_channel_recorded_at
     ON iot_device_schema.telemetry_logs (logical_pond_id, channel_code, recorded_at DESC);
+
+-- Explicit DML & identity-sequence grants for runtime role (works regardless of which role owns/runs Flyway)
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE iot_device_schema.telemetry_logs TO svc_iot_device;
+GRANT USAGE, SELECT ON SEQUENCE iot_device_schema.telemetry_logs_id_seq TO svc_iot_device;
+
+-- Defense-in-depth: if Flyway was executed with defaultSchema=iot_device_schema instead of flyway_admin,
+-- ensure the runtime role cannot read or modify Flyway migration history tables.
+DO $$
+DECLARE
+    tbl RECORD;
+BEGIN
+    FOR tbl IN
+        SELECT tablename
+          FROM pg_tables
+         WHERE schemaname = 'iot_device_schema'
+           AND tablename LIKE 'flyway%'
+    LOOP
+        BEGIN
+            EXECUTE format('REVOKE ALL ON TABLE iot_device_schema.%I FROM svc_iot_device', tbl.tablename);
+        EXCEPTION WHEN insufficient_privilege THEN
+            NULL;
+        END;
+    END LOOP;
+END $$;
