@@ -28,6 +28,7 @@ export default function AppRouter() {
                 <PortalPage
                   title={`Cổng ${portal.name}`}
                   description={portal.description}
+                  portalPath={portal.path}
                 />
               }
             />

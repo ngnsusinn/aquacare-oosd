@@ -9,10 +9,10 @@ import {
   PondConfigApi,
 } from './generated';
 
-import { env } from '../config/env';
+import { REST_API_BASE_URL } from './gateway';
 
 export const apiConfiguration = new Configuration({
-  basePath: `${env.kongBaseUrl}/api/v1`,
+  basePath: REST_API_BASE_URL,
 });
 
 export const api = Object.freeze({
