@@ -53,9 +53,9 @@ python simulator.py --mac A1B2C3D4E5F6
 | `--heartbeat 20` | Chu kỳ heartbeat, 15–30 giây |
 | `--ph 5.5`, `--tds`, `--temp`, `--level` | Ép một kênh luôn bằng giá trị đã cho, ví dụ để thử cảnh báo vượt ngưỡng. Không nhận `nan`, `inf` |
 | `--drop 60 --drop-after 30` | Sau 30 giây chạy, giả mất mạng 60 giây: ngắt kết nối, ngừng gửi cả telemetry lẫn heartbeat, rồi tự kết nối lại. Bản tin trong lúc mất mạng bị bỏ, không gửi bù (offline-sync làm ở Sprint 4) |
-| `--count 100` | Gửi 100 telemetry rồi dừng. Bản tin bị bỏ khi giả mất mạng không tính. Chờ tối đa 10 giây để broker xác nhận (QoS 1); thiếu xác nhận thì thoát mã `2` và ghi số thực tế |
+| `--count 100` | Gửi 100 telemetry rồi dừng. Bản tin bị bỏ khi giả mất mạng không tính. Chờ tối đa 10 giây để broker xác nhận (QoS 1, MQTT 5). Bản tin broker từ chối (ví dụ ACL) không tính. Thiếu xác nhận thì thoát mã `2` và ghi số thực tế |
 | `--host`, `--port`, `--username`, `--password` | Mặc định `localhost`, `1883`, username là MAC, mật khẩu lấy từ `MQTT_PASSWORD` |
-| `--seq-start` | `seq` đầu tiên. Mặc định chạy tiếp `seq` lần trước của MAC đó, lưu ở `tools/node-simulator/.state/<MAC>.seq` (lần đầu lấy Unix time), nên chạy lại không bị `svc-iot-device` coi là bản tin trùng |
+| `--seq-start` | `seq` đầu tiên. Mặc định chạy tiếp `seq` của MAC đó, lưu ở `tools/node-simulator/.state/<MAC>.seq` trước mỗi lần gửi (lần đầu lấy Unix time). Nhờ vậy chạy lại, kể cả sau khi bị dừng đột ngột, cũng không bị `svc-iot-device` coi là bản tin trùng |
 
 Hành vi khi lỗi:
 
