@@ -85,64 +85,72 @@ Quy ước `idempotency_key` cho bản tin trực tiếp (`OOP-7`): `{mac}:{seq}
 
 ## 5. Kiểm chứng nhanh AC #1–#5 trên Supabase (An toàn, không xóa dữ liệu thật)
 
+> Các khối lệnh bên dưới dùng PowerShell here-string (`@' ... '@`) truyền qua `stdin` (`docker run -i`) kèm `tr -d '\r'` để copy-paste chạy trực tiếp trên **Windows PowerShell 5.1 / PowerShell 7** mà không bị lỗi escape nháy đơn hay `CRLF`.
+
 1. **Kiểm tra 7 schema nghiệp vụ, `flyway_admin`, 7 role, `pgvector`, quyền `CREATE` hiệu lực trên `public` và bảng `telemetry_logs` (AC #1–#3):**
 
 ```powershell
-docker run --rm --env-file ../.env.supabase pgvector/pgvector:pg15 sh -c '
-  DB_URL=$(printf "%s" "$DATABASE_URL" | tr -d "\r")
-  psql -v ON_ERROR_STOP=1 "$DB_URL" \
-    -c "SELECT extname, extversion, extnamespace::regnamespace AS schema FROM pg_extension WHERE extname = '\''vector'\'';" \
-    -c "SELECT nspname FROM pg_namespace WHERE nspname LIKE '\''%_schema'\'' AND nspname <> '\''information_schema'\'' OR nspname = '\''flyway_admin'\'' ORDER BY 1;" \
-    -c "SELECT rolname, rolcanlogin, rolsuper, rolinherit, has_schema_privilege(rolname, '\''public'\'', '\''CREATE'\'') AS can_create_public, has_schema_privilege(rolname, '\''flyway_admin'\'', '\''USAGE'\'') AS can_use_flyway_admin FROM pg_roles WHERE rolname LIKE '\''svc_%'\'' ORDER BY 1;" \
-    -c "\d iot_device_schema.telemetry_logs"
-'
+@'
+set -eu
+DB_URL="$(printf '%s' "$DATABASE_URL" | tr -d '\r')"
+psql -v ON_ERROR_STOP=1 "$DB_URL" \
+  -c "SELECT extname, extversion, extnamespace::regnamespace AS schema FROM pg_extension WHERE extname = 'vector';" \
+  -c "SELECT nspname FROM pg_namespace WHERE (nspname LIKE '%_schema' AND nspname <> 'information_schema') OR nspname = 'flyway_admin' ORDER BY 1;" \
+  -c "SELECT rolname, rolcanlogin, rolsuper, rolinherit, has_schema_privilege(rolname, 'public', 'CREATE') AS can_create_public, has_schema_privilege(rolname, 'flyway_admin', 'USAGE') AS can_use_flyway_admin FROM pg_roles WHERE rolname LIKE 'svc_%' ORDER BY 1;" \
+  -c "\d iot_device_schema.telemetry_logs"
+'@ | docker run -i --rm --env-file ../.env.supabase pgvector/pgvector:pg15 sh -c "tr -d '\r' | sh -s"
 ```
 
-2. **Kiểm thử 2 ca lỗi AC #5 bằng role `svc_iot_device` (dùng key ngẫu nhiên `gen_random_uuid()` trong giao dịch luôn `ROLLBACK`, tuyệt đối không xóa dữ liệu đã tồn tại):**
+2. **Kiểm thử 2 ca lỗi AC #5 bằng role `svc_iot_device` (truyền mật khẩu qua `PGPASSWORD` + `PGSSLMODE=require` để hỗ trợ mọi ký tự đặc biệt `@ : / # % ?`, dùng key `gen_random_uuid()` trong giao dịch luôn `ROLLBACK` nên tuyệt đối không xóa dữ liệu sẵn có):**
 
 Thay `<project-ref>` và `<pooler-host>` theo thông số Supabase của bạn:
 
 ```powershell
-docker run --rm --env-file ../.env.supabase pgvector/pgvector:pg15 sh -c '
-  IOT_URL="postgresql://svc_iot_device.<project-ref>:$(printf "%s" "$DB_PASSWORD_IOT_DEVICE" | tr -d "\r")@<pooler-host>:5432/postgres?sslmode=require"
+@'
+set -eu
+export PGPASSWORD="$(printf '%s' "$DB_PASSWORD_IOT_DEVICE" | tr -d '\r')"
+export PGSSLMODE=require
+IOT_HOST="<pooler-host>"
+IOT_USER="svc_iot_device.<project-ref>"
 
-  # Ca 5.1: Đọc chéo identity_schema phải bị permission denied
-  if psql -v ON_ERROR_STOP=1 "$IOT_URL" -c "SELECT 1 FROM identity_schema.nonexistent;" 2>&1; then
-    echo "FAIL: cross-schema read unexpectedly succeeded"; exit 1
-  else
-    echo "PASS: cross-schema read denied as expected"
-  fi
+# Ca 5.1: Đọc chéo identity_schema phải bị permission denied
+if psql -v ON_ERROR_STOP=1 -h "$IOT_HOST" -p 5432 -U "$IOT_USER" -d postgres \
+  -c "SELECT 1 FROM identity_schema.nonexistent;" 2>&1; then
+  echo "FAIL: cross-schema read unexpectedly succeeded"; exit 1
+else
+  echo "PASS: cross-schema read denied as expected"
+fi
 
-  # Ca 5.2: Trùng idempotency_key với key riêng mỗi lần chạy, luôn ROLLBACK (không đụng dữ liệu cũ)
-  psql -v ON_ERROR_STOP=1 "$IOT_URL" <<'\''SQL'\''
+# Ca 5.2: Trùng idempotency_key với key riêng mỗi lần chạy, luôn ROLLBACK (không đụng dữ liệu cũ)
+psql -v ON_ERROR_STOP=1 -h "$IOT_HOST" -p 5432 -U "$IOT_USER" -d postgres <<'SQL'
 BEGIN;
 DO $$
 DECLARE
-    v_key  TEXT := '\''VERIFY-'\'' || gen_random_uuid()::text || '\'':1:PH'\'';
+    v_key  TEXT := 'VERIFY-' || gen_random_uuid()::text || ':1:PH';
     v_pond UUID := gen_random_uuid();
     v_cnt  INT;
 BEGIN
     INSERT INTO iot_device_schema.telemetry_logs
         (device_mac, logical_pond_id, channel_code, measured_value, idempotency_key, recorded_at)
-    VALUES ('\''AA:BB:CC:DD:EE:FF'\'', v_pond, '\''PH'\'', 7.25, v_key, NOW());
+    VALUES ('AA:BB:CC:DD:EE:FF', v_pond, 'PH', 7.25, v_key, NOW());
 
     BEGIN
         INSERT INTO iot_device_schema.telemetry_logs
             (device_mac, logical_pond_id, channel_code, measured_value, idempotency_key, recorded_at)
-        VALUES ('\''AA:BB:CC:DD:EE:FF'\'', v_pond, '\''PH'\'', 7.30, v_key, NOW());
-        RAISE EXCEPTION '\''FAIL: duplicate idempotency_key was unexpectedly accepted'\'';
+        VALUES ('AA:BB:CC:DD:EE:FF', v_pond, 'PH', 7.30, v_key, NOW());
+        RAISE EXCEPTION 'FAIL: duplicate idempotency_key was unexpectedly accepted';
     EXCEPTION WHEN unique_violation THEN
-        RAISE NOTICE '\''PASS: duplicate idempotency_key rejected (SQLSTATE 23505)'\'';
+        RAISE NOTICE 'PASS: duplicate idempotency_key rejected (SQLSTATE 23505)';
     END;
 
     SELECT count(*) INTO v_cnt
       FROM iot_device_schema.telemetry_logs
      WHERE idempotency_key = v_key;
     IF v_cnt <> 1 THEN
-        RAISE EXCEPTION '\''FAIL: expected 1 inserted row for %, got %'\'', v_key, v_cnt;
+        RAISE EXCEPTION 'FAIL: expected 1 inserted row for %, got %', v_key, v_cnt;
     END IF;
 END $$;
 ROLLBACK;
 SQL
-'
+'@ | docker run -i --rm --env-file ../.env.supabase pgvector/pgvector:pg15 sh -c "tr -d '\r' | sh -s"
 ```
