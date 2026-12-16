@@ -16,7 +16,8 @@ services:
       KONG_DNS_NOT_FOUND_TTL: "1"
       KONG_DNS_ERROR_TTL: "1"
     ports:
-      - "${KONG_HTTP_PORT:-8000}:8000"
+      # Local dev HTTP/WS only (loopback); external/network traffic must use HTTPS/WSS (NFR-SEC-003)
+      - "127.0.0.1:${KONG_HTTP_PORT:-8000}:8000"
       - "${KONG_HTTPS_PORT:-8443}:8443"
     volumes:
       - ./kong/kong.yml:/etc/kong/kong.yml:ro,z
@@ -32,10 +33,12 @@ services:
   event-bus:
     image: rabbitmq:3.13-management-alpine
     container_name: aquacare-event-bus
+    hostname: event-bus
     restart: unless-stopped
     entrypoint: ["sh", "/usr/local/bin/aquacare-rabbitmq-entrypoint.sh"]
     command: ["rabbitmq-server"]
     environment:
+      RABBITMQ_NODENAME: rabbit@event-bus
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?Missing RABBITMQ_DEFAULT_USER in .env (copy from .env.example)}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Missing RABBITMQ_DEFAULT_PASS in .env (copy from .env.example)}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:-/}
@@ -49,11 +52,15 @@ services:
       - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro,z
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
-      test: ["CMD", "su-exec", "rabbitmq", "rabbitmq-diagnostics", "-q", "ping"]
+      test:
+        [
+          "CMD-SHELL",
+          "su-exec rabbitmq rabbitmq-diagnostics -q check_running && su-exec rabbitmq rabbitmq-diagnostics -q check_port_connectivity && su-exec rabbitmq rabbitmqctl -q list_exchanges -p \"$${RABBITMQ_DEFAULT_VHOST:-/}\" name | grep -qx 'aquacare.events'"
+        ]
       interval: 10s
-      timeout: 5s
+      timeout: 10s
       retries: 6
-      start_period: 20s
+      start_period: 25s
     networks:
       - aquacare-net
 
@@ -67,6 +74,7 @@ services:
     environment:
       MQTT_USERNAME: ${MQTT_USERNAME:?Missing MQTT_USERNAME in .env (copy from .env.example)}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?Missing MQTT_PASSWORD in .env (copy from .env.example)}
+      MQTT_TLS_EXTRA_SAN: ${MQTT_TLS_EXTRA_SAN:-}
     ports:
       - "${MOSQUITTO_TLS_PORT:-8883}:8883"
     # Plain MQTT port 1883 stays internal to aquacare-net (never exposed to host)

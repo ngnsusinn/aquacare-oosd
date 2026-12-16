@@ -9,6 +9,21 @@ fi
 VHOST="${RABBITMQ_DEFAULT_VHOST:-/}"
 OUT_FILE="/var/lib/rabbitmq/definitions.generated.json"
 
+json_escape() {
+  printf '%s' "$1" | awk '
+    BEGIN { ORS = "" }
+    {
+      if (NR > 1) printf "\\n"
+      gsub(/\\/, "\\\\")
+      gsub(/"/, "\\\"")
+      printf "%s", $0
+    }
+  '
+}
+
+USER_JSON=$(json_escape "$RABBITMQ_DEFAULT_USER")
+VHOST_JSON=$(json_escape "$VHOST")
+
 # Compute RabbitMQ salted SHA-256 password hash (rabbit_password_hashing_sha256)
 SALT_HEX=$(openssl rand -hex 4)
 SALT_BIN=$(mktemp)
@@ -21,26 +36,46 @@ PASS_HASH=$(
 )
 rm -f "$SALT_BIN"
 
-# Merge runtime credentials from .env with declarative topology in /etc/rabbitmq/definitions.json
-TOPOLOGY_BODY=$(sed '1s/^[[:space:]]*{//' /etc/rabbitmq/definitions.json)
+# Merge runtime credentials from .env with declarative topology in /etc/rabbitmq/definitions.json.
+# Substitute ${RABBITMQ_DEFAULT_VHOST} using literal string indexing so characters like /, &, \ are safe.
+TOPOLOGY_BODY=$(
+  VHOST_JSON="$VHOST_JSON" awk '
+    BEGIN {
+      target = "${RABBITMQ_DEFAULT_VHOST}"
+      repl = ENVIRON["VHOST_JSON"]
+    }
+    NR == 1 {
+      sub(/^[[:space:]]*\{/, "")
+    }
+    {
+      line = $0
+      out = ""
+      while ((idx = index(line, target)) > 0) {
+        out = out substr(line, 1, idx - 1) repl
+        line = substr(line, idx + length(target))
+      }
+      print out line
+    }
+  ' /etc/rabbitmq/definitions.json
+)
 rm -f "$OUT_FILE"
 cat > "$OUT_FILE" <<EOF
 {
   "users": [
     {
-      "name": "${RABBITMQ_DEFAULT_USER}",
+      "name": "${USER_JSON}",
       "password_hash": "${PASS_HASH}",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": ["administrator"]
     }
   ],
   "vhosts": [
-    { "name": "${VHOST}" }
+    { "name": "${VHOST_JSON}" }
   ],
   "permissions": [
     {
-      "user": "${RABBITMQ_DEFAULT_USER}",
-      "vhost": "${VHOST}",
+      "user": "${USER_JSON}",
+      "vhost": "${VHOST_JSON}",
       "configure": ".*",
       "write": ".*",
       "read": ".*"
