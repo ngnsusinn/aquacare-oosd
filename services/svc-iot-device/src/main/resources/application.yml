@@ -1,6 +1,9 @@
 spring:
   application:
     name: svc-iot-device
+  config:
+    # Chạy tay (IntelliJ, mvn) thì đọc biến từ file .env trong thư mục chạy, nếu có. Biến môi trường thật vẫn được ưu tiên.
+    import: optional:file:.env[.properties]
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/postgres}
     username: ${DB_USERNAME:svc_iot_device}
