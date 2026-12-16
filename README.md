@@ -120,7 +120,7 @@ flowchart TB
 
 ## 5. Khởi Chạy Hạ Tầng Dùng Chung (Quickstart ≤ 5 Lệnh)
 
-Yêu cầu: **Docker 24+** và **Docker Compose v2** (`docker compose version`).
+Yêu cầu: **Docker Engine 28+** và **Docker Compose v2** (`docker compose version`).
 
 ```bash
 git clone https://github.com/ngnsusinn/aquacare-oosd.git

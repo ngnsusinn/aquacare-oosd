@@ -9,14 +9,14 @@ Hạ tầng dùng chung cho toàn bộ 7 microservices và các buổi demo tron
 | `mqtt-broker` | `aquacare-mqtt-broker` | `eclipse-mosquitto:2.0` (custom build có `openssl`) | `8883` (MQTT over TLS 1.2+) | `1883` (MQTT nội bộ) | Broker IoT cho bo mạch ESP32 và `svc-iot-device`, bắt buộc xác thực user/pass |
 
 > **Ràng buộc bảo mật (SRS `CON-MICRO-002`, `NFR-SEC-003`):**
-> - Web chỉ đi qua Kong; cổng HTTP `8000` chỉ bind vào `127.0.0.1` phục vụ phát triển cục bộ, mọi truy cập từ máy khác / mạng công cộng phải đi qua **HTTPS/WSS (`8443`)**.
+> - Web chỉ đi qua Kong; cổng HTTP `8000` chỉ bind vào `127.0.0.1` phục vụ phát triển cục bộ (**yêu cầu Docker Engine 28+** để cô lập loopback trên mạng L2 theo [tài liệu Docker](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)). Mọi truy cập từ máy khác / mạng công cộng phải đi qua **HTTPS/WSS (`8443`)**. Nếu chạy trên máy demo dùng Docker cũ hơn 28.0 hoặc muốn tắt hẳn HTTP, hãy dùng Compose override để chỉ mở cổng `8443`.
 > - Các cổng nội bộ (RabbitMQ `5672`/`15672`, Kong Admin/Status, Mosquitto `1883`) **không** mở ra máy chủ host.
 
 ---
 
 ## 1. Khởi chạy nhanh (≤ 5 lệnh)
 
-Yêu cầu: **Docker 24+** kèm **Docker Compose v2** (`docker compose version`).
+Yêu cầu: **Docker Engine 28+** kèm **Docker Compose v2** (`docker compose version`).
 
 Chạy tại **thư mục gốc của repo**:
 
@@ -116,6 +116,7 @@ docker compose exec mqtt-broker sh -c 'mosquitto_sub -h 127.0.0.1 -p 8883 --cafi
   ```
   > **Bảo mật:** Luôn giữ nguyên xác minh chứng chỉ và tên máy chủ (hostname verification) trên client/ESP32; **không** tắt kiểm tra TLS (`--insecure`).
 - **Triển khai dùng chứng chỉ do CA thật cấp (ngoài local dev):** mount thư mục chứa sẵn `ca.crt`, `server.crt`, `server.key` (không đặt `ca.key`) ở chế độ chỉ đọc vào `/mosquitto/certs:ro` qua file Compose override. Khi phát hiện bộ chứng chỉ gắn ngoài, entrypoint sẽ sử dụng trực tiếp mà không ghi đè.
+  - Nếu chứng chỉ gắn ngoài chỉ có SAN DNS (không có `127.0.0.1`), healthcheck (`infra/mosquitto/healthcheck.sh`) vẫn giữ xác minh TLS đầy đủ trên cổng `8883` bằng cách tự nhận diện SAN từ `server.crt` hoặc xác minh đích danh theo biến `MQTT_TLS_HEALTHCHECK_HOST` (ví dụ `MQTT_TLS_HEALTHCHECK_HOST=mqtt.review.test`), kết hợp kiểm tra xác thực MQTT.
 
 ---
 

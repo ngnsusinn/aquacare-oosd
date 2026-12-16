@@ -75,6 +75,7 @@ services:
       MQTT_USERNAME: ${MQTT_USERNAME:?Missing MQTT_USERNAME in .env (copy from .env.example)}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?Missing MQTT_PASSWORD in .env (copy from .env.example)}
       MQTT_TLS_EXTRA_SAN: ${MQTT_TLS_EXTRA_SAN:-}
+      MQTT_TLS_HEALTHCHECK_HOST: ${MQTT_TLS_HEALTHCHECK_HOST:-}
     ports:
       - "${MOSQUITTO_TLS_PORT:-8883}:8883"
     # Plain MQTT port 1883 stays internal to aquacare-net (never exposed to host)
@@ -82,14 +83,11 @@ services:
       - "1883"
     volumes:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro,z
+      - ./mosquitto/healthcheck.sh:/usr/local/bin/healthcheck.sh:ro,z
       - mosquitto-data:/mosquitto/data
       - mosquitto-certs:/mosquitto/certs
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "mosquitto_sub -h 127.0.0.1 -p 8883 --cafile /mosquitto/certs/ca.crt -u \"$$MQTT_USERNAME\" -P \"$$MQTT_PASSWORD\" -t '$$SYS/broker/version' -C 1 -W 3 >/dev/null 2>&1"
-        ]
+      test: ["CMD", "sh", "/usr/local/bin/healthcheck.sh"]
       interval: 10s
       timeout: 5s
       retries: 5
