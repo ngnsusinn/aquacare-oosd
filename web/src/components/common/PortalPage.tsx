@@ -42,9 +42,13 @@ export default function PortalPage({
             tiếp theo.
           </p>
 
-          <span className="hero-tag">
-            Khung ứng dụng
-          </span>
+          {portalPath === '/farmer' ? (
+            <Link className="pond-link" to="/farmer/ponds">
+              Theo dõi pH ao nuôi →
+            </Link>
+          ) : (
+            <span className="hero-tag">Khung ứng dụng</span>
+          )}
         </div>
 
         <div className="hero-art" aria-hidden="true">

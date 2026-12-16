@@ -5,6 +5,7 @@ import {
   Routes,
 } from 'react-router-dom';
 
+import PondPage from '../features/pond/PondPage';
 import PortalLayout from '../layouts/PortalLayout';
 import PortalPage from '../components/common/PortalPage';
 import NotFoundPage from '../pages/NotFoundPage';
@@ -19,6 +20,8 @@ export default function AppRouter() {
             index
             element={<Navigate to="/farmer" replace />}
           />
+
+          <Route path="/farmer/ponds/:pondId?" element={<PondPage />} />
 
           {portals.map((portal) => (
             <Route
