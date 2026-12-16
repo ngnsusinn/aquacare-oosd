@@ -32,7 +32,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   svc-iot-device
 ```
 
-Chạy tay (IntelliJ hoặc `mvn spring-boot:run`): chép `.env.example` thành `.env` trong thư mục này rồi điền mật khẩu. Service tự đọc `.env` nếu thư mục chạy là `services/svc-iot-device`. Biến môi trường thật được ưu tiên hơn `.env`. File `.env` đã được gitignore.
+Chạy tay (IntelliJ hoặc `mvn spring-boot:run`): chép `.env.example` thành `.env` trong thư mục này rồi điền mật khẩu. Service tự đọc `.env` khi thư mục chạy là `services/svc-iot-device` hoặc gốc repo. Biến môi trường thật được ưu tiên hơn `.env`. File `.env` đã được gitignore.
 
 | Biến môi trường | Mặc định |
 |---|---|
