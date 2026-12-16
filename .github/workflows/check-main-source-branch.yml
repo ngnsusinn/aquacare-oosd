@@ -1,0 +1,42 @@
+name: Enforce Main Source Branch (sprint-*)
+
+on:
+  pull_request_target:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+      - ready_for_review
+
+permissions: {}
+
+jobs:
+  check-source-branch:
+    name: Check PR Source Branch (sprint-*)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify head branch matches sprint-*
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          echo "Target branch: main"
+          echo "Source repository: ${HEAD_REPO}"
+          echo "Source branch: ${HEAD_REF}"
+
+          if [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
+            echo "::error::PRs targeting 'main' must come from a 'sprint-*' branch in '${BASE_REPO}', not from a fork ('${HEAD_REPO}')."
+            exit 1
+          fi
+
+          if [[ "${HEAD_REF}" != sprint-* ]] || [ "${HEAD_REF}" = "sprint-" ]; then
+            echo "::error::Nhánh 'main' chỉ được phép merge từ các nhánh 'sprint-*'. Nhánh nguồn hiện tại: '${HEAD_REF}'."
+            exit 1
+          fi
+
+          echo "OK: Nhánh nguồn '${HEAD_REF}' hợp lệ (sprint-*)."
