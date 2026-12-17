@@ -2,3 +2,4 @@ name: aquacare
 
 include:
   - infra/docker-compose.yml
+  - services/docker-compose.java.yml

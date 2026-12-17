@@ -1,0 +1,21 @@
+server:
+  port: ${SERVER_PORT:8083}
+
+spring:
+  application:
+    name: svc-iot-device
+  config:
+    import: classpath:application-common.yml
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:postgres}?currentSchema=iot_device_schema&sslmode=${DB_SSLMODE:prefer}}
+    username: ${DB_USER:svc_iot_device}
+    password: ${DB_PASSWORD}
+  jpa:
+    properties:
+      hibernate:
+        default_schema: iot_device_schema
+  flyway:
+    default-schema: ${FLYWAY_HISTORY_SCHEMA:iot_device_schema}
+    schemas:
+      - iot_device_schema
+    table: ${FLYWAY_TABLE:flyway_history_svc_iot_device}
