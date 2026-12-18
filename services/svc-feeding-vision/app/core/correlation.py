@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -18,6 +19,7 @@ CORRELATION_ID_HEADER = "X-Correlation-ID"
 CORRELATION_ID_HEADER_LOWER = b"x-correlation-id"
 MAX_CORRELATION_ID_LENGTH = 128
 SAFE_HEADER_PATTERN = re.compile(r"^[\x21-\x7E]{1,128}$")
+RESERVED_ENVELOPE_KEYS = frozenset({"eventId", "eventType", "occurredAt", "correlationId"})
 
 _correlation_id_ctx: ContextVar[str | None] = ContextVar("correlation_id", default=None)
 _logger = logging.getLogger(__name__)
@@ -28,35 +30,46 @@ def get_correlation_id() -> str | None:
     return _correlation_id_ctx.get()
 
 
+def _is_valid_correlation_id(value: str | None) -> bool:
+    if value is None:
+        return False
+    trimmed = value.strip()
+    return bool(
+        trimmed and len(trimmed) <= MAX_CORRELATION_ID_LENGTH and SAFE_HEADER_PATTERN.match(trimmed)
+    )
+
+
 def resolve_correlation_id(incoming: str | None) -> str:
     """Reuse a valid printable ASCII X-Correlation-ID or generate a fresh UUID v4."""
-    if incoming is None:
-        return str(uuid.uuid4())
-    trimmed = incoming.strip()
-    if (
-        not trimmed
-        or len(trimmed) > MAX_CORRELATION_ID_LENGTH
-        or not SAFE_HEADER_PATTERN.match(trimmed)
-    ):
-        return str(uuid.uuid4())
-    return trimmed
+    if incoming is not None and _is_valid_correlation_id(incoming):
+        return incoming.strip()
+    return str(uuid.uuid4())
 
 
 def inject_correlation_headers(headers: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Build outgoing HTTP headers with X-Correlation-ID propagated from current context."""
-    result = dict(headers) if headers else {}
-    existing = next((k for k in result if k.lower() == CORRELATION_ID_HEADER.lower()), None)
-    if existing is None:
-        result[CORRELATION_ID_HEADER] = get_correlation_id() or str(uuid.uuid4())
+    """Build outgoing HTTP headers with a valid X-Correlation-ID propagated from context."""
+    result: dict[str, str] = {}
+    existing_valid: str | None = None
+    if headers:
+        for key, value in headers.items():
+            if key.lower() == CORRELATION_ID_HEADER.lower():
+                if _is_valid_correlation_id(value):
+                    existing_valid = value.strip()
+            else:
+                result[key] = value
+    result[CORRELATION_ID_HEADER] = existing_valid or get_correlation_id() or str(uuid.uuid4())
     return result
 
 
 def create_traced_http_client(**kwargs: Any) -> httpx.AsyncClient:
-    """Create an httpx.AsyncClient that propagates X-Correlation-ID on every outgoing request."""
+    """Create an httpx.AsyncClient that propagates a valid X-Correlation-ID on every request."""
 
     async def _attach_correlation_id(request: httpx.Request) -> None:
-        if CORRELATION_ID_HEADER not in request.headers:
+        existing = request.headers.get(CORRELATION_ID_HEADER)
+        if not _is_valid_correlation_id(existing):
             request.headers[CORRELATION_ID_HEADER] = get_correlation_id() or str(uuid.uuid4())
+        else:
+            request.headers[CORRELATION_ID_HEADER] = existing.strip()
 
     hooks = dict(kwargs.pop("event_hooks", None) or {})
     request_hooks = list(hooks.get("request", []))
@@ -66,19 +79,22 @@ def create_traced_http_client(**kwargs: Any) -> httpx.AsyncClient:
 
 
 def build_event_envelope(event_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Build an AsyncAPI EventEnvelope carrying the active correlationId."""
-    envelope: dict[str, Any] = {
-        "eventId": str(uuid.uuid4()),
-        "eventType": event_type,
-        "occurredAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-        "correlationId": get_correlation_id() or str(uuid.uuid4()),
-    }
-    envelope.update(payload)
+    """Build an AsyncAPI EventEnvelope without allowing payload to overwrite envelope metadata."""
+    conflicts = sorted(RESERVED_ENVELOPE_KEYS.intersection(payload.keys()))
+    if conflicts:
+        raise ValueError(
+            f"Event payload must not contain reserved EventEnvelope keys: {', '.join(conflicts)}"
+        )
+    envelope: dict[str, Any] = dict(payload)
+    envelope["eventId"] = str(uuid.uuid4())
+    envelope["eventType"] = event_type
+    envelope["occurredAt"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    envelope["correlationId"] = get_correlation_id() or str(uuid.uuid4())
     return envelope
 
 
 class CorrelationIdMiddleware:
-    """Pure ASGI middleware enforcing X-Correlation-ID on requests, logs, and responses."""
+    """Outermost ASGI middleware enforcing X-Correlation-ID across normal and 500 error paths."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -98,10 +114,12 @@ class CorrelationIdMiddleware:
         token = _correlation_id_ctx.set(correlation_id)
         start = time.perf_counter()
         status_code = 500
+        response_started = False
 
         async def send_with_correlation_id(message: Message) -> None:
-            nonlocal status_code
+            nonlocal status_code, response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 status_code = message["status"]
                 headers = [
                     (k, v)
@@ -114,6 +132,31 @@ class CorrelationIdMiddleware:
 
         try:
             await self.app(scope, receive, send_with_correlation_id)
+        except Exception:
+            _logger.exception(
+                "Unhandled exception during HTTP %s %s",
+                scope.get("method", "UNKNOWN"),
+                scope.get("path", "/"),
+            )
+            if not response_started:
+                body = json.dumps(
+                    {
+                        "code": "INTERNAL_ERROR",
+                        "message": "Internal server error",
+                        "correlationId": correlation_id,
+                    }
+                ).encode("utf-8")
+                await send_with_correlation_id(
+                    {
+                        "type": "http.response.start",
+                        "status": 500,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode("latin-1")),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": body})
         finally:
             duration_ms = int((time.perf_counter() - start) * 1000)
             _logger.info(

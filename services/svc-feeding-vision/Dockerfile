@@ -20,13 +20,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:${PATH}" \
     SERVER_PORT=8084
 
-RUN groupadd --system --gid 10001 aquacare \
-  && useradd --system --uid 10001 --gid aquacare --no-create-home --shell /usr/sbin/nologin aquacare
+RUN groupadd --gid 10001 aquacare \
+  && useradd --uid 10001 --gid aquacare --no-create-home --shell /usr/sbin/nologin aquacare
 
 WORKDIR /app
 
-COPY --from=builder --chown=10001:10001 /opt/venv /opt/venv
-COPY --chown=10001:10001 app ./app
+# Keep runtime code and virtual environment owned by root:root (read-only for uid 10001)
+COPY --from=builder /opt/venv /opt/venv
+COPY app ./app
+RUN chmod -R a+rX /opt/venv /app/app
 
 USER 10001:10001
 

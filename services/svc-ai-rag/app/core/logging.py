@@ -9,6 +9,14 @@ from datetime import UTC, datetime
 
 from .correlation import get_correlation_id
 
+LOG_LEVELS: dict[str, int] = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+
 
 class JsonLogFormatter(logging.Formatter):
     """Formats every log record as single-line JSON including service and correlationId."""
@@ -43,7 +51,7 @@ def configure_logging(service_name: str, level: str = "INFO") -> None:
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(handler)
-    root.setLevel(getattr(logging, level.upper(), logging.INFO))
+    root.setLevel(LOG_LEVELS.get(level.upper(), logging.INFO))
 
     for logger_name in ("uvicorn", "uvicorn.error"):
         uv_logger = logging.getLogger(logger_name)

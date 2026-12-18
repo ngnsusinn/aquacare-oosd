@@ -4,30 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import ssl as ssl_module
 
 import asyncpg
 
-from .config import Settings
+from .config import ALLOWED_SSLMODES, Settings
 
 _logger = logging.getLogger(__name__)
 
 
-def _resolve_ssl(sslmode: str) -> bool | str | ssl_module.SSLContext:
-    if sslmode == "disable":
-        return False
-    if sslmode == "require":
-        ctx = ssl_module.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl_module.CERT_NONE
-        return ctx
-    if sslmode in {"verify-ca", "verify-full"}:
-        return True
-    return "prefer"
+def _resolve_ssl(sslmode: str) -> str:
+    if sslmode not in ALLOWED_SSLMODES:
+        allowed = ", ".join(sorted(ALLOWED_SSLMODES))
+        raise ValueError(f"Invalid DB_SSLMODE '{sslmode}'. Allowed values: {allowed}")
+    return sslmode
 
 
-def _sanitize_error(exc: Exception) -> str:
+def _sanitize_error(exc: Exception, secret: str = "") -> str:
     detail = str(exc).replace("\r", " ").replace("\n", " ").strip()
+    if secret:
+        detail = detail.replace(secret, "***")
     if not detail:
         return type(exc).__name__
     return f"{type(exc).__name__} - {detail}"
@@ -47,6 +42,11 @@ class DatabaseManager:
         async with self._lock:
             if self._pool is not None:
                 return self._pool
+            server_settings = (
+                {"search_path": self._settings.db_search_path}
+                if self._settings.db_search_path
+                else None
+            )
             self._pool = await asyncpg.create_pool(
                 host=self._settings.db_host,
                 port=self._settings.db_port,
@@ -59,7 +59,7 @@ class DatabaseManager:
                 timeout=self._settings.db_connect_timeout,
                 command_timeout=self._settings.db_query_timeout,
                 statement_cache_size=0,
-                server_settings={"search_path": self._settings.db_search_path},
+                server_settings=server_settings,
             )
             return self._pool
 
@@ -75,7 +75,7 @@ class DatabaseManager:
         except Exception as exc:
             _logger.warning(
                 "Initial database connection failed (service stays alive for /health/live): %s",
-                _sanitize_error(exc),
+                _sanitize_error(exc, self._settings.db_password),
             )
 
     async def check_ready(self) -> bool:
@@ -89,7 +89,10 @@ class DatabaseManager:
             _logger.error("Database readiness check returned unexpected result")
             return False
         except Exception as exc:
-            _logger.error("Database readiness check failed: %s", _sanitize_error(exc))
+            _logger.error(
+                "Database readiness check failed: %s",
+                _sanitize_error(exc, self._settings.db_password),
+            )
             return False
 
     async def close(self) -> None:

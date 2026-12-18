@@ -4,8 +4,8 @@ Khuôn FastAPI (Python 3.11, Uvicorn, `asyncpg`, `httpx`, `ruff`) thống nhất
 
 | Service | Port (`Kong` / loopback) | DB Schema | Runtime DB Role (`OOP-3`) | `search_path` | SRS B.5.2 |
 |---|---|---|---|---|---|
-| `svc-feeding-vision` | `8084` | `feeding_vision_schema` | `svc_feeding_vision` | `feeding_vision_schema` | B.5.2 (4) |
-| `svc-ai-rag` | `8085` | `ai_rag_schema` | `svc_ai_rag` | `ai_rag_schema, extensions` (`pgvector`) | B.5.2 (5) |
+| `svc-feeding-vision` | `8084` | `feeding_vision_schema` | `svc_feeding_vision` | Mặc định theo role DB (`DB_SEARCH_PATH` tùy chọn) | B.5.2 (4) |
+| `svc-ai-rag` | `8085` | `ai_rag_schema` | `svc_ai_rag` | Mặc định theo role DB (`DB_SEARCH_PATH` tùy chọn, gồm `pgvector`) | B.5.2 (5) |
 
 Các thành phần nền giống hệt bên Java (`OOP-4`):
 - **Health probes:**

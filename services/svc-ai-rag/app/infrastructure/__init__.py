@@ -1,1 +1,4 @@
-"""Infrastructure adapters for svc-ai-rag (HttpSnapshotClient, CircuitBreaker, pgvector, LLM)."""
+"""Infrastructure adapters for svc-ai-rag.
+
+Planned adapters (Sprint 5-6): HttpSnapshotClient, CircuitBreakerSnapshotClient, pgvector, LLM.
+"""
