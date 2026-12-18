@@ -133,12 +133,12 @@ class CorrelationIdMiddleware:
         try:
             await self.app(scope, receive, send_with_correlation_id)
         except Exception:
-            _logger.exception(
-                "Unhandled exception during HTTP %s %s",
-                scope.get("method", "UNKNOWN"),
-                scope.get("path", "/"),
-            )
             if not response_started:
+                _logger.exception(
+                    "Unhandled exception during HTTP %s %s",
+                    scope.get("method", "UNKNOWN"),
+                    scope.get("path", "/"),
+                )
                 body = json.dumps(
                     {
                         "code": "INTERNAL_ERROR",
