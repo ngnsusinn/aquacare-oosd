@@ -3,6 +3,7 @@ package com.aquacare.common.health;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,8 +12,8 @@ import org.springframework.boot.actuate.health.HealthIndicator;
 
 /**
  * Database readiness health indicator used by Actuator's /health/ready group. Executes a lightweight
- * query against the service's own DataSource and emits a clear ERROR log with active correlationId
- * whenever the database cannot be reached.
+ * query against the service's own DataSource and emits a clear, credential-redacted ERROR log with
+ * active correlationId whenever the database cannot be reached.
  */
 public class DatabaseReadinessHealthIndicator implements HealthIndicator {
 
@@ -20,10 +21,14 @@ public class DatabaseReadinessHealthIndicator implements HealthIndicator {
       LoggerFactory.getLogger(DatabaseReadinessHealthIndicator.class);
   private static final String VALIDATION_QUERY = "SELECT 1";
   private static final int QUERY_TIMEOUT_SECONDS = 2;
+  private static final Pattern PASSWORD_PARAM_PATTERN =
+      Pattern.compile("(?i)(password\\s*=\\s*)([^&;\\s'\"]+)");
+  private static final Pattern URL_USERINFO_PATTERN =
+      Pattern.compile("(://)([^/@\\s:]+):([^/@\\s]+)(@)");
 
   private final DataSource dataSource;
 
-  public DatabaseReadinessHealthIndicator(final DataSource dataSource) {
+  public DatabaseReadinessHealthIndicator(DataSource dataSource) {
     this.dataSource = dataSource;
   }
 
@@ -48,15 +53,18 @@ public class DatabaseReadinessHealthIndicator implements HealthIndicator {
     }
   }
 
-  private String rootCauseSummary(final Throwable throwable) {
+  private String rootCauseSummary(Throwable throwable) {
     Throwable current = throwable;
     while (current.getCause() != null && current.getCause() != current) {
       current = current.getCause();
     }
-    final String message = current.getMessage();
+    String message = current.getMessage();
     if (message == null || message.isBlank()) {
       return current.getClass().getSimpleName();
     }
-    return message.replaceAll("[\\r\\n]+", " ").trim();
+    String sanitized = message.replaceAll("[\\r\\n]+", " ").trim();
+    sanitized = PASSWORD_PARAM_PATTERN.matcher(sanitized).replaceAll("$1***");
+    sanitized = URL_USERINFO_PATTERN.matcher(sanitized).replaceAll("$1***:***$4");
+    return sanitized;
   }
 }

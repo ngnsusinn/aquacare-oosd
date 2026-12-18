@@ -7,7 +7,7 @@ spring:
   config:
     import: classpath:application-common.yml
   datasource:
-    url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:postgres}?currentSchema=iot_device_schema&sslmode=${DB_SSLMODE:prefer}}
+    url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:postgres}?currentSchema=iot_device_schema&sslmode=${DB_SSLMODE:prefer}&connectTimeout=3&socketTimeout=5}
     username: ${DB_USER:svc_iot_device}
     password: ${DB_PASSWORD}
   jpa:
@@ -15,7 +15,7 @@ spring:
       hibernate:
         default_schema: iot_device_schema
   flyway:
-    default-schema: ${FLYWAY_HISTORY_SCHEMA:iot_device_schema}
+    default-schema: ${FLYWAY_HISTORY_SCHEMA:flyway_admin}
     schemas:
       - iot_device_schema
     table: ${FLYWAY_TABLE:flyway_history_svc_iot_device}

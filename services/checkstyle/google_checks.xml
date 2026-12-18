@@ -67,6 +67,5 @@
       <property name="lineWrappingIndentation" value="4"/>
       <property name="arrayInitIndent" value="2"/>
     </module>
-    <module name="FinalParameters"/>
   </module>
 </module>

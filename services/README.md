@@ -17,11 +17,12 @@ Module dùng chung `services/svc-common` cung cấp tự động cho cả 5 dị
 - **Truy vết `X-Correlation-ID`:** `CorrelationIdFilter` dùng lại header `X-Correlation-ID` hợp lệ nếu có, tự sinh UUID v4 nếu thiếu/không hợp lệ, gắn vào SLF4J MDC (`correlationId`), trả lại trong response header và ghi log JSON mỗi request.
 - **Structured JSON Logs (`SRS NFR-MAINT-003`):** xuất JSON (`logstash` format) có sẵn trường `service` và `correlationId`.
 - **Cô lập Schema & Flyway (`OOP-3`):**
-  - Runtime DataSource chỉ kết nối bằng role DML-only `svc_<service>` với `currentSchema=<service>_schema`.
-  - Flyway cố định `create-schemas: false`, `baseline-on-migrate: true`, `baseline-version: 0` (để `V1__create_telemetry_logs.sql` trong `svc-iot-device` luôn được thực thi kể cả khi `flyway_admin` đã có bảng lịch sử của dịch vụ khác) và `schemas: [<service>_schema]`.
-  - Khi khai báo `FLYWAY_USER`/`FLYWAY_PASSWORD` + `FLYWAY_HISTORY_SCHEMA=flyway_admin`, Flyway tự động chạy bằng role migration và ghi lịch sử vào `flyway_admin.flyway_history_svc_<service>`, không đụng schema của dịch vụ khác. Nếu chạy Flyway CLI bên ngoài, đặt `FLYWAY_ENABLED=false`.
-- **Checkstyle (`SRS NFR-MAINT-002`):** kiểm tra Google Java Style tự động ở pha `validate`.
-- **Dockerfile multi-stage:** build bằng `maven:3.9.9-eclipse-temurin-21-alpine`, runtime `eclipse-temurin:21-jre-alpine`, non-root user (`uid 10001`), JVM cố định `-Xmx256m`, `HEALTHCHECK` gọi `/health/ready`.
+  - Runtime DataSource chỉ kết nối bằng role DML-only `svc_<service>` với `currentSchema=<service>_schema` (kèm `&connectTimeout=3&socketTimeout=5`).
+  - Flyway cố định `create-schemas: false`, `default-schema: ${FLYWAY_HISTORY_SCHEMA:flyway_admin}`, `baseline-on-migrate: true`, `baseline-version: 0` (để `V1__create_telemetry_logs.sql` trong `svc-iot-device` luôn được thực thi kể cả khi `flyway_admin` đã có bảng lịch sử của dịch vụ khác) và `schemas: [<service>_schema]`.
+  - **Quy tắc bắt buộc cho mọi migration từ Sprint 2+:** Vì `default-schema: flyway_admin` đứng đầu `search_path` của Flyway, mọi câu lệnh SQL trong `src/main/resources/db/migration/V*__*.sql` **bắt buộc ghi rõ tiền tố schema** `<service>_schema.<table_name>` (giống `V1__create_telemetry_logs.sql` của `OOP-3`).
+  - **Bảo mật runtime (`SRS SW-002`):** Ở môi trường dev cục bộ (`--profile local-db`) có thể bật `FLYWAY_ENABLED=true` với `FLYWAY_USER`/`FLYWAY_PASSWORD`; trên **Supabase / production bắt buộc đặt `FLYWAY_ENABLED=false` và để trống `FLYWAY_USER`/`FLYWAY_PASSWORD`** trên các container runtime (chạy Flyway tách biệt bằng CLI/job theo `db/init/README.md` Mục 4 để không đưa credential DDL/superuser vào ENV runtime).
+- **Checkstyle (`SRS NFR-MAINT-002`):** kiểm tra Google Java Style tự động ở pha `validate` (có `services/.mvn/.gitkeep` nên chạy được cả từ `services/` lẫn từ từng thư mục module con `services/svc-*`).
+- **Dockerfile multi-stage:** build bằng `maven:3.9.9-eclipse-temurin-21-alpine` (dùng BuildKit cache `/root/.m2` và copy chính xác `<artifactId>.jar`), runtime `eclipse-temurin:21-jre-alpine`, `app.jar` thuộc `root:root` (`0444`, read-only đối với runtime user non-root `uid 10001`), JVM cố định `-Xmx256m`, `HEALTHCHECK` gọi `/health/ready` (`--max-time 4`).
 
 ---
 

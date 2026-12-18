@@ -47,6 +47,7 @@
   </dependencyManagement>
 
   <build>
+    <finalName>${project.artifactId}</finalName>
     <pluginManagement>
       <plugins>
         <plugin>
@@ -66,7 +67,6 @@
           </dependencies>
           <configuration>
             <configLocation>${maven.multiModuleProjectDirectory}/checkstyle/google_checks.xml</configLocation>
-            <encoding>UTF-8</encoding>
             <consoleOutput>true</consoleOutput>
             <failsOnError>true</failsOnError>
             <violationSeverity>warning</violationSeverity>

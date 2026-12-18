@@ -1,8 +1,10 @@
+# syntax=docker/dockerfile:1
 # Multi-stage Dockerfile for svc-identity (build context: ./services)
 FROM maven:3.9.9-eclipse-temurin-21-alpine AS builder
 
 WORKDIR /workspace
 
+COPY .mvn ./.mvn
 COPY pom.xml ./
 COPY checkstyle/google_checks.xml ./checkstyle/google_checks.xml
 COPY svc-common/pom.xml ./svc-common/pom.xml
@@ -15,8 +17,9 @@ COPY svc-notification/pom.xml ./svc-notification/pom.xml
 COPY svc-common/src ./svc-common/src
 COPY svc-identity/src ./svc-identity/src
 
-RUN mvn -B -q -pl svc-identity -am package \
-  && cp svc-identity/target/svc-identity-*.jar /workspace/app.jar
+RUN --mount=type=cache,target=/root/.m2 \
+  mvn -B -q -pl svc-identity -am package \
+  && cp svc-identity/target/svc-identity.jar /workspace/app.jar
 
 FROM eclipse-temurin:21-jre-alpine AS runtime
 
@@ -26,7 +29,8 @@ RUN apk add --no-cache curl \
 
 WORKDIR /app
 
-COPY --from=builder --chown=10001:10001 /workspace/app.jar /app/app.jar
+COPY --from=builder /workspace/app.jar /app/app.jar
+RUN chmod 0444 /app/app.jar
 
 USER 10001:10001
 
@@ -34,6 +38,6 @@ ENV SERVER_PORT=8081
 EXPOSE 8081
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
-  CMD curl -fsS "http://127.0.0.1:${SERVER_PORT}/health/ready" >/dev/null || exit 1
+  CMD curl -fsS --max-time 4 "http://127.0.0.1:${SERVER_PORT}/health/ready" >/dev/null || exit 1
 
 ENTRYPOINT ["java", "-Xmx256m", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
