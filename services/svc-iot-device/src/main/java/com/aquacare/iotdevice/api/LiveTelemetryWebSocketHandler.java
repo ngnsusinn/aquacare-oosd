@@ -1,17 +1,22 @@
-package com.aquacare.iotdevice.live;
+package com.aquacare.iotdevice.api;
 
+import com.aquacare.iotdevice.application.LiveTelemetryHub;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.URI;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
-import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 /**
@@ -26,6 +31,9 @@ public class LiveTelemetryWebSocketHandler extends TextWebSocketHandler {
   private static final String POND = "pondId";
   private static final String LIVE_SOCKET = "liveSocket";
 
+  private static final String AUTH_TIMER = "authTimer";
+  private final ScheduledExecutorService timers =
+      Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().factory());
   private final LiveTelemetryHub hub;
   private final ObjectMapper json;
 
@@ -42,6 +50,32 @@ public class LiveTelemetryWebSocketHandler extends TextWebSocketHandler {
       return;
     }
     session.getAttributes().put(POND, pondId);
+    session.getAttributes().put(
+        AUTH_TIMER, timers.schedule(() -> expire(session), 10, TimeUnit.SECONDS));
+  }
+
+  @PreDestroy
+  void shutdown() {
+    timers.shutdownNow();
+  }
+
+  private void expire(WebSocketSession session) {
+    if (session.getAttributes().remove(AUTH_TIMER) != null) {
+      try {
+        session.close(CloseStatus.POLICY_VIOLATION.withReason("Auth timeout"));
+      } catch (IOException ignored) {
+        // The peer already disconnected.
+      }
+    }
+  }
+
+  private boolean cancelTimeout(WebSocketSession session) {
+    var timer = (ScheduledFuture<?>) session.getAttributes().remove(AUTH_TIMER);
+    if (timer == null) {
+      return false;
+    }
+    timer.cancel(false);
+    return true;
   }
 
   @Override
@@ -56,17 +90,23 @@ public class LiveTelemetryWebSocketHandler extends TextWebSocketHandler {
               "bản tin đầu tiên phải là {\"type\":\"auth\",\"token\":...}"));
       return;
     }
-    // Gửi từ luồng MQTT: decorator tuần tự hóa việc gửi và cắt client gửi chậm quá 1 giây.
-    WebSocketSession live = new ConcurrentWebSocketSessionDecorator(session, 1000, 512 * 1024);
-    session.getAttributes().put(LIVE_SOCKET, live);
-    hub.subscribe((UUID) session.getAttributes().get(POND), live);
+    UUID pondId = (UUID) session.getAttributes().get(POND);
+    if (pondId == null || !cancelTimeout(session)) {
+      return;
+    }
+    session.getAttributes().put(LIVE_SOCKET, true);
+    hub.subscribe(pondId, session);
+    if (!session.isOpen()) {
+      hub.unsubscribe(pondId, session);
+    }
   }
 
   @Override
   public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-    Object live = session.getAttributes().get(LIVE_SOCKET);
-    if (live != null) {
-      hub.unsubscribe((UUID) session.getAttributes().get(POND), (WebSocketSession) live);
+    cancelTimeout(session);
+    UUID pondId = (UUID) session.getAttributes().get(POND);
+    if (pondId != null) {
+      hub.unsubscribe(pondId, session);
     }
   }
 

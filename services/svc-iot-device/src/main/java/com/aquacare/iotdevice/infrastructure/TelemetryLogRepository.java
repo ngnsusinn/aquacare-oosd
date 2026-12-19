@@ -1,5 +1,8 @@
-package com.aquacare.iotdevice.telemetry;
+package com.aquacare.iotdevice.infrastructure;
 
+import com.aquacare.iotdevice.domain.SensorChannel;
+import com.aquacare.iotdevice.domain.TelemetryLog;
+import com.aquacare.iotdevice.domain.TelemetryRecord;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;

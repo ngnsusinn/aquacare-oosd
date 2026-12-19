@@ -9,7 +9,7 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:postgres}?currentSchema=iot_device_schema&sslmode=${DB_SSLMODE:prefer}&connectTimeout=3&socketTimeout=5}
     username: ${DB_USER:${DB_USERNAME:svc_iot_device}}
-    password: ${DB_PASSWORD:${DB_PASSWORD_IOT_DEVICE:}}
+    password: ${DB_PASSWORD:${DB_PASSWORD_IOT_DEVICE}}
   jpa:
     properties:
       hibernate:
@@ -32,7 +32,7 @@ aquacare:
   mqtt:
     url: ${MQTT_URL:tcp://localhost:1883}
     username: ${MQTT_USERNAME:svc-iot-device}
-    password: ${MQTT_PASSWORD:}
+    password: ${MQTT_PASSWORD}
     client-id: ${MQTT_CLIENT_ID:svc-iot-device}
   ws:
     allowed-origin-patterns: ${WS_ALLOWED_ORIGIN_PATTERNS:http://localhost:[*],http://127.0.0.1:[*]}

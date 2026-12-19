@@ -1,4 +1,4 @@
-package com.aquacare.iotdevice.telemetry;
+package com.aquacare.iotdevice.domain;
 
 /** Kênh cảm biến theo SensorChannel trong contracts/asyncapi.yaml. */
 public enum SensorChannel {

@@ -1,14 +1,17 @@
-package com.aquacare.iotdevice.mqtt;
+package com.aquacare.iotdevice.infrastructure;
 
-import com.aquacare.iotdevice.telemetry.TelemetryIngestor;
-import com.aquacare.iotdevice.telemetry.TelemetryRecord;
+import com.aquacare.iotdevice.application.TelemetryIngestor;
+import com.aquacare.iotdevice.domain.TelemetryRecord;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.sql.SQLException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.integration.mqtt.support.MqttHeaders;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.stereotype.Component;
@@ -55,6 +58,16 @@ public class MqttTelemetryListener {
       LOG.warn("Bỏ telemetry sai định dạng từ MAC {}: {}", mac, e.getMessage());
       return;
     }
-    ingestor.onTelemetry(mac, record);
+    try {
+      ingestor.onTelemetry(mac, record);
+    } catch (DataAccessException e) {
+      Throwable cause = e.getMostSpecificCause();
+      String state = cause instanceof SQLException sql ? sql.getSQLState() : null;
+      if (!(e instanceof DataIntegrityViolationException)
+          && (state == null || !state.startsWith("22"))) {
+        throw e;
+      }
+      LOG.warn("Bỏ dữ liệu không hợp lệ từ MAC {} seq={} SQLState={}", mac, record.seq(), state);
+    }
   }
 }

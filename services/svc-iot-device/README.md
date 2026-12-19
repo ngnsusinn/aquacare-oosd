@@ -18,6 +18,7 @@ Các lớp theo SRS B.5.2 mục (3): `TelemetryIngestor`, `LiveTelemetryHub` (Ob
 ## Chạy trên máy cá nhân
 
 Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
+Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
 Mẫu này giả định CSDL đã chạy migration V1 của OOP-3. Với CSDL mới, bật Flyway và cấu hình tài khoản migration theo [hướng dẫn Java](../README.md).
 
 Từ thư mục gốc của repo, chạy
@@ -35,7 +36,7 @@ Khi chạy trực tiếp trên máy, dùng broker OOP-6 mở cổng 1883. Trư�
 |---|---|
 | `DB_URL`, `DB_USER`, `DB_PASSWORD` | Nếu thiếu `DB_URL`, dịch vụ ghép URL từ `DB_HOST`, `DB_PORT`, `DB_NAME` và `DB_SSLMODE`. Tài khoản và mật khẩu dự phòng lấy từ `DB_USERNAME` và `DB_PASSWORD_IOT_DEVICE`. |
 | `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` | `localhost`, `5672`, `guest`, `guest`, `/` |
-| `MQTT_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` | `tcp://localhost:1883`, `svc-iot-device`, rỗng, `svc-iot-device` |
+| `MQTT_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` | `tcp://localhost:1883`, `svc-iot-device`, bắt buộc, `svc-iot-device` |
 | `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:[*],http://127.0.0.1:[*]` |
 | `SERVER_PORT` | `8083` |
 
@@ -74,7 +75,7 @@ Sau đó, mỗi khi ao có số đo mới, server gửi xuống:
 | Trường hợp | Server xử lý |
 |---|---|
 | `pondId` không phải UUID | Đóng với mã `1007` |
-| Bản tin đầu không phải `auth` hoặc `token` rỗng | Đóng với mã `1008` |
+| Không gửi `auth` trong 10 giây, bản tin đầu không phải `auth` hoặc `token` rỗng | Đóng với mã `1008` |
 | Header `Origin` không nằm trong `WS_ALLOWED_ORIGIN_PATTERNS` | Từ chối bắt tay, HTTP `403` |
 
 ## Sự kiện `TelemetryIngested`
@@ -96,6 +97,13 @@ Phát lên exchange `aquacare.events`, routing key `device.telemetry.ingested`, 
 ```
 
 ## Khi có lỗi
+
+Dịch vụ chỉ nhận `recordedAt` có năm từ 1970 đến 9999. Khi dữ liệu vi phạm ràng buộc
+hoặc PostgreSQL trả về SQLState nhóm 22, dịch vụ bỏ bản tin và ghi cảnh báo kèm MAC.
+Lỗi kết nối DB vẫn được chuyển đến Paho để thử lại.
+
+Mỗi client WebSocket có hàng đợi riêng tối đa 64 bản tin. Khi đầy, dịch vụ đóng kết nối
+của client đó để các client khác tiếp tục nhận dữ liệu.
 
 | Tình huống | Hành vi |
 |---|---|

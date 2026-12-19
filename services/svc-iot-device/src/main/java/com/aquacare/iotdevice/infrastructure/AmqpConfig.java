@@ -1,4 +1,4 @@
-package com.aquacare.iotdevice.events;
+package com.aquacare.iotdevice.infrastructure;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.amqp.core.TopicExchange;

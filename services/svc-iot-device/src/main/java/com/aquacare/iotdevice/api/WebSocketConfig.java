@@ -1,4 +1,4 @@
-package com.aquacare.iotdevice.live;
+package com.aquacare.iotdevice.api;
 
 import com.aquacare.iotdevice.IotProperties;
 import org.springframework.context.annotation.Configuration;

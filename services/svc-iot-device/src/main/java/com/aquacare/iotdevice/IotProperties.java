@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.util.Assert;
 
 /**
  * Cấu hình của svc-iot-device (tiền tố {@code aquacare}).
@@ -17,7 +18,14 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("aquacare")
 public record IotProperties(Mqtt mqtt, Ws ws, Map<String, UUID> pondByMac) {
 
-  public record Mqtt(String url, String username, String password, String clientId) {}
+  public record Mqtt(String url, String username, String password, String clientId) {
+    public Mqtt {
+      Assert.hasText(url, "MQTT_URL must not be blank");
+      Assert.hasText(username, "MQTT_USERNAME must not be blank");
+      Assert.hasText(password, "MQTT_PASSWORD must not be blank");
+      Assert.hasText(clientId, "MQTT_CLIENT_ID must not be blank");
+    }
+  }
 
   public record Ws(List<String> allowedOriginPatterns) {}
 

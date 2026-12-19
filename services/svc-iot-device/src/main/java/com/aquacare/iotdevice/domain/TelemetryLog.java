@@ -1,4 +1,4 @@
-package com.aquacare.iotdevice.telemetry;
+package com.aquacare.iotdevice.domain;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;

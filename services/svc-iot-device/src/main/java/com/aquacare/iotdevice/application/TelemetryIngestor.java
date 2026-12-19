@@ -1,8 +1,11 @@
-package com.aquacare.iotdevice.telemetry;
+package com.aquacare.iotdevice.application;
 
 import com.aquacare.iotdevice.IotProperties;
-import com.aquacare.iotdevice.events.TelemetryEventPublisher;
-import com.aquacare.iotdevice.live.LiveTelemetryHub;
+import com.aquacare.iotdevice.domain.SensorChannel;
+import com.aquacare.iotdevice.domain.TelemetryLog;
+import com.aquacare.iotdevice.domain.TelemetryRecord;
+import com.aquacare.iotdevice.infrastructure.TelemetryEventPublisher;
+import com.aquacare.iotdevice.infrastructure.TelemetryLogRepository;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;

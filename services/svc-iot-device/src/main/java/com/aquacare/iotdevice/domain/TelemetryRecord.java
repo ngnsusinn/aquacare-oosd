@@ -1,4 +1,4 @@
-package com.aquacare.iotdevice.telemetry;
+package com.aquacare.iotdevice.domain;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Instant;
@@ -42,7 +42,11 @@ public record TelemetryRecord(
     }
     Instant at;
     try {
-      at = OffsetDateTime.parse(recordedAt.asText()).toInstant();
+      OffsetDateTime timestamp = OffsetDateTime.parse(recordedAt.asText());
+      if (timestamp.getYear() < 1970 || timestamp.getYear() > 9999) {
+        throw new IllegalArgumentException("recordedAt phải thuộc các năm 1970 đến 9999");
+      }
+      at = timestamp.toInstant();
     } catch (DateTimeParseException e) {
       throw new IllegalArgumentException("recordedAt không đúng date-time: " + recordedAt.asText());
     }

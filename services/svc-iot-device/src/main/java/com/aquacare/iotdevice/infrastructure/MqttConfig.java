@@ -1,4 +1,4 @@
-package com.aquacare.iotdevice.mqtt;
+package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.iotdevice.IotProperties;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;

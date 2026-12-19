@@ -1,6 +1,6 @@
-package com.aquacare.iotdevice.events;
+package com.aquacare.iotdevice.infrastructure;
 
-import com.aquacare.iotdevice.telemetry.TelemetryRecord;
+import com.aquacare.iotdevice.domain.TelemetryRecord;
 import jakarta.annotation.PreDestroy;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -37,7 +37,7 @@ public class TelemetryEventPublisher {
           0,
           TimeUnit.MILLISECONDS,
           new ArrayBlockingQueue<>(10_000),
-          runnable -> new Thread(runnable, "telemetry-events"));
+          Thread.ofPlatform().daemon().name("telemetry-events").factory());
 
   public TelemetryEventPublisher(RabbitTemplate rabbit) {
     this.rabbit = rabbit;
@@ -46,7 +46,13 @@ public class TelemetryEventPublisher {
   @PreDestroy
   void shutdown() throws InterruptedException {
     sender.shutdown();
-    sender.awaitTermination(5, TimeUnit.SECONDS);
+    try {
+      sender.awaitTermination(5, TimeUnit.SECONDS);
+    } finally {
+      if (!sender.isTerminated()) {
+        sender.shutdownNow();
+      }
+    }
   }
 
   // shortcut: phát ngay sau khi lưu, RabbitMQ lỗi thì sự kiện này mất (số đo vẫn đã lưu);
