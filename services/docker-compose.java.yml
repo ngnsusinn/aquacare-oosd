@@ -116,6 +116,16 @@ services:
       <<: *java-common-env
       SERVER_PORT: "8083"
       DB_USER: ${DB_USER_IOT_DEVICE:-svc_iot_device}
+      MQTT_URL: ${MQTT_URL:-tcp://mqtt-broker:1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-svc-iot-device}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-svc-iot-device}
+      WS_ALLOWED_ORIGIN_PATTERNS: "${WS_ALLOWED_ORIGIN_PATTERNS:-http://localhost:[*],http://127.0.0.1:[*]}"
+      RABBITMQ_HOST: ${RABBITMQ_HOST:-event-bus}
+      RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-${RABBITMQ_DEFAULT_USER:-guest}}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-${RABBITMQ_DEFAULT_PASS:-guest}}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-${RABBITMQ_DEFAULT_VHOST:-/}}
       DB_PASSWORD: ${DB_PASSWORD_IOT_DEVICE:?Missing DB_PASSWORD_IOT_DEVICE in .env}
     expose:
       - "8083"
