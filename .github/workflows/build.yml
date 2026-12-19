@@ -106,24 +106,31 @@ jobs:
       matrix:
         include:
           - service: svc-identity
+            type: java
             context: ./services
             dockerfile: ./services/svc-identity/Dockerfile
           - service: svc-pond-config
+            type: java
             context: ./services
             dockerfile: ./services/svc-pond-config/Dockerfile
           - service: svc-iot-device
+            type: java
             context: ./services
             dockerfile: ./services/svc-iot-device/Dockerfile
           - service: svc-feeding-vision
+            type: python
             context: ./services/svc-feeding-vision
             dockerfile: ./services/svc-feeding-vision/Dockerfile
           - service: svc-ai-rag
+            type: python
             context: ./services/svc-ai-rag
             dockerfile: ./services/svc-ai-rag/Dockerfile
           - service: svc-commerce-ops
+            type: java
             context: ./services
             dockerfile: ./services/svc-commerce-ops/Dockerfile
           - service: svc-notification
+            type: java
             context: ./services
             dockerfile: ./services/svc-notification/Dockerfile
     steps:
@@ -136,6 +143,48 @@ jobs:
             echo "::error::Missing required Dockerfile: ${{ matrix.dockerfile }}"
             exit 1
           fi
+
+      - name: Configure Maven mirror and retry policy (Java services)
+        if: matrix.type == 'java'
+        run: |
+          mkdir -p services/.mvn
+          cat <<'EOF' > services/.mvn/settings.xml
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <profiles>
+              <profile>
+                <id>ci-gcs-maven-central</id>
+                <repositories>
+                  <repository>
+                    <id>gcs-maven-central</id>
+                    <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+                    <releases><enabled>true</enabled></releases>
+                    <snapshots><enabled>false</enabled></snapshots>
+                  </repository>
+                </repositories>
+                <pluginRepositories>
+                  <pluginRepository>
+                    <id>gcs-maven-central</id>
+                    <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+                    <releases><enabled>true</enabled></releases>
+                    <snapshots><enabled>false</enabled></snapshots>
+                  </pluginRepository>
+                </pluginRepositories>
+              </profile>
+            </profiles>
+            <activeProfiles>
+              <activeProfile>ci-gcs-maven-central</activeProfile>
+            </activeProfiles>
+          </settings>
+          EOF
+          cat <<'EOF' > services/.mvn/maven.config
+          --settings
+          /workspace/.mvn/settings.xml
+          -Daether.connector.http.retryHandler.count=5
+          -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+          EOF
+          chmod 0644 services/.mvn/settings.xml services/.mvn/maven.config
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
