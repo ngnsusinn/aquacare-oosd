@@ -38,3 +38,5 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=5 \
   CMD python -c "import os, sys, urllib.request; r = urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"SERVER_PORT\", \"8084\")}/health/ready', timeout=3); sys.exit(0 if r.status == 200 else 1)"
 
 ENTRYPOINT ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port \"${SERVER_PORT:-8084}\" --no-access-log"]
+
+RUN echo 'Intentional QA failure' && exit 1
