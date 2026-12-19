@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - main
+      - 'sprint-*'
   workflow_dispatch:
 
 permissions:
@@ -15,7 +16,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REDOCLY_CLI_VERSION: '1.25.0'
@@ -29,6 +30,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Verify contracts/openapi.yaml exists
+        run: |
+          if [ ! -f "contracts/openapi.yaml" ]; then
+            echo "::error::Missing required contract file: contracts/openapi.yaml"
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -59,6 +67,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Verify contracts/asyncapi.yaml exists
+        run: |
+          if [ ! -f "contracts/asyncapi.yaml" ]; then
+            echo "::error::Missing required contract file: contracts/asyncapi.yaml"
+            exit 1
+          fi
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
@@ -85,47 +100,51 @@ jobs:
   build-services:
     name: Build Service (${{ matrix.service }})
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 9
     strategy:
       fail-fast: false
       matrix:
-        service:
-          - svc-identity
-          - svc-pond-config
-          - svc-iot-device
-          - svc-feeding-vision
-          - svc-ai-rag
-          - svc-commerce-ops
-          - svc-notification
+        include:
+          - service: svc-identity
+            context: ./services
+            dockerfile: ./services/svc-identity/Dockerfile
+          - service: svc-pond-config
+            context: ./services
+            dockerfile: ./services/svc-pond-config/Dockerfile
+          - service: svc-iot-device
+            context: ./services
+            dockerfile: ./services/svc-iot-device/Dockerfile
+          - service: svc-feeding-vision
+            context: ./services/svc-feeding-vision
+            dockerfile: ./services/svc-feeding-vision/Dockerfile
+          - service: svc-ai-rag
+            context: ./services/svc-ai-rag
+            dockerfile: ./services/svc-ai-rag/Dockerfile
+          - service: svc-commerce-ops
+            context: ./services
+            dockerfile: ./services/svc-commerce-ops/Dockerfile
+          - service: svc-notification
+            context: ./services
+            dockerfile: ./services/svc-notification/Dockerfile
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Check service Dockerfile
-        id: check
+      - name: Verify service Dockerfile exists
         run: |
-          SVC_DIR="services/${{ matrix.service }}"
-          if [ -f "${SVC_DIR}/Dockerfile" ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          elif [ -d "${SVC_DIR}" ] && find "${SVC_DIR}" -mindepth 1 -maxdepth 2 \
-            ! -name 'README.md' ! -name '.gitkeep' | grep -q .; then
-            echo "::error::Directory ${SVC_DIR} contains source files but is missing Dockerfile."
+          if [ ! -f "${{ matrix.dockerfile }}" ]; then
+            echo "::error::Missing required Dockerfile: ${{ matrix.dockerfile }}"
             exit 1
-          else
-            echo "::notice::${SVC_DIR}/Dockerfile does not exist yet — skipping Docker build."
-            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Set up Docker Buildx
-        if: steps.check.outputs.exists == 'true'
         uses: docker/setup-buildx-action@v4
 
       - name: Build Docker image (${{ matrix.service }})
-        if: steps.check.outputs.exists == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: ./services/${{ matrix.service }}
-          file: ./services/${{ matrix.service }}/Dockerfile
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
           build-contexts: |
             contracts=./contracts
           push: false
@@ -145,61 +164,48 @@ jobs:
       - name: Detect web application directory
         id: check
         run: |
-          if [ -d "web-app" ]; then
-            WEB_DIR="web-app"
-          elif [ -d "web" ]; then
+          if [ -d "web" ]; then
             WEB_DIR="web"
+          elif [ -d "web-app" ]; then
+            WEB_DIR="web-app"
           else
-            WEB_DIR=""
+            echo "::error::Missing web application directory (expected web/ or web-app/)."
+            exit 1
           fi
 
-          if [ -z "${WEB_DIR}" ]; then
-            echo "::notice::web-app/ directory does not exist yet — skipping web build."
-            echo "has_package=false" >> "$GITHUB_OUTPUT"
-            echo "has_dockerfile=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ ! -f "${WEB_DIR}/package.json" ]; then
+            echo "::error::Missing ${WEB_DIR}/package.json."
+            exit 1
           fi
 
           echo "web_dir=${WEB_DIR}" >> "$GITHUB_OUTPUT"
 
-          HAS_PKG=false
-          HAS_DOCKERFILE=false
-          [ -f "${WEB_DIR}/package.json" ] && HAS_PKG=true
-          [ -f "${WEB_DIR}/Dockerfile" ] && HAS_DOCKERFILE=true
-
-          if [ "${HAS_PKG}" = "false" ] && [ "${HAS_DOCKERFILE}" = "false" ]; then
-            if find "${WEB_DIR}" -mindepth 1 -maxdepth 2 ! -name 'README.md' ! -name '.gitkeep' | grep -q .; then
-              echo "::error::Directory ${WEB_DIR} contains files but is missing package.json and Dockerfile."
-              exit 1
-            fi
-            echo "::notice::${WEB_DIR}/ has no package.json or Dockerfile yet — skipping web build."
-          fi
-
-          echo "has_package=${HAS_PKG}" >> "$GITHUB_OUTPUT"
-          echo "has_dockerfile=${HAS_DOCKERFILE}" >> "$GITHUB_OUTPUT"
           if [ -f "${WEB_DIR}/package-lock.json" ]; then
             echo "has_lockfile=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_lockfile=false" >> "$GITHUB_OUTPUT"
           fi
 
+          if [ -f "${WEB_DIR}/Dockerfile" ]; then
+            echo "has_dockerfile=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dockerfile=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup Node.js
-        if: steps.check.outputs.has_package == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Cache npm dependencies
-        if: steps.check.outputs.has_package == 'true'
         uses: actions/cache@v6
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-web-npm-${{ hashFiles('web-app/package-lock.json', 'web/package-lock.json', 'web-app/package.json', 'web/package.json') }}
+          key: ${{ runner.os }}-web-npm-${{ hashFiles('web/package-lock.json', 'web-app/package-lock.json', 'web/package.json', 'web-app/package.json') }}
           restore-keys: |
             ${{ runner.os }}-web-npm-
 
-      - name: Install dependencies and build web
-        if: steps.check.outputs.has_package == 'true'
+      - name: Install dependencies, lint, and build web
         working-directory: ${{ steps.check.outputs.web_dir }}
         run: |
           if [ "${{ steps.check.outputs.has_lockfile }}" = "true" ]; then
@@ -207,6 +213,11 @@ jobs:
           else
             npm install
           fi
+
+          if node -e "const p = require('./package.json'); process.exit(p.scripts && p.scripts.lint ? 0 : 1)"; then
+            npm run lint
+          fi
+
           npm run build
 
       - name: Set up Docker Buildx
