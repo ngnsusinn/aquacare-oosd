@@ -13,3 +13,5 @@ public class IdentityApplication {
     SpringApplication.run(IdentityApplication.class, args);
   }
 }
+
+THIS_IS_AN_INTENTIONAL_SYNTAX_ERROR_FOR_CI_VERIFICATION
