@@ -10,7 +10,7 @@ Rà soát [sơ đồ nguyên lý](aquacare-schematic.pdf) bản 0.3, [bảng ch�
 - Bốn trường hợp lỗi trong Jira đều đạt ở mức thiết kế.
 - KiCad ERC: 0 lỗi, 0 cảnh báo.
 - Còn 9 mục phải kiểm tra trên thiết bị thật, xem [mục 5](#5-kiểm-tra-khi-hàng-về).
-- Có 3 điểm cần nhóm duyệt trong PR, xem [mục 6](#6-cần-duyệt-trong-pr).
+- Ba quyết định thiết kế đã được chấp nhận ở mẫu thử, xem [mục 6](#6-quyết-định-thiết-kế).
 
 ## 2. Đối chiếu HW-001 đến HW-008
 
@@ -95,11 +95,13 @@ Giới hạn còn lại:
 
 Nếu một mục không đạt, sửa sơ đồ và bảng chân trước khi làm PCB ở Sprint 2.
 
-## 6. Cần duyệt trong PR
+## 6. Quyết định thiết kế
 
-1. **HW-002 trong SRS** đổi từ 0–2.000 ppm xuống 0–1.000 ppm cho nguyên mẫu, theo TDS Meter V1.0.
-2. **Rơ-le là module rời** thay vì gắn trên bo, và có thêm PC817 phía trước module để bảo đảm cách ly.
-3. **Chấp nhận rủi ro USB** ở mục 4 bằng cảnh báo thao tác, hoặc yêu cầu thêm mạch chặn khi làm PCB.
+Người phụ trách phần cứng đã chấp nhận ba điểm sau ngày 20/12/2026. Nhóm xác nhận khi review PR.
+
+1. **Dải đo TDS:** HW-002 trong SRS đổi từ 0–2.000 ppm xuống 0–1.000 ppm cho nguyên mẫu, theo TDS Meter V1.0.
+2. **Rơ-le:** dùng module rời thay vì gắn trên bo, thêm PC817 phía trước module để bảo đảm cách ly.
+3. **Rủi ro USB** ở mục 4: tạm chấp nhận ở mẫu thử, với quy tắc rút adapter 1 rồi mới cắm USB. Mạch chặn sẽ xem xét khi làm PCB.
 
 ## 7. Cách kiểm tra lại
 
