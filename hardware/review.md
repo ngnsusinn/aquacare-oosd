@@ -97,7 +97,7 @@ Nếu một mục không đạt, sửa sơ đồ và bảng chân trước khi l
 
 ## 6. Quyết định thiết kế
 
-Người phụ trách phần cứng đã chấp nhận ba điểm sau ngày 20/12/2026. Nhóm xác nhận khi review PR.
+Ngày 20/12/2026, người phụ trách phần cứng đã chấp nhận ba điểm dưới đây. Nhóm xác nhận khi review PR.
 
 1. **Dải đo TDS:** HW-002 trong SRS đổi từ 0–2.000 ppm xuống 0–1.000 ppm cho nguyên mẫu, theo TDS Meter V1.0.
 2. **Rơ-le:** dùng module rời thay vì gắn trên bo, thêm PC817 phía trước module để bảo đảm cách ly.
