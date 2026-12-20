@@ -60,6 +60,7 @@ Giới hạn còn lại:
 | ECHO (PB6, chân số) | 5,0 V | 3,00 V |
 
 - Chia áp: 15 ÷ (10 + 15) = 0,6.
+- Mẫu thử dùng 10 kΩ nối tiếp 5,1 kΩ thay cho 15 kΩ: 15,1 ÷ (10 + 15,1) ≈ 0,602. Trường hợp xấu nhất vẫn là 3,18 V.
 - NTC tính với B = 3950 và nguồn 3,3 V: 2.486 Ω ở 60 °C, 33.621 Ω ở 0 °C.
 - ECHO không phải tín hiệu ADC. Dòng này kiểm tra để chân STM32 không nhận quá 3,3 V.
 

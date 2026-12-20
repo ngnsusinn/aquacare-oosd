@@ -23,6 +23,8 @@ Mã `J20` đến `J23` là hai hàng chân của mỗi bo trên sơ đồ KiCad.
 
 pH, TDS và ECHO đều qua chia áp 10 kΩ/15 kΩ loại 1%, nên điện áp tại chân bằng 0,6 lần ngõ ra module. Với nguồn 5,25 V và sai số điện trở xấu nhất, điện áp là 3,18 V, vẫn dưới 3,3 V. Firmware nhân lại với 25/15.
 
+Mẫu thử thay 15 kΩ bằng 10 kΩ nối tiếp 5,1 kΩ, tổng 15,1 kΩ. Firmware của mẫu thử nhân với 25,1/15,1. Điện áp cao nhất tại chân vẫn là 3,18 V.
+
 Bù nhiệt độ cho TDS lấy số đo NTC ở PA3, vì module TDS không có cảm biến nhiệt riêng.
 
 `ECHO` dùng TIM4 và `FEEDER_RLY` dùng TIM1, nên hai chức năng không tranh nhau timer.

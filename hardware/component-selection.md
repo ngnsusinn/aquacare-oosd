@@ -21,7 +21,7 @@ Cập nhật ngày 20/12/2026 theo danh sách mua linh kiện của nhóm trên 
 
 Nhóm đã có cáp USB-C truyền dữ liệu. Rơ-le, tải, nguồn, đầu cắm và linh kiện rời **chưa mua**.
 
-Tổng dự tính của cả danh sách là **2.249.244đ**, còn cần mua **1.056.154đ**. Hai số này gồm cả dụng cụ, vật tư nuôi cá và 100.000đ dự phòng.
+Tổng dự tính của cả danh sách là **2.240.390đ**, còn cần mua **1.047.300đ**. Hai số này gồm cả dụng cụ, vật tư nuôi cá và 100.000đ dự phòng.
 
 ## Linh kiện và thông số cần đối chiếu khi vẽ KiCad
 
@@ -55,6 +55,8 @@ Với camera Tapo, xác nhận đúng model trên tem. Cấu hình hiện tại 
 | Tụ hóa 100 µF, 16 V | 1 | C1 | Nguồn mạch |
 | Tụ hóa 470 µF, 16 V | 1 | C2 | Nguồn tải |
 | Tụ gốm 100 nF | 3 | C3–C5 | Lọc nhiễu ba kênh ADC |
+
+Mẫu thử thay mỗi điện trở 15 kΩ bằng 10 kΩ nối tiếp 5,1 kΩ, tổng 15,1 kΩ. Vì vậy cần mua 7 điện trở 10 kΩ và 3 điện trở 5,1 kΩ. Sơ đồ và PCB vẫn dùng 15 kΩ.
 
 Đầu cắm, hàng chân và cầu đấu nằm trong [danh sách đầu cắm](connectors.md#6-số-lượng-cần-mua).
 

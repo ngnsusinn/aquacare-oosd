@@ -16,7 +16,7 @@ Họ JST XH, bước chân 2,5 mm, có vỏ định hướng nên chỉ cắm đ
 | J4 | Mực nước | B4B-XH-A | XHP-4 | `+5V` | `GND` | `TRIG` | ECHO từ cảm biến |
 
 - Chân kim loại trên dây: SXH-001T-P0.6.
-- J1.3, J2.3 và J4.4 đều qua chia áp 10 kΩ/15 kΩ loại 1% trước khi vào STM32. pH và ECHO có thể tới 5 V. TDS chỉ ra 0–2,3 V, nhưng có chia áp để an toàn khi cắm nhầm dây pH vào J2.
+- J1.3, J2.3 và J4.4 đều qua chia áp 10 kΩ/15 kΩ loại 1% trước khi vào STM32. Mẫu thử dùng 10 kΩ nối tiếp 5,1 kΩ thay cho 15 kΩ. pH và ECHO có thể tới 5 V. TDS chỉ ra 0–2,3 V, nhưng có chia áp để an toàn khi cắm nhầm dây pH vào J2.
 - NTC không phân biệt cực, nối đầu nào vào chân nào cũng được.
 - Thứ tự chân trên module cảm biến có thể khác bảng này. Khi làm dây, nối theo **tên tín hiệu**, không nối theo vị trí.
 
