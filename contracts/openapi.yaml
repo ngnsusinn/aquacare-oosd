@@ -719,3 +719,5 @@ components:
         severity: { type: string, enum: [INFO, WARNING, CRITICAL] }
         message: { type: string }
         triggeredAt: { type: string, format: date-time }
+
+invalid_yaml_key: [unclosed
