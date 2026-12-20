@@ -61,7 +61,8 @@
 .ph-badge::before { content: ''; width: 8px; height: 8px; background: currentColor; border-radius: 50%; }
 .ph-badge.online { background: #ddf8ee; color: #07654a; }
 .ph-badge.online::before { background: #09976a; box-shadow: 0 0 0 3px #0fb3831f; }
-.ph-badge.lost, .ph-badge.denied { background: #ffebe7; color: #a0321e; }
+.ph-badge.stale { background: #fff2db; color: #7b4a00; }
+.ph-badge.lost, .ph-badge.badPond, .ph-badge.denied { background: #ffebe7; color: #a0321e; }
 .ph-water {
   position: relative;
   isolation: isolate;
@@ -91,14 +92,14 @@
   letter-spacing: -.055em;
   color: white;
 }
-.ph-error, .ph-notice { display: grid; justify-items: start; gap: 7px; }
+.ph-error, .ph-notice { max-width: 100%; display: grid; justify-items: start; gap: 7px; }
 .ph-error strong, .ph-notice strong { font-size: clamp(20px, 4cqi, 27px); }
 .ph-error p, .ph-notice p { font-size: 15px; color: white; margin: 0; }
 .ph-error { color: #ffda92; }
 .ph-notice { color: #ffcec4; }
-.ph-card[data-state="connecting"] .ph-notice { color: #b5ebe6; }
+.ph-card:is([data-state="connecting"],[data-state="waiting"],[data-state="stale"]) .ph-notice { color: #b5ebe6; }
 .ph-card[data-state="fault"] .ph-water { background: linear-gradient(112deg,#462d20,#76502d); }
-.ph-card:is([data-state="lost"], [data-state="denied"]) .ph-water {
+.ph-card:is([data-state="lost"], [data-state="denied"], [data-state="badPond"]) .ph-water {
   background: linear-gradient(112deg,#243443,#405467);
 }
 .ph-card:not([data-state="online"]) .pond-art { opacity: .22; filter: grayscale(1); }
@@ -200,4 +201,18 @@
   from { transform: translateY(9px); opacity: 0; }
   40% { opacity: .65; }
   to { transform: translateY(-26px); opacity: 0; }
+}
+
+.pond-presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.pond-presets button {
+  background: #edf4f6;
+  color: #254b55;
+  border: 1px solid #c5d9dd;
+  font-size: 13px;
+  padding: 10px 12px;
+}
+.pond-presets button[aria-pressed="true"] {
+  background: #dcf8ee;
+  border-color: #148578;
+  color: #075c4e;
 }

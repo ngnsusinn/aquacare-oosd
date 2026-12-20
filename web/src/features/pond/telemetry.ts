@@ -1,14 +1,14 @@
 export type Reading = {
   recordedAt: string;
   ph: number | null;
+  faultCode: string | null;
 };
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// Provisional WS projection of TelemetryIngested until OOP-7 publishes the wire format.
-// Unrelated frames (auth, heartbeat, other sensors) must not overwrite a reading.
+// OOP-7, TelemetryIngestor.livePayload. This is not the RabbitMQ event envelope.
 export function readPh(raw: unknown, pondId: string): Reading | null {
   if (typeof raw !== 'string') return null;
   let frame: unknown;
@@ -17,14 +17,21 @@ export function readPh(raw: unknown, pondId: string): Reading | null {
   } catch {
     return null;
   }
-  if (!isObject(frame) || frame.pondId !== pondId || frame.isOfflineSynced === true) return null;
-  const { readings, recordedAt, faults } = frame;
-  if (typeof recordedAt !== 'string' || !Number.isFinite(Date.parse(recordedAt))) return null;
-  const fault = isObject(faults) && Boolean(faults.PH);
-  if (!fault && (!isObject(readings) || !('PH' in readings))) return null;
+  if (!isObject(frame) || frame.type !== 'telemetry' || frame.pondId !== pondId
+      || frame.isOfflineSynced === true) return null;
 
-  const value = isObject(readings) ? readings.PH : null;
-  const valid = !fault && typeof value === 'number' && Number.isFinite(value)
-    && value >= 0 && value <= 14;
-  return { recordedAt, ph: valid ? value : null };
+  const { deviceMac, seq, readings, recordedAt, faults } = frame;
+  if (typeof deviceMac !== 'string' || !/^[A-F0-9]{12}$/.test(deviceMac)
+      || !Number.isInteger(seq) || !isObject(readings)) return null;
+  if (typeof recordedAt !== 'string' || !/^\d{4}-\d\d-\d\dT.*(Z|[+-]\d\d:\d\d)$/.test(recordedAt)
+      || !Number.isFinite(Date.parse(recordedAt))) return null;
+
+  // A fault overrides a plausible number. An unrelated channel leaves pH unchanged.
+  const faultCode = isObject(faults) && typeof faults.PH === 'string' ? faults.PH.trim() : '';
+  if (faultCode) return { recordedAt, ph: null, faultCode };
+  if (!('PH' in readings)) return null;
+
+  const value = readings.PH;
+  const valid = typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 14;
+  return { recordedAt, ph: valid ? value : null, faultCode: null };
 }

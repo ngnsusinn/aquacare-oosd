@@ -4,12 +4,18 @@ import PondArt from './PondArt';
 const labels = {
   connecting: 'Đang kết nối',
   online: 'Đã kết nối',
+  waiting: 'Đang chờ dữ liệu',
+  stale: 'Chưa có mẫu mới',
+  badPond: 'Mã ao không hợp lệ',
   lost: 'Mất kết nối',
   denied: 'Không có quyền truy cập',
 };
 
 const hints = {
-  connecting: 'Đang chờ mẫu đo đầu tiên…',
+  connecting: 'Đang mở kết nối qua cổng dữ liệu…',
+  waiting: 'Đã mở WebSocket. Đang chờ mẫu pH…',
+  stale: 'Chưa nhận được pH trong 12 giây qua.',
+  badPond: 'Kiểm tra lại UUID của ao.',
   online: 'pH phải là số từ 0 đến 14.',
   lost: 'Đang tự kết nối lại…',
   denied: 'Kiểm tra mã ao và token.',
@@ -54,7 +60,7 @@ export default function PhCard({ pondId, token }: { pondId: string; token: strin
               )}
             </svg>
             <strong>{fault ? 'Lỗi đầu dò' : labels[connection]}</strong>
-            <p>{hints[connection]}</p>
+            <p>{sample?.faultCode ? 'Mã lỗi pH · ' + sample.faultCode : hints[connection]}</p>
           </div>
         )}
       </div>

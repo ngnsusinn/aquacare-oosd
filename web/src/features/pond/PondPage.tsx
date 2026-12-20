@@ -4,7 +4,9 @@ import PhCard from './PhCard';
 import './pond.css';
 
 const mock = import.meta.env.DEV && import.meta.env.MODE === 'mock';
-const demoId = '00000000-0000-4000-8000-000000000001';
+// Default mapping in svc-iot-device/application.yml. UUIDs remain editable.
+const demoId = '11111111-1111-4111-8111-111111111111';
+const secondId = '22222222-2222-4222-8222-222222222222';
 const uuid = /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/;
 
 export default function PondPage() {
@@ -14,6 +16,7 @@ export default function PondPage() {
 }
 
 function PondSession({ pondId }: { pondId?: string }) {
+  const [selectedId, setSelectedId] = useState(pondId ?? '');
   const [session, setSession] = useState(mock ? { id: demoId, token: 'demo' } : null);
   return (
     <section className="pond">
@@ -43,13 +46,22 @@ function PondSession({ pondId }: { pondId?: string }) {
           if (uuid.test(id) && token) setSession({ id, token });
         }}>
           <label>Mã ao (UUID)
-            <input name="pond" required defaultValue={pondId} pattern={uuid.source}
+            <input name="pond" required value={selectedId}
+              onChange={event => setSelectedId(event.target.value)} pattern={uuid.source}
               title="Nhập mã UUID của ao" placeholder={demoId} />
           </label>
-          <label>Access token của người nuôi
+          {import.meta.env.DEV && (
+            <div className="pond-presets" role="group" aria-label="Ao giả lập OOP-6">
+              <button type="button" aria-pressed={selectedId === demoId}
+                onClick={() => setSelectedId(demoId)}>Ao 01 · A1B2C3D4E5F6</button>
+              <button type="button" aria-pressed={selectedId === secondId}
+                onClick={() => setSelectedId(secondId)}>Ao 02 · B1B2C3D4E5F6</button>
+            </div>
+          )}
+          <label>Token kết nối
             <input name="token" type="password" autoComplete="off" required pattern="\S+" />
           </label>
-          <p>Phiên demo qua Kong. Token chỉ được giữ trong bộ nhớ khi mở trang.</p>
+          <p>Kết nối qua Kong. Token chỉ được giữ trong bộ nhớ của phiên xem ao.</p>
           <button type="submit">Kết nối với ao</button>
         </form>
       )}

@@ -152,43 +152,45 @@ OOP-8 xây dựng nền tảng frontend dùng chung cho các sprint tiếp theo.
 
 ## 11. OOP-9 • Thẻ pH trên trang ao
 
-### Demo độc lập khi chờ OOP-7
+### Kết nối qua Kong
 
-Từ thư mục web, chạy `npm ci` rồi `npm run dev:mock`. Mở đúng URL **Ao mô phỏng** mà terminal in ra (dùng 127.0.0.1).
-Cũng có thể vào cổng Người nuôi và chọn **Theo dõi pH ao nuôi**.
-Tiến trình này chạy Vite và một endpoint WebSocket giả thay cho Kong trên loopback.
-Nó đặt VITE_KONG_BASE_URL riêng cho phiên demo, không sửa file môi trường.
-Trình duyệt vẫn dùng WebSocket gốc và cùng hook với chế độ thật.
+Ở thư mục `web`, chạy `npm ci` khi chưa cài phụ thuộc. Đặt `VITE_KONG_BASE_URL` bằng địa chỉ gốc của Kong trong `.env.local` hoặc PowerShell rồi chạy `npm run dev`. Dùng HTTPS ngoài môi trường cục bộ.
 
-Nhập lệnh ngay trong terminal đang chạy demo rồi nhấn Enter.
+Mở `/farmer/ponds` hoặc `/farmer/ponds/<UUID>`. Nhập UUID và token rồi chọn **Kết nối với ao**. Bản dev có hai nút điền nhanh theo ánh xạ mặc định trong `svc-iot-device/application.yml`. Chỉ ao có thiết bị đang phát mới hiện mẫu.
+
+| Ao | MAC | UUID |
+| --- | --- | --- |
+| 01 | `A1B2C3D4E5F6` | `11111111-1111-4111-8111-111111111111` |
+| 02 | `B1B2C3D4E5F6` | `22222222-2222-4222-8222-222222222222` |
+
+Trình duyệt mở `/ws/v1/ponds/{pondId}/live` qua `buildWebSocketUrl`. Sau mỗi lần mở, bản tin đầu tiên là `{"type":"auth","token":"<token>"}`. OOP-7 ở Sprint 1 mới kiểm tra token là chuỗi có nội dung trong 10 giây đầu, chưa xác minh chữ ký JWT hoặc quyền trên ao. Chỉ dùng dữ liệu giả và token thử như `demo-oop9` trong môi trường cục bộ. Form giữ token trong bộ nhớ. Không đưa token thật vào URL, mã nguồn hay biến VITE.
+
+Ví dụ bản tin WebSocket theo `TelemetryIngestor.livePayload` của OOP-7.
+
+```json
+{"type":"telemetry","pondId":"11111111-1111-4111-8111-111111111111","deviceMac":"A1B2C3D4E5F6","seq":42,"recordedAt":"2026-12-19T16:00:00Z","readings":{"PH":7.42,"TEMP":28}}
+```
+
+- Thẻ lấy giờ từ `recordedAt` theo GMT+7, hiển thị pH với hai chữ số thập phân. Thẻ bỏ qua ao khác, bản ghi bù, mẫu cũ hơn và bản tin không có pH hay lỗi pH.
+- Nếu có `faults.PH` khác rỗng, thẻ ưu tiên mã lỗi dù số đo hợp lệ. Nếu `readings.PH` ngoài 0–14 hoặc sai kiểu, thẻ báo lỗi và ẩn số, dấu chỉ mức. OOP-7 loại giá trị MQTT sai kiểu trước khi phát WebSocket. Dùng mock để gửi chuỗi trực tiếp tới giao diện.
+- Khi socket mở, thẻ chờ mẫu pH đầu tiên vì OOP-7 chưa gửi xác nhận auth. OOP-6 mặc định gửi mỗi 5 giây. Sau 12 giây thiếu pH, thẻ báo **Chưa có mẫu mới**, ẩn số và tiếp tục lắng nghe. Thời gian giữ lại là lúc đo mẫu hợp lệ gần nhất.
+- Khi socket đóng hoặc gặp lỗi, thẻ báo **Mất kết nối** rồi thử lại sau 0,5 / 1 / 2 / 4 giây, tối đa 4 giây mỗi lần. Giới hạn chờ mở socket là 4,5 giây. Mã 1007, 1008, 4401 hoặc 4403 yêu cầu kiểm tra ao hay token. Để thử khôi phục, dừng rồi khởi động lại `svc-iot-device` trong môi trường demo, giữ nguyên tab.
+- OOP-7 chưa có heartbeat ở tầng ứng dụng trên WebSocket. Mốc 5 giây áp dụng cho ca dừng dịch vụ làm đóng kết nối. Mạng im lặng mà socket vẫn mở cần thêm tín hiệu từ server để phát hiện chắc chắn trong 5 giây.
+
+### Chạy độc lập bằng WebSocket giả
+
+Từ `web`, chạy `npm run dev:mock`. Mở URL **Ao mô phỏng** do terminal in ra. Vite và WebSocket giả chạy trên loopback, dùng cùng hook và định dạng bản tin với chế độ Kong. Chế độ này phát mỗi giây và đặt biến môi trường riêng cho tiến trình.
+
+Nhập từng lệnh vào terminal đang chạy mock rồi nhấn Enter.
 
 | Lệnh | Hiệu ứng |
 | --- | --- |
-| `8.25` | Phát ngay giá trị mới và giữ mức này mỗi giây |
-| `0`, `14` | Hai biên hợp lệ |
-| `-1`, `15`, `abc` | Lỗi đầu dò, bỏ số và dấu chỉ mức |
-| `auto` | Tiếp tục thay đổi pH tự động |
+| `8.25`, `0`, `14` | Phát ngay giá trị mới và giữ mức này mỗi giây |
+| `-1`, `15`, `abc` | Lỗi pH, bỏ số và dấu chỉ mức |
+| `fault` | Gửi `faults.PH = PROBE_FAULT` cùng pH 7.42 |
 | `off` | Đóng socket và từ chối kết nối lại |
-| `silent` | Giữ socket mở, dừng truyền dữ liệu |
-| `on` | Cho phép kết nối và phát lại dữ liệu |
+| `silent` | Giữ socket mở và dừng phát, mock báo mất kết nối sau 4,5 giây |
+| `on` | Phát lại trạng thái trước đó, kể cả lỗi |
+| `auto` | Bật lại mô phỏng, xóa lỗi và tự thay đổi pH |
 
-Dùng Ctrl+C để thoát. Nếu dừng cả tiến trình, Vite cũng dừng, nên dùng lệnh off khi demo mất kết nối.
-
-### Tích hợp với OOP-7
-
-1. Đặt VITE_KONG_BASE_URL trong `.env.local` về địa chỉ gốc của Kong (HTTPS khi dùng ngoài máy cục bộ). Chạy `npm run dev`.
-2. Mở `/farmer/ponds` hoặc `/farmer/ponds/<UUID>`. Nhập UUID ao và access token của người nuôi có quyền trên ao. Chỉ nhập token vào form của ứng dụng dùng gateway tin cậy. Không đưa token vào URL, mã nguồn hay biến VITE.
-3. Kiểm tra Network → WS. Trình duyệt mở `/ws/v1/ponds/{pondId}/live` qua buildWebSocketUrl và gửi `{"type":"auth","token":"<JWT>"}` đầu tiên sau mỗi lần mở. Thay form demo bằng phiên đăng nhập khi tích hợp identity.
-4. Đối chiếu dữ liệu OOP-7 trước nghiệm thu. OpenAPI mới quy định đường dẫn và auth. Mẫu dưới đây tạm dùng các trường của TelemetryIngested trong AsyncAPI, chưa phải schema WebSocket đã chốt.
-
-```json
-{"pondId":"00000000-0000-4000-8000-000000000001","recordedAt":"2026-12-16T18:00:00Z","readings":{"PH":7.42}}
-```
-
-Nếu khác, sửa bộ đọc trong `src/features/pond/telemetry.ts` và bộ phát `scripts/pond-demo.mjs` cùng lúc.
-Giờ hiển thị lấy từ recordedAt theo GMT+7. Thẻ bỏ qua bản tin ao khác, bản ghi bù và mẫu cũ hơn.
-Trạng thái theo dõi luồng pH trên WebSocket, không đại diện cho heartbeat MQTT của bo mạch.
-Nếu không nhận mẫu pH trong 4,5 giây, hook đóng socket và thử lại sau 0,5 / 1 / 2 / 4 giây (tối đa 4 giây).
-Cần xác nhận chu kỳ phát pH của service. Nếu chu kỳ dài, cần tín hiệu còn kết nối từ OOP-7 để tránh báo mất kết nối nhầm.
-Mã đóng 1008, 4401, 4403 dừng tự thử lại để người dùng kiểm tra quyền và đổi token.
-Chỉ nghiệm thu tích hợp sau khi chạy qua Kong thật, đổi số từ bộ giả lập và dừng rồi khởi động lại svc-iot-device.
+Dùng Ctrl+C để thoát. Để thử ngắt kết nối mà vẫn giữ Vite, dùng `off`.
