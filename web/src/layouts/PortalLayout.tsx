@@ -7,13 +7,8 @@ export default function PortalLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const { pathname } = useLocation();
   const active = portals.find((portal) =>
-    matchPath(
-      {
-        path: portal.path,
-        end: true,
-      },
-      pathname,
-    ),
+    matchPath(portal.path, pathname) ||
+    (portal.path === '/farmer' && matchPath('/farmer/ponds/:pondId?', pathname)),
   );
   return (
     <div className="app-shell">

@@ -453,3 +453,13 @@ a:focus-visible,button:focus-visible{outline:3px solid #23aeb5;outline-offset:3p
     font-size: 22px;
   }
 }
+.pond-link {
+  display:inline-block;
+  padding:11px 16px;
+  border-radius:10px;
+  background:#d4fff3;
+  color:#104c51;
+  font-size:14px;
+  font-weight:700;
+}
+.pond-link:hover { background:white; }
