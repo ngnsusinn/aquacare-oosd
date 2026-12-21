@@ -10,7 +10,7 @@
 <rect x="0" y="0" width="1600" height="9" fill="#007e7b" stroke="none" stroke-width="1.5" rx="0"/>
 <text x="46" y="53" font-size="28" font-weight="800" fill="#007e7b" text-anchor="start" letter-spacing="0">AquaCare</text>
 <text x="240" y="51" font-size="16" font-weight="650" fill="#557181" text-anchor="start" letter-spacing="1.6">PHẦN CỨNG  /  OOP-10</text>
-<text x="1554" y="51" font-size="17" font-weight="700" fill="#007e7b" text-anchor="end" letter-spacing="1">BẢN VẼ   03   /   03</text>
+<text x="1554" y="51" font-size="17" font-weight="700" fill="#b3261e" text-anchor="end" letter-spacing="1">BẢN NHÁP 03/03. SỐ LIỆU ĐÚNG NẰM Ở SƠ ĐỒ KICAD</text>
 <text x="46" y="110" font-size="43" font-weight="740" fill="#10354a" text-anchor="start" letter-spacing="0">Bên trong hộp điều khiển</text>
 <text x="47" y="147" font-size="21" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Nhìn từ trên xuống khi mở nắp. Dây cảm biến đi vào bên trái, dây ra bơm, máy sủi và máy cho ăn đi về bên phải.</text>
 <path d="M46 171L1554 171" fill="none" stroke="#bed3d9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
@@ -368,21 +368,21 @@
 <text x="1099" y="278" font-size="17" font-weight="750" fill="#ffffff" text-anchor="middle" letter-spacing="0">1</text>
 <text x="1131" y="278" font-size="21" font-weight="710" fill="#10354a" text-anchor="start" letter-spacing="0">Cổng cảm biến</text>
 <text x="1131" y="308" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">S1–S3 dùng ba đầu vào ADC. S4 dùng</text>
-<text x="1131" y="333" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">TRIG và ECHO. Cần thống nhất thay đổi</text>
-<text x="1131" y="358" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">nếu đề bài yêu cầu cả bốn kênh ADC.</text>
+<text x="1131" y="333" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">TRIG và ECHO. Phương án đã chốt trong</text>
+<text x="1131" y="358" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Jira là ba kênh ADC, không phải bốn.</text>
 <path d="M1131 384L1553 384" fill="none" stroke="#bed3d9" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
 <ellipse cx="1099" cy="422" rx="17" ry="17" fill="#007e7b" stroke="#ffffff" stroke-width="3"/>
 <text x="1099" y="428" font-size="17" font-weight="750" fill="#ffffff" text-anchor="middle" letter-spacing="0">2</text>
 <text x="1131" y="428" font-size="21" font-weight="710" fill="#10354a" text-anchor="start" letter-spacing="0">Mức điện áp</text>
-<text x="1131" y="458" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Kiểm tra ngõ ra pH và ECHO trước khi</text>
-<text x="1131" y="483" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">nối vào bo 3,3 V. Mạch chuyển mức số</text>
-<text x="1131" y="508" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">không dùng để hạ điện áp đo pH.</text>
+<text x="1131" y="458" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">pH, TDS và ECHO qua chia áp 10k/15k</text>
+<text x="1131" y="483" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">trước khi vào STM32. Đo ngõ ra module</text>
+<text x="1131" y="508" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">trước khi nối: không quá 5,25 V.</text>
 <path d="M1131 534L1553 534" fill="none" stroke="#bed3d9" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
 <ellipse cx="1099" cy="572" rx="17" ry="17" fill="#cc6318" stroke="#ffffff" stroke-width="3"/>
 <text x="1099" y="578" font-size="17" font-weight="750" fill="#ffffff" text-anchor="middle" letter-spacing="0">3</text>
 <text x="1131" y="578" font-size="21" font-weight="710" fill="#10354a" text-anchor="start" letter-spacing="0">Ba ngõ ra độc lập</text>
-<text x="1131" y="608" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Xác nhận rơ-le nhận lệnh 3,3 V và kiểm</text>
-<text x="1131" y="633" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">tra cách ly trên mạch thực tế. Thử K3</text>
+<text x="1131" y="608" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">STM32 kích rơ-le qua opto PC817, không</text>
+<text x="1131" y="633" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">nối thẳng 3,3 V vào module. Thử K3</text>
 <text x="1131" y="658" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">với khay khô trước khi rải cám vào bể.</text>
 <path d="M1131 684L1553 684" fill="none" stroke="#bed3d9" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
 <ellipse cx="1099" cy="722" rx="17" ry="17" fill="#10354a" stroke="#ffffff" stroke-width="3"/>
@@ -395,10 +395,10 @@
 <ellipse cx="1099" cy="872" rx="17" ry="17" fill="#2570aa" stroke="#ffffff" stroke-width="3"/>
 <text x="1099" y="878" font-size="17" font-weight="750" fill="#ffffff" text-anchor="middle" letter-spacing="0">5</text>
 <text x="1131" y="878" font-size="21" font-weight="710" fill="#10354a" text-anchor="start" letter-spacing="0">Camera đặt ngoài hộp</text>
-<text x="1131" y="908" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">C200 không cần cổng trên bo. Dùng</text>
+<text x="1131" y="908" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Camera không cần cổng trên bo. Dùng</text>
 <text x="1131" y="933" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">adapter đi kèm, giữ khô và thử hình</text>
 <text x="1131" y="958" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">qua Wi-Fi trước khi cố định giá đỡ.</text>
 <path d="M46 1031L1554 1031" fill="none" stroke="#bed3d9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
 <text x="46" y="1069" font-size="17" font-weight="500" fill="#557181" text-anchor="start" letter-spacing="0">Bố trí dự kiến, chưa chốt chân cắm hay đường mạch PCB. Mũi tên chỉ nhóm kết nối. Ngắt nguồn trước khi thao tác.</text>
-<text x="1554" y="1069" font-size="16" font-weight="700" fill="#007e7b" text-anchor="end" letter-spacing="1">AQUACARE    /    18.12.2026</text>
+<text x="1554" y="1069" font-size="16" font-weight="700" fill="#007e7b" text-anchor="end" letter-spacing="1">AQUACARE    /    21.12.2026</text>
 </svg>

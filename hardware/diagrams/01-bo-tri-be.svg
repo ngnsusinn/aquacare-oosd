@@ -10,9 +10,9 @@
 <rect x="0" y="0" width="1600" height="9" fill="#007e7b" stroke="none" stroke-width="1.5" rx="0"/>
 <text x="46" y="53" font-size="28" font-weight="800" fill="#007e7b" text-anchor="start" letter-spacing="0">AquaCare</text>
 <text x="240" y="51" font-size="16" font-weight="650" fill="#557181" text-anchor="start" letter-spacing="1.6">PHẦN CỨNG  /  OOP-10</text>
-<text x="1554" y="51" font-size="17" font-weight="700" fill="#007e7b" text-anchor="end" letter-spacing="1">BẢN VẼ   01   /   03</text>
+<text x="1554" y="51" font-size="17" font-weight="700" fill="#b3261e" text-anchor="end" letter-spacing="1">BẢN NHÁP 01/03. SỐ LIỆU ĐÚNG NẰM Ở SƠ ĐỒ KICAD</text>
 <text x="46" y="110" font-size="43" font-weight="740" fill="#10354a" text-anchor="start" letter-spacing="0">Bố trí thiết bị quanh bể cá</text>
-<text x="47" y="147" font-size="21" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Nhìn từ phía trước. Vùng rải cám nằm trong khung hình của C200, tách khỏi bọt khí và các đầu dò.</text>
+<text x="47" y="147" font-size="21" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Nhìn từ phía trước. Vùng rải cám nằm trong khung hình của camera, tách khỏi bọt khí và các đầu dò.</text>
 <path d="M46 171L1554 171" fill="none" stroke="#bed3d9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
 <rect x="42" y="197" width="1008" height="804" fill="#f7fbfc" stroke="none" stroke-width="0" rx="18"/>
 <rect x="66" y="919" width="956" height="18" fill="#c0d3d9" stroke="#10354a" stroke-width="2" rx="4"/>
@@ -243,7 +243,7 @@
 <path d="M1133 423L1550 423" fill="none" stroke="#bed3d9" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
 <ellipse cx="1101" cy="446" rx="17" ry="17" fill="#007e7b" stroke="#ffffff" stroke-width="3"/>
 <text x="1101" y="452" font-size="17" font-weight="750" fill="#ffffff" text-anchor="middle" letter-spacing="0">3</text>
-<text x="1133" y="451" font-size="21" font-weight="700" fill="#10354a" text-anchor="start" letter-spacing="0">Tapo C200</text>
+<text x="1133" y="451" font-size="21" font-weight="700" fill="#10354a" text-anchor="start" letter-spacing="0">Camera Tapo</text>
 <text x="1133" y="477" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Gá chắc trên cao, cố định góc quay.</text>
 <text x="1133" y="500" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Kiểm tra cả mép vùng rải cám.</text>
 <path d="M1133 517L1550 517" fill="none" stroke="#bed3d9" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
@@ -278,5 +278,5 @@
 <text x="1133" y="970" font-size="18" font-weight="440" fill="#426175" text-anchor="start" letter-spacing="0">Duy trì sủi nếu lọc cần luồng khí.</text>
 <path d="M46 1031L1554 1031" fill="none" stroke="#bed3d9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"/>
 <text x="46" y="1069" font-size="17" font-weight="500" fill="#557181" text-anchor="start" letter-spacing="0">Bản phác thảo không theo tỷ lệ. Đo kích thước bể và kiểm tra góc nhìn trước khi làm giá đỡ.</text>
-<text x="1554" y="1069" font-size="16" font-weight="700" fill="#007e7b" text-anchor="end" letter-spacing="1">AQUACARE    /    18.12.2026</text>
+<text x="1554" y="1069" font-size="16" font-weight="700" fill="#007e7b" text-anchor="end" letter-spacing="1">AQUACARE    /    21.12.2026</text>
 </svg>

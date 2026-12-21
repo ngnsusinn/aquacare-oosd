@@ -1,6 +1,6 @@
 # AquaCare · Danh sách đầu cắm (OOP-10)
 
-Các cổng của bo AquaCare, dùng cùng [bảng chân](pinout.md) để vẽ sơ đồ nguyên lý. Cập nhật ngày 19/12/2026.
+Các cổng của bo AquaCare, dùng cùng [bảng chân](pinout.md) để vẽ sơ đồ nguyên lý. Cập nhật ngày 21/12/2026.
 
 **Trạng thái:** thiết kế theo tài liệu, chưa thử trên linh kiện thật.
 
@@ -33,6 +33,7 @@ Họ JST XH, bước chân 2,5 mm, có vỏ định hướng nên chỉ cắm đ
 - J5, J6 dùng họ JST VH, bước chân 3,96 mm, có khóa chống cắm ngược. Chân kim loại trên dây: SVH-21T-P1.1 cho dây AWG 22–18. Dây AWG 16 phải dùng SVH-41T-P1.1 (AWG 20–16).
 - J7 dùng XT30, vỏ vát góc nên chỉ cắm được một chiều. Thứ tự cực của J7 **ngược với J5, J6**: chân 1 là cực âm, theo footprint KiCad. Khi hàn dây, làm theo dấu `+` và `-` trên vỏ.
 - Đầu cái XT30 nằm trên bo để phần kim loại có điện không bị hở.
+- PJ-102AH có ba chân. Chân 3 là công tắc báo đã cắm phích, sơ đồ không dùng nên để trống. Ký hiệu KiCad là `Connector:Barrel_Jack_Switch` để khớp với footprint ba chân.
 - PJ-102AH chịu 24 V, 5 A, lõi giữa 2,0 mm. Có thể thay bằng jack 5,5 × 2,1 mm khác chịu ít nhất 3 A. Cắm thử với phích của adapter trước khi hàn.
 - Kiểm tra cực tính adapter bằng đồng hồ trước khi cắm. Lõi giữa phải là cực dương.
 
@@ -47,7 +48,9 @@ Các đầu này nằm trong hộp điều khiển, người dùng không tháo 
 | J30, J31, J32 | Điều khiển module rơ-le K1, K2, K3 | Hàng chân đực 1 × 3, nối bằng dây Dupont | `+5V_TAI` (VCC), `GND2` (GND), IN |
 | J33, J34, J35 | Tiếp điểm rơ-le K1, K2, K3 | Cầu đấu bắt vít 2 chân | COM, NO |
 
-Đánh dấu chân 1 và chiều cắm của hai bo trên mạch in, vì các hàng chân này không tự chống cắm ngược.
+Các hàng chân J20–J23 không tự chống cắm ngược. Đánh dấu chân 1, tên chân đầu hàng và phía cổng USB lên mạch, theo [chiều đặt bo](pinout.md).
+
+R13–R15 (10 kΩ) nối chân IN của J30–J32 lên `+5V_TAI`. Chỉ cắm module rơ-le **kích mức thấp**.
 
 ## 4. Dòng điện cho phép
 
@@ -67,7 +70,7 @@ Không cổng ngoài nào cắm ngược được. Một số cổng cùng loạ
 | Cắm lẫn | Hậu quả | Cách xử lý |
 |---|---|---|
 | Dây cảm biến với dây tải | Không cắm được vì XH và VH khác cỡ | Đã loại trừ bằng thiết kế |
-| J1 pH với J2 TDS | Số đo sai. Điện áp vào STM32 vẫn dưới 3,3 V vì cả hai cổng đều có chia áp, với điều kiện module ra không quá 5,25 V | In tên cổng và dán nhãn dây |
+| J1 pH với J2 TDS | Số đo sai. Điện áp vào STM32 vẫn dưới 3,3 V vì cả hai cổng đều có chia áp, với điều kiện module ra không quá 5,25 V | In tên cổng và dán nhãn dây. Khi làm PCB, cân nhắc đổi J1 sang XH 4 chân để không cắm lẫn được, xem [biên bản rà soát](review.md#7-để-lại-cho-pcb-ở-sprint-2) |
 | J7 máy cho ăn với J5 hoặc J6 | Nếu cắm được, motor sẽ bỏ qua timer tự ngắt và có thể xả cám liên tục | J7 dùng XT30, khác hẳn họ VH. Thử ghép hai loại khi nhận hàng để chắc chắn không cắm được |
 | J5 bơm với J6 sục khí | Bơm và sục khí chạy đổi chỗ cho nhau | In tên cổng và dán nhãn dây |
 | J10 với J11 | Không ảnh hưởng nếu hai adapter cùng loại 5 V 3 A | Dán nhãn MẠCH và TẢI |
