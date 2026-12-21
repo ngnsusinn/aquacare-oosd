@@ -21,7 +21,7 @@ Cập nhật ngày 21/12/2026 theo danh sách mua linh kiện của nhóm trên 
 
 Nhóm đã có cáp USB-C truyền dữ liệu. Rơ-le, tải, nguồn, đầu cắm và linh kiện rời **chưa mua**.
 
-Tổng dự tính của cả danh sách là **2.240.390đ**, còn cần mua **1.047.300đ**. Hai số này gồm cả dụng cụ, vật tư nuôi cá và 100.000đ dự phòng.
+Tổng dự tính của cả danh sách là **2.246.390đ**, còn cần mua **1.053.300đ**. Hai số này gồm cả dụng cụ, vật tư nuôi cá và 100.000đ dự phòng.
 
 ## Linh kiện và thông số cần đối chiếu khi vẽ KiCad
 
@@ -72,7 +72,7 @@ Món nào thiếu một tiêu chí dưới đây thì không mua.
 
 Mẫu thử thay mỗi điện trở 15 kΩ bằng 10 kΩ nối tiếp 5,1 kΩ, tổng 15,1 kΩ. Vì vậy mẫu thử cần 10 điện trở 10 kΩ (gồm cả R13–R15) và 3 điện trở 5,1 kΩ. Sơ đồ và PCB vẫn dùng 15 kΩ.
 
-So với danh sách mua ngày 20/12, sơ đồ bản 0.4 cần đổi 330 Ω thành 220 Ω, thêm 2 điện trở 1 kΩ, tăng tụ gốm 100 nF lên 5 cái và lấy đúng PC817C.
+Danh sách mua trên Google Sheets đã cập nhật theo sơ đồ bản 0.4 ngày 21/12/2026.
 
 Đầu cắm, hàng chân và cầu đấu nằm trong [danh sách đầu cắm](connectors.md#6-số-lượng-cần-mua).
 
