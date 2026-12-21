@@ -2,7 +2,7 @@
 
 Rà soát [sơ đồ nguyên lý](aquacare-schematic.pdf) bản 0.4, [bảng chân](pinout.md) và [danh sách đầu cắm](connectors.md) theo HW-001 đến HW-008. Ngày rà soát: 19/12/2026, cập nhật 21/12/2026 theo góp ý trong PR.
 
-> **Chưa xác nhận trên thiết bị thật.** Đã nhận ESP32-S3, TDS Meter và camera nhưng chưa đo. STM32, module pH, NTC và cảm biến siêu âm chưa giao, rơ-le và tải chưa mua. Kết luận dưới đây dựa trên file KiCad và tài liệu của hãng. Mục nào cần đo thì ghi **Chờ hàng về**.
+> **Mới đối chiếu hai bo bằng ảnh chụp, chưa đo điện.** Đã nhận STM32, ESP32-S3, TDS Meter và camera. Đồng hồ vạn năng, module pH, NTC và cảm biến siêu âm chưa giao, rơ-le và tải chưa mua. Kết luận dưới đây dựa trên file KiCad và tài liệu của hãng. Mục nào cần đo thì ghi **Chờ hàng về**.
 
 ## 1. Kết luận
 
@@ -10,7 +10,8 @@ Rà soát [sơ đồ nguyên lý](aquacare-schematic.pdf) bản 0.4, [bảng ch�
 - Bốn trường hợp lỗi trong Jira đều đạt ở mức thiết kế.
 - KiCad ERC: 0 lỗi, 0 cảnh báo.
 - Các góp ý thiết kế ngày 20/12/2026 đã sửa trong bản 0.4, xem [mục 4](#4-lỗi-đã-phát-hiện-và-sửa).
-- Còn 12 mục phải kiểm tra trên thiết bị thật, xem [mục 5](#5-kiểm-tra-khi-hàng-về). **Chưa mục nào được đo.**
+- Trong 12 mục phải kiểm tra trên thiết bị thật, 1 mục đã xong và 11 mục còn lại chờ đo, xem [mục 5](#5-kiểm-tra-khi-hàng-về).
+- **Chưa hàn D2** cho tới khi kiểm tra xong diode trên bo ESP32, xem [mục 5.1](#51-đối-chiếu-hai-bo-ngày-21122026).
 - Ba quyết định thiết kế đã được chấp nhận ở mẫu thử, xem [mục 6](#6-quyết-định-thiết-kế).
 
 ## 2. Đối chiếu HW-001 đến HW-008
@@ -111,8 +112,8 @@ Module rơ-le 5 V thường cần 3–8 mA, và R13–R15 lấy thêm 0,5 mA. CT
 
 ## 5. Kiểm tra khi hàng về
 
-- [ ] **Hai bo:** chữ in trên từng chân khớp với J20–J23, cổng USB nằm đúng phía ghi trên sơ đồ.
-- [ ] **Nguồn ESP32:** ghi mã IC 3,3 V trên bo (SGM2212, AMS1117 hay loại khác). Đo `ESP_5V` và 3V3 khi phát Wi-Fi, 3V3 không dưới 3,0 V.
+- [x] **Hai bo:** chữ in trên từng chân khớp với J20–J23, cổng USB nằm đúng phía ghi trên sơ đồ.
+- [ ] **Nguồn ESP32:** IC trên bo là AMS1117-3.3, đã đọc từ ảnh. Còn phải kiểm tra hai diode ở [mục 5.1](#51-đối-chiếu-hai-bo-ngày-21122026), rồi đo `ESP_5V` và 3V3 khi phát Wi-Fi, 3V3 không dưới 3,0 V.
 - [ ] **pH:** đo dải ngõ PO khi cấp 5 V, không quá 5,25 V.
 - [ ] **TDS:** đo ngõ ra, nằm trong 0–2,3 V. Xem thứ tự ba chân.
 - [ ] **NTC:** khoảng 10 kΩ ở 25 °C, điện áp tại PA3 trong khoảng 0,66–2,54 V.
@@ -126,18 +127,38 @@ Module rơ-le 5 V thường cần 3–8 mA, và R13–R15 lấy thêm 0,5 mA. CT
 
 Nếu một mục không đạt, sửa sơ đồ và bảng chân trước khi làm PCB ở Sprint 2.
 
+### 5.1 Đối chiếu hai bo ngày 21/12/2026
+
+Đối chiếu bằng ảnh chụp hai mặt của từng bo. Chưa đo điện vì chưa có đồng hồ.
+
+| Bo | Trên bo thật | Kết quả |
+|---|---|---|
+| STM32 | WeAct V3.0, chip STM32F411CEU6 | 40/40 chân khớp J20, J21. Cổng USB-C hướng lên thì `B12` bên trái, `5V` bên phải |
+| ESP32-S3 | Bản in `2025-V1.4`, module N16R8, IC nguồn AMS1117-3.3 | 44/44 chân khớp J22, J23. Ăng-ten hướng lên thì `3V3` bên trái |
+
+Hai điểm khác tài liệu đã dùng khi thiết kế, **cần đo để xác nhận**:
+
+| Phát hiện | Nguồn | Ảnh hưởng | Cách kiểm tra khi bo không cấp điện |
+|---|---|---|---|
+| Chân `5Vin` của ESP32 có thể đã có một diode nối tiếp | Bo có 3 diode và mối hàn `IN-OUT`, giống [sơ đồ YD-ESP32-S3 V1.4](https://github.com/rtek1000/YD-ESP32-23) | Cộng với D2 thành hai diode. Ước tính đầu vào AMS1117 chỉ còn 4,1–4,3 V, trong khi tải nặng cần khoảng 4,4–4,6 V. ESP32 có thể khởi động lại khi phát Wi-Fi | Thang diode, đo giữa `5Vin` và chân vào của AMS1117 (chân xa chấm trắng nhất), rồi đảo que. Có diode nếu chỉ một chiều dẫn |
+| Black Pill V3.0 có thể đã chặn điện từ chân `5V` ra cổng USB | [Sơ đồ WeAct V3.0](https://github.com/WeActStudio/WeActStudio.MiniSTM32F4x1/tree/master/Hardware), diode D4 của bo | Rủi ro USB ở mục 4.1 có thể không còn với bo này | Thang thông mạch, đo từ chân `5V` tới hai đầu diode cạnh cổng USB. Có chặn nếu chỉ một đầu thông |
+
+- Nếu diode của ESP32 đúng như trên: bỏ D2, nối thẳng `+5V` vào `ESP_5V`, và **không hàn mối `IN-OUT`**.
+- Giữ D1 trong mọi trường hợp, vì chân `5V` của Black Pill vẫn đưa điện từ USB ra `+5V`.
+- Trước khi đo xong, vẫn rút adapter 1 rồi mới cắm USB.
+
 ## 6. Quyết định thiết kế
 
-Ngày 20/12/2026, người phụ trách phần cứng đã chấp nhận ba điểm dưới đây. Nhóm xác nhận khi review PR.
+Ngày 20/12/2026, người phụ trách phần cứng đã chấp nhận ba điểm dưới đây. Ngày 21/12/2026, người review đã đồng ý cả ba trong PR #25.
 
 1. **Dải đo TDS:** HW-002 trong SRS đổi từ 0–2.000 ppm xuống 0–1.000 ppm cho nguyên mẫu, theo TDS Meter V1.0.
 2. **Rơ-le:** dùng module rời thay vì gắn trên bo, thêm PC817 phía trước module để bảo đảm cách ly.
-3. **Rủi ro USB** ở mục 4: tạm chấp nhận ở mẫu thử, với quy tắc rút adapter 1 rồi mới cắm USB. Mạch chặn sẽ xem xét khi làm PCB.
+3. **Rủi ro USB** ở mục 4: tạm chấp nhận ở mẫu thử, với quy tắc rút adapter 1 rồi mới cắm USB. Người review yêu cầu mạch chặn là hạng mục bắt buộc khi làm PCB Sprint 2.
 
 ## 7. Để lại cho PCB ở Sprint 2
 
 - **Đổi J1 (pH) sang B4B-XH-A 4 chân**, vẫn đúng HW-001, để dây pH không cắm được vào J2 (TDS). Khi đó có thể bỏ chia áp của TDS: tín hiệu tại ADC tăng từ 0–1,38 V lên 0–2,3 V, tức từ 42% lên 70% dải đo. J4 cũng là XH 4 chân, nên phải kiểm tra trường hợp cắm lẫn J1 với J4 trước khi chốt.
-- **Mạch chặn điện ra cổng USB** của Black Pill, theo quyết định 3 ở [mục 6](#6-quyết-định-thiết-kế).
+- **Mạch chặn điện ra cổng USB** của Black Pill là hạng mục bắt buộc, theo quyết định 3 ở [mục 6](#6-quyết-định-thiết-kế). Nếu đo thấy bo V3.0 đã chặn sẵn thì ghi kết quả đo vào đây và chốt lại với người review.
 
 ## 8. Cách kiểm tra lại
 

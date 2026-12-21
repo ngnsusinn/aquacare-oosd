@@ -2,7 +2,7 @@
 
 Bảng chân cho bo STM32F411CEU6 Black Pill và ESP32-S3 DevKit N16R8, dùng để vẽ sơ đồ nguyên lý. Cập nhật ngày 21/12/2026 theo sơ đồ bản 0.4.
 
-**Trạng thái:** thiết kế theo tài liệu, chưa đối chiếu với bo thật. Xem [mục 6](#6-cần-xác-nhận-khi-nhận-hàng).
+**Trạng thái:** thứ tự chân đã khớp chữ in trên hai bo thật, đối chiếu bằng ảnh ngày 21/12/2026. Chưa đo điện. Xem [mục 6](#6-cần-xác-nhận-khi-nhận-hàng).
 
 Mã `J20` đến `J23` là hai hàng chân của mỗi bo trên sơ đồ KiCad. Tên dây phải giống hệt nhãn trong sơ đồ.
 
@@ -58,9 +58,9 @@ Tên dây UART đặt theo chân của từng bo. Hai bo cùng dùng mức 3,3 V
 | `+3V3` | J20.3, J21.20 | Do Black Pill cấp, chỉ dùng cho mạch NTC |
 | `GND` | J20.2, J21.19, J22.22, J23.1, J23.21, J23.22 | Mass của hai bo và cảm biến |
 
-- **Rút adapter 1 trước khi cắm USB vào bo.** Chân 5V của Black Pill nối thẳng với cổng USB và không có mạch bảo vệ. 1N5822 chỉ chặn chiều từ USB về adapter, không chặn điện từ adapter chạy ra USB.
+- **Rút adapter 1 trước khi cắm USB vào bo.** Theo tài liệu của bo V2.0, chân 5V nối thẳng với cổng USB và không có mạch bảo vệ. Bo của nhóm là V3.0, có thể đã có diode chặn nhưng chưa đo, nên vẫn giữ quy tắc này. 1N5822 chỉ chặn chiều từ USB về adapter, không chặn điện từ adapter chạy ra USB.
 - Cách an toàn nhất để nạp chương trình: rút adapter 1, tháo bo khỏi đế rồi mới cắm USB. Cách này cũng tránh đưa tín hiệu UART vào bo kia khi nó chưa có nguồn, và tránh để tụ C6 hoặc C8 nằm trên đường 5 V của cổng USB.
-- D2 làm `ESP_5V` thấp hơn adapter khoảng 0,3–0,5 V. Bo ESP32 dùng IC nguồn AMS1117-3.3 cần đầu vào cao hơn đầu ra tới 1,3 V, tức khoảng 4,6 V, nên có thể sụt áp khi phát Wi-Fi. Phải xem mã IC và đo theo [mục 6](#6-cần-xác-nhận-khi-nhận-hàng).
+- D2 làm `ESP_5V` thấp hơn adapter khoảng 0,3–0,5 V. Bo ESP32 của nhóm dùng AMS1117-3.3, cần đầu vào cao hơn đầu ra tới 1,3 V, tức khoảng 4,6 V, nên có thể sụt áp khi phát Wi-Fi. Bo này có thể đã có thêm một diode ở chân `5Vin`. **Chưa hàn D2** cho tới khi kiểm tra theo [mục 5.1 của biên bản](review.md#51-đối-chiếu-hai-bo-ngày-21122026).
 - Chân 3V3 của ESP32 (J22.1, J22.2) để trống. Không nối với `+3V3` của STM32.
 - `GND2` là mass của rơ-le và tải, dùng adapter 2. Không nối với `GND`.
 
@@ -91,9 +91,9 @@ Các chân còn lại để trống và đánh dấu X trong KiCad.
 
 ## 6. Cần xác nhận khi nhận hàng
 
-- [ ] Thứ tự chân Black Pill và chiều đặt bo so với cổng USB-C. Vị trí J20, J21 lấy theo bo WeAct V2.0.
-- [ ] Thứ tự chân ESP32. Vị trí J22, J23 lấy theo ESP32-S3-DevKitC-1 v1.1.
-- [ ] Nguồn ESP32: ghi mã IC 3,3 V trên bo. Đo `ESP_5V` và chân 3V3 khi phát Wi-Fi, 3V3 không được dưới 3,0 V.
+- [x] Thứ tự chân Black Pill và chiều đặt bo so với cổng USB-C. Bo thật là WeAct V3.0, 40/40 chân khớp.
+- [x] Thứ tự chân ESP32. Bo thật in `2025-V1.4`, 44/44 chân khớp.
+- [ ] Nguồn ESP32: IC trên bo là AMS1117-3.3. Đo `ESP_5V` và chân 3V3 khi phát Wi-Fi, 3V3 không được dưới 3,0 V.
 - [ ] Module pH Aideepen: đo ngõ analog (PO) khi cấp 5 V. Thiết kế giả định tối đa 5 V.
 - [ ] TDS Meter V1.0: ngõ ra nằm trong 0–2,3 V, thứ tự ba chân trên module.
 - [ ] ECHO: đo thẳng tại PB6, mức cao phải ít nhất 2,31 V (0,7 lần nguồn 3,3 V). Nếu chỉ đo được ở ngõ ra cảm biến thì phải ít nhất 3,90 V, đã tính điện trở lệch 1%. Nếu thấp hơn, đổi lại cách ghép mức.

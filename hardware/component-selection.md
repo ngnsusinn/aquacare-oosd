@@ -2,7 +2,7 @@
 
 Tài liệu ghi nhận thiết bị cho mô hình một bể trong nhà, phục vụ [OOP-10 – Sơ đồ nguyên lý và bảng chân](https://tranvanthai20062-1779090911683.atlassian.net/browse/OOP-10) và [OOP-11 – Vật tư, camera, bể và cá thí nghiệm](https://tranvanthai20062-1779090911683.atlassian.net/browse/OOP-11).
 
-Cập nhật ngày 21/12/2026 theo danh sách mua linh kiện của nhóm trên Google Sheets. Đã nhận ESP32-S3, camera, TDS Meter, dây Dupont và breadboard. STM32, module pH, NTC và cảm biến siêu âm chưa giao. Chưa món nào được đo kiểm.
+Cập nhật ngày 21/12/2026 theo danh sách mua linh kiện của nhóm trên Google Sheets. Đã nhận STM32, ESP32-S3, camera, TDS Meter, dây Dupont và breadboard. Module pH, NTC và cảm biến siêu âm chưa giao. Hai bo đã đối chiếu thứ tự chân bằng ảnh, chưa món nào được đo điện.
 
 ## Thiết bị đã mua hoặc đã thanh toán
 
@@ -27,7 +27,7 @@ Tổng dự tính của cả danh sách là **2.246.390đ**, còn cần mua **1.
 
 | Khối | Cấu hình trong danh sách vật tư | Cần xác nhận trên thiết bị thực tế |
 |---|---|---|
-| Điều khiển | STM32F411CEU6 Black Pill và ESP32-S3 DevKit N16R8 | Phiên bản bo, thứ tự chân header, chân nguồn và UART. Dành riêng một ngõ ra timer của STM32 cho rơ-le máy cho ăn. |
+| Điều khiển | STM32F411CEU6 Black Pill và ESP32-S3 DevKit N16R8 | Đã xác nhận bằng ảnh: Black Pill là WeAct V3.0, ESP32 in `2025-V1.4`, thứ tự chân khớp sơ đồ. Còn phải đo chân nguồn và UART. Dành riêng một ngõ ra timer của STM32 cho rơ-le máy cho ăn. |
 | pH | Bộ đo pH 0–14 BNC Aideepen kèm điện cực | Đầu cắm và dải điện áp ngõ analog (PO) khi cấp 5 V. Thiết kế giả định tối đa 5 V. |
 | TDS | TDS Meter V1.0 kèm đầu dò | Theo HW-002, nguyên mẫu đo **0–1.000 ppm** và dùng ADC của STM32. Đối chiếu ngõ ra analog 0–2,3 V của bản trong danh sách vật tư với module thực tế và dải đầu vào ADC. |
 | Nhiệt độ | NTC 10 kΩ B3950 chống nước và điện trở 10 kΩ | Xác nhận đúng đầu dò NTC, dải tín hiệu của mạch chia áp và chân ADC. |
