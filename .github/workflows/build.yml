@@ -1,0 +1,286 @@
+name: CI Build & Contract Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+      - 'sprint-*'
+  push:
+    branches:
+      - main
+      - 'sprint-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REDOCLY_CLI_VERSION: '1.25.0'
+  ASYNCAPI_CLI_VERSION: '6.3.1'
+
+jobs:
+  validate-openapi:
+    name: Validate OpenAPI
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify contracts/openapi.yaml exists
+        run: |
+          if [ ! -f "contracts/openapi.yaml" ]; then
+            echo "::error::Missing required contract file: contracts/openapi.yaml"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Cache Redocly CLI
+        id: cache-redocly
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/aquacare-ci/redocly
+          key: ${{ runner.os }}-redocly-${{ env.REDOCLY_CLI_VERSION }}
+
+      - name: Install Redocly CLI
+        if: steps.cache-redocly.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/aquacare-ci/redocly
+          npm install --prefix ~/.cache/aquacare-ci/redocly --no-audit --no-fund "@redocly/cli@${REDOCLY_CLI_VERSION}"
+
+      - name: Lint contracts/openapi.yaml
+        run: ~/.cache/aquacare-ci/redocly/node_modules/.bin/redocly lint contracts/openapi.yaml
+
+  validate-asyncapi:
+    name: Validate AsyncAPI
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify contracts/asyncapi.yaml exists
+        run: |
+          if [ ! -f "contracts/asyncapi.yaml" ]; then
+            echo "::error::Missing required contract file: contracts/asyncapi.yaml"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Cache AsyncAPI CLI
+        id: cache-asyncapi
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/aquacare-ci/asyncapi
+          key: ${{ runner.os }}-asyncapi-${{ env.ASYNCAPI_CLI_VERSION }}
+
+      - name: Install AsyncAPI CLI
+        if: steps.cache-asyncapi.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/aquacare-ci/asyncapi
+          npm install --prefix ~/.cache/aquacare-ci/asyncapi --no-audit --no-fund "@asyncapi/cli@${ASYNCAPI_CLI_VERSION}"
+
+      - name: Validate contracts/asyncapi.yaml
+        env:
+          CI: 'true'
+        run: ~/.cache/aquacare-ci/asyncapi/node_modules/.bin/asyncapi validate contracts/asyncapi.yaml
+
+  build-services:
+    name: Build Service (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: svc-identity
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-identity/Dockerfile
+          - service: svc-pond-config
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-pond-config/Dockerfile
+          - service: svc-iot-device
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-iot-device/Dockerfile
+          - service: svc-feeding-vision
+            type: python
+            context: ./services/svc-feeding-vision
+            dockerfile: ./services/svc-feeding-vision/Dockerfile
+          - service: svc-ai-rag
+            type: python
+            context: ./services/svc-ai-rag
+            dockerfile: ./services/svc-ai-rag/Dockerfile
+          - service: svc-commerce-ops
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-commerce-ops/Dockerfile
+          - service: svc-notification
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-notification/Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify service Dockerfile exists
+        run: |
+          if [ ! -f "${{ matrix.dockerfile }}" ]; then
+            echo "::error::Missing required Dockerfile: ${{ matrix.dockerfile }}"
+            exit 1
+          fi
+
+      - name: Configure Maven mirror and retry policy (Java services)
+        if: matrix.type == 'java'
+        run: |
+          mkdir -p services/.mvn
+          cat <<'EOF' > services/.mvn/settings.xml
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <profiles>
+              <profile>
+                <id>ci-gcs-maven-central</id>
+                <repositories>
+                  <repository>
+                    <id>gcs-maven-central</id>
+                    <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+                    <releases><enabled>true</enabled></releases>
+                    <snapshots><enabled>false</enabled></snapshots>
+                  </repository>
+                </repositories>
+                <pluginRepositories>
+                  <pluginRepository>
+                    <id>gcs-maven-central</id>
+                    <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+                    <releases><enabled>true</enabled></releases>
+                    <snapshots><enabled>false</enabled></snapshots>
+                  </pluginRepository>
+                </pluginRepositories>
+              </profile>
+            </profiles>
+            <activeProfiles>
+              <activeProfile>ci-gcs-maven-central</activeProfile>
+            </activeProfiles>
+          </settings>
+          EOF
+          cat <<'EOF' > services/.mvn/maven.config
+          --settings
+          /workspace/.mvn/settings.xml
+          -Daether.connector.http.retryHandler.count=5
+          -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+          EOF
+          chmod 0644 services/.mvn/settings.xml services/.mvn/maven.config
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build Docker image (${{ matrix.service }})
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          build-contexts: |
+            contracts=./contracts
+          push: false
+          load: false
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=service-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=service-${{ matrix.service }}
+
+  build-web:
+    name: Build Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Detect web application directory
+        id: check
+        run: |
+          if [ -d "web" ]; then
+            WEB_DIR="web"
+          elif [ -d "web-app" ]; then
+            WEB_DIR="web-app"
+          else
+            echo "::error::Missing web application directory (expected web/ or web-app/)."
+            exit 1
+          fi
+
+          if [ ! -f "${WEB_DIR}/package.json" ]; then
+            echo "::error::Missing ${WEB_DIR}/package.json."
+            exit 1
+          fi
+
+          echo "web_dir=${WEB_DIR}" >> "$GITHUB_OUTPUT"
+
+          if [ -f "${WEB_DIR}/package-lock.json" ]; then
+            echo "has_lockfile=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_lockfile=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -f "${WEB_DIR}/Dockerfile" ]; then
+            echo "has_dockerfile=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dockerfile=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-web-npm-${{ hashFiles('web/package-lock.json', 'web-app/package-lock.json', 'web/package.json', 'web-app/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-web-npm-
+
+      - name: Install dependencies, lint, and build web
+        working-directory: ${{ steps.check.outputs.web_dir }}
+        run: |
+          if [ "${{ steps.check.outputs.has_lockfile }}" = "true" ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+          if node -e "const p = require('./package.json'); process.exit(p.scripts && p.scripts.lint ? 0 : 1)"; then
+            npm run lint
+          fi
+
+          npm run build
+
+      - name: Set up Docker Buildx
+        if: steps.check.outputs.has_dockerfile == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build web Docker image
+        if: steps.check.outputs.has_dockerfile == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: ./${{ steps.check.outputs.web_dir }}
+          file: ./${{ steps.check.outputs.web_dir }}/Dockerfile
+          push: false
+          load: false
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=web-app
+          cache-to: type=gha,mode=max,scope=web-app
