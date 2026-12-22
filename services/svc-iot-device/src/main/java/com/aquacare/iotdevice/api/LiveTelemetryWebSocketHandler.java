@@ -1,5 +1,7 @@
 package com.aquacare.iotdevice.api;
 
+import com.aquacare.iotdevice.application.DeviceRuntimeService;
+import com.aquacare.iotdevice.application.DeviceStatusSnapshot;
 import com.aquacare.iotdevice.application.LiveTelemetryHub;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +15,9 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -21,12 +26,14 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 /**
  * WebSocket /ws/v1/ponds/{pondId}/live. Bản tin đầu tiên client gửi phải là
- * {"type":"auth","token":"<JWT>"}, sau đó mới nhận số đo của ao.
+ * {"type":"auth","token":"<JWT>"}, sau đó nhận ảnh chụp trạng thái kết nối thiết bị hiện tại và các
+ * cập nhật số đo/trạng thái của ao.
  */
 @Component
 public class LiveTelemetryWebSocketHandler extends TextWebSocketHandler {
 
   static final String PATH = "/ws/v1/ponds/*/live";
+  private static final Logger LOG = LoggerFactory.getLogger(LiveTelemetryWebSocketHandler.class);
   private static final Pattern POND_PATH = Pattern.compile("/ws/v1/ponds/([^/]+)/live");
   private static final String POND = "pondId";
   private static final String LIVE_SOCKET = "liveSocket";
@@ -35,10 +42,13 @@ public class LiveTelemetryWebSocketHandler extends TextWebSocketHandler {
   private final ScheduledExecutorService timers =
       Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().factory());
   private final LiveTelemetryHub hub;
+  private final DeviceRuntimeService deviceRuntimeService;
   private final ObjectMapper json;
 
-  public LiveTelemetryWebSocketHandler(LiveTelemetryHub hub, ObjectMapper json) {
+  public LiveTelemetryWebSocketHandler(
+      LiveTelemetryHub hub, DeviceRuntimeService deviceRuntimeService, ObjectMapper json) {
     this.hub = hub;
+    this.deviceRuntimeService = deviceRuntimeService;
     this.json = json;
   }
 
@@ -82,7 +92,7 @@ public class LiveTelemetryWebSocketHandler extends TextWebSocketHandler {
   protected void handleTextMessage(WebSocketSession session, TextMessage message)
       throws IOException {
     if (session.getAttributes().containsKey(LIVE_SOCKET)) {
-      return; // đã xác thực; client không cần gửi gì thêm ở Sprint 1
+      return; // đã xác thực; client không cần gửi gì thêm
     }
     if (!isAuthMessage(message.getPayload())) {
       session.close(
@@ -98,7 +108,9 @@ public class LiveTelemetryWebSocketHandler extends TextWebSocketHandler {
     hub.subscribe(pondId, session);
     if (!session.isOpen()) {
       hub.unsubscribe(pondId, session);
+      return;
     }
+    pushInitialDeviceStatus(pondId, session);
   }
 
   @Override
@@ -110,8 +122,18 @@ public class LiveTelemetryWebSocketHandler extends TextWebSocketHandler {
     }
   }
 
+  private void pushInitialDeviceStatus(UUID pondId, WebSocketSession session) {
+    try {
+      DeviceStatusSnapshot snapshot = deviceRuntimeService.getStatusByPondId(pondId);
+      hub.sendDeviceStatus(pondId, session, snapshot);
+    } catch (DataAccessException ex) {
+      LOG.warn("Không thể đọc trạng thái thiết bị ban đầu cho pondId={}: {}",
+          pondId, ex.getMessage());
+    }
+  }
+
   // shortcut: chỉ kiểm tra có token, chưa kiểm chữ ký JWT và quyền sở hữu ao; bổ sung khi
-  // svc-identity phát hành JWT.
+  // svc-identity phát hành JWT và đồng bộ quyền sở hữu ao.
   private boolean isAuthMessage(String payload) {
     try {
       JsonNode node = json.readTree(payload);
