@@ -3,6 +3,7 @@ package com.aquacare.pondconfig.infrastructure;
 import jakarta.annotation.PreDestroy;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
@@ -11,7 +12,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Coordinates both low-latency post-commit dispatch and periodic polling for outbox_events.
+ * Coordinates both low-latency post-commit dispatch and periodic polling for outbox_events on a
+ * single serialized worker thread per instance.
  */
 @Component
 public class OutboxRelay {
@@ -36,7 +38,7 @@ public class OutboxRelay {
     if (!properties.relayEnabled()) {
       return;
     }
-    publishAllAvailable();
+    triggerAsync();
   }
 
   public void triggerAsync() {
@@ -44,7 +46,12 @@ public class OutboxRelay {
       return;
     }
     if (triggerQueued.compareAndSet(false, true)) {
-      executor.execute(this::drainQueued);
+      try {
+        executor.execute(this::drainQueued);
+      } catch (RejectedExecutionException ex) {
+        triggerQueued.set(false);
+        LOGGER.debug("Outbox relay executor rejected task during shutdown: {}", ex.getMessage());
+      }
     }
   }
 
@@ -54,15 +61,15 @@ public class OutboxRelay {
         publishAllAvailable();
       }
     } catch (RuntimeException ex) {
-      LOGGER.warn("Outbox immediate relay encountered an error: {}", ex.getMessage());
+      LOGGER.warn("Outbox relay encountered an error: {}", ex.getMessage());
     }
   }
 
   private void publishAllAvailable() {
     for (int i = 0; i < MAX_BATCHES_PER_TICK; i++) {
       try {
-        int claimed = processor.processBatch();
-        if (claimed < properties.batchSize()) {
+        OutboxRelayProcessor.BatchResult result = processor.processBatch();
+        if (!result.shouldContinue()) {
           return;
         }
       } catch (RuntimeException ex) {

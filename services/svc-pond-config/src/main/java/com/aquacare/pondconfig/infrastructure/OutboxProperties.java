@@ -13,6 +13,7 @@ public record OutboxProperties(
     int maxRetries,
     long baseRetryDelaySeconds,
     long maxRetryDelaySeconds,
+    long publishConfirmTimeoutMs,
     boolean relayEnabled) {
 
   public OutboxProperties {
@@ -30,6 +31,9 @@ public record OutboxProperties(
     }
     if (maxRetryDelaySeconds < baseRetryDelaySeconds) {
       maxRetryDelaySeconds = Math.max(60L, baseRetryDelaySeconds);
+    }
+    if (publishConfirmTimeoutMs <= 0L) {
+      publishConfirmTimeoutMs = 5000L;
     }
   }
 }

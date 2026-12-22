@@ -14,11 +14,19 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
 
   @Query(
       value =
-          "SELECT * FROM pond_config_schema.outbox_events "
-              + "WHERE status = 'PENDING' AND next_retry_at <= :now "
-              + "ORDER BY sequence_no ASC "
+          "SELECT e.* FROM pond_config_schema.outbox_events e "
+              + "WHERE e.status = 'PENDING' "
+              + "AND e.next_retry_at <= :now "
+              + "AND NOT EXISTS ("
+              + "SELECT 1 FROM pond_config_schema.outbox_events earlier "
+              + "WHERE earlier.aggregate_type = e.aggregate_type "
+              + "AND earlier.aggregate_id = e.aggregate_id "
+              + "AND earlier.status = 'PENDING' "
+              + "AND earlier.sequence_no < e.sequence_no"
+              + ") "
+              + "ORDER BY e.sequence_no ASC "
               + "LIMIT :limit "
-              + "FOR UPDATE SKIP LOCKED",
+              + "FOR UPDATE OF e SKIP LOCKED",
       nativeQuery = true)
   List<OutboxEvent> lockNextPendingBatch(
       @Param("now") OffsetDateTime now, @Param("limit") int limit);

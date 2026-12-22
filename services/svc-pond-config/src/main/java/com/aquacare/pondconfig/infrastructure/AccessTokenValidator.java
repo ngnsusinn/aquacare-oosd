@@ -8,11 +8,14 @@ import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 /**
- * Validates AquaCare access token invariants: valid UUID subject and rejection of step-up/refresh
- * tokens passed as regular access tokens (SRS FR-AUTH-001, NFR-SEC-001).
+ * Validates AquaCare access token invariants: required expiration claim, valid UUID subject, and
+ * rejection of step-up/refresh tokens passed as regular access tokens (SRS FR-AUTH-001,
+ * NFR-SEC-001).
  */
 public class AccessTokenValidator implements OAuth2TokenValidator<Jwt> {
 
+  private static final OAuth2Error MISSING_EXPIRATION =
+      new OAuth2Error("invalid_token", "JWT thiếu thời hạn hiệu lực (exp).", null);
   private static final OAuth2Error INVALID_SUBJECT =
       new OAuth2Error("invalid_token", "JWT thiếu hoặc sai định dạng định danh người dùng.", null);
   private static final OAuth2Error INVALID_TOKEN_TYPE =
@@ -20,6 +23,10 @@ public class AccessTokenValidator implements OAuth2TokenValidator<Jwt> {
 
   @Override
   public OAuth2TokenValidatorResult validate(Jwt jwt) {
+    if (jwt.getExpiresAt() == null) {
+      return OAuth2TokenValidatorResult.failure(MISSING_EXPIRATION);
+    }
+
     String subject = jwt.getSubject();
     if (subject == null || subject.isBlank() || !isValidUuid(subject)) {
       return OAuth2TokenValidatorResult.failure(INVALID_SUBJECT);

@@ -1,23 +1,35 @@
 package com.aquacare.pondconfig.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.amqp.AmqpConnectException;
+import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.AmqpIOException;
+import org.springframework.amqp.AmqpTimeoutException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageDeliveryMode;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Claims pending outbox rows with FOR UPDATE SKIP LOCKED and publishes them to RabbitMQ.
+ * Claims head-of-line pending outbox rows per aggregate with FOR UPDATE SKIP LOCKED and publishes
+ * them to RabbitMQ with Publisher Confirms.
  */
 @Component
 public class OutboxRelayProcessor {
@@ -39,31 +51,50 @@ public class OutboxRelayProcessor {
   }
 
   /**
-   * Claims and processes up to {@code batchSize} pending outbox rows.
+   * Claims and processes up to {@code batchSize} head-of-line pending outbox rows.
    *
-   * @return number of claimed rows processed in this batch (published or rescheduled with backoff)
+   * @return batch processing summary indicating whether more ready rows may be drained immediately
    */
   @Transactional
-  public int processBatch() {
-    Instant now = Instant.now();
+  public BatchResult processBatch() {
+    Instant batchStartedAt = Instant.now();
     List<OutboxEvent> batch =
         outboxEventRepository.lockNextPendingBatch(
-            OffsetDateTime.ofInstant(now, ZoneOffset.UTC), properties.batchSize());
+            OffsetDateTime.ofInstant(batchStartedAt, ZoneOffset.UTC), properties.batchSize());
     if (batch.isEmpty()) {
-      return 0;
+      return BatchResult.empty();
     }
 
+    List<OutboxEvent> processed = new ArrayList<>(batch.size());
+    int progressedCount = 0;
+    boolean brokerUnavailable = false;
     for (OutboxEvent event : batch) {
-      publishSingle(event, now);
+      PublishOutcome outcome = publishSingle(event);
+      processed.add(event);
+      if (outcome == PublishOutcome.PUBLISHED || event.getStatus() != OutboxStatus.PENDING) {
+        progressedCount++;
+      }
+      if (outcome == PublishOutcome.BROKER_UNAVAILABLE) {
+        brokerUnavailable = true;
+        int remaining = batch.size() - processed.size();
+        if (remaining > 0) {
+          LOGGER.warn(
+              "Stopping outbox batch early with {} remaining event(s) due to broker connection failure",
+              remaining);
+        }
+        break;
+      }
     }
-    outboxEventRepository.saveAll(batch);
-    return batch.size();
+    outboxEventRepository.saveAll(processed);
+    return new BatchResult(batch.size(), progressedCount, brokerUnavailable);
   }
 
-  private boolean publishSingle(OutboxEvent event, Instant now) {
+  private PublishOutcome publishSingle(OutboxEvent event) {
     String previousCorrelationId = MDC.get(CorrelationIdContext.MDC_KEY);
     MDC.put(CorrelationIdContext.MDC_KEY, event.getCorrelationId());
     try {
+      ensurePublisherConfirmsEnabled();
+
       MessageProperties messageProperties = new MessageProperties();
       messageProperties.setContentType(MessageProperties.CONTENT_TYPE_JSON);
       messageProperties.setContentEncoding(StandardCharsets.UTF_8.name());
@@ -74,18 +105,23 @@ public class OutboxRelayProcessor {
 
       Message message =
           new Message(event.getPayload().getBytes(StandardCharsets.UTF_8), messageProperties);
-      rabbitTemplate.send(properties.exchange(), event.getRoutingKey(), message);
+      CorrelationData correlationData = new CorrelationData(event.getId().toString());
+      rabbitTemplate.send(properties.exchange(), event.getRoutingKey(), message, correlationData);
+      awaitBrokerConfirm(correlationData);
+
       event.markPublished(Instant.now());
       LOGGER.info(
           "Published outbox event id={} type={} routingKey={}",
           event.getId(),
           event.getEventType(),
           event.getRoutingKey());
-      return true;
+      return PublishOutcome.PUBLISHED;
     } catch (RuntimeException ex) {
+      Instant failedAt = Instant.now();
       long delaySeconds = computeBackoffSeconds(event.getRetryCount());
-      Instant nextRetryAt = now.plusSeconds(delaySeconds);
-      event.recordFailure(ex.getMessage(), nextRetryAt, properties.maxRetries());
+      Instant nextRetryAt = failedAt.plusSeconds(delaySeconds);
+      String errorMessage = extractErrorMessage(ex);
+      event.recordFailure(errorMessage, nextRetryAt, properties.maxRetries());
       LOGGER.warn(
           "Failed to publish outbox event id={} type={} routingKey={} retryCount={} status={}: {}",
           event.getId(),
@@ -93,8 +129,10 @@ public class OutboxRelayProcessor {
           event.getRoutingKey(),
           event.getRetryCount(),
           event.getStatus(),
-          ex.getMessage());
-      return false;
+          errorMessage);
+      return isBrokerConnectionFailure(ex)
+          ? PublishOutcome.BROKER_UNAVAILABLE
+          : PublishOutcome.FAILED;
     } finally {
       if (previousCorrelationId == null) {
         MDC.remove(CorrelationIdContext.MDC_KEY);
@@ -102,6 +140,70 @@ public class OutboxRelayProcessor {
         MDC.put(CorrelationIdContext.MDC_KEY, previousCorrelationId);
       }
     }
+  }
+
+  private void ensurePublisherConfirmsEnabled() {
+    ConnectionFactory connectionFactory = rabbitTemplate.getConnectionFactory();
+    if (connectionFactory != null && !connectionFactory.isPublisherConfirms()) {
+      throw new IllegalStateException(
+          "RabbitMQ publisher confirms must be enabled for outbox publishing");
+    }
+  }
+
+  private void awaitBrokerConfirm(CorrelationData correlationData) {
+    try {
+      CorrelationData.Confirm confirm =
+          correlationData
+              .getFuture()
+              .get(properties.publishConfirmTimeoutMs(), TimeUnit.MILLISECONDS);
+      if (confirm == null) {
+        throw new AmqpException("RabbitMQ returned an empty publisher confirm");
+      }
+      if (!confirm.isAck()) {
+        String reason = confirm.getReason();
+        String detail =
+            (reason == null || reason.isBlank()) ? "broker rejected message (nack)" : reason;
+        throw new AmqpException("RabbitMQ publisher confirm failed: " + detail);
+      }
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      throw new AmqpException("Interrupted while waiting for RabbitMQ publisher confirm", ex);
+    } catch (TimeoutException ex) {
+      throw new AmqpTimeoutException(
+          "Timed out waiting for RabbitMQ publisher confirm after "
+              + properties.publishConfirmTimeoutMs()
+              + "ms");
+    } catch (ExecutionException ex) {
+      Throwable cause = ex.getCause();
+      if (cause instanceof RuntimeException runtimeEx) {
+        throw runtimeEx;
+      }
+      throw new AmqpException(
+          "Failed while awaiting RabbitMQ publisher confirm", cause != null ? cause : ex);
+    }
+  }
+
+  private boolean isBrokerConnectionFailure(Throwable ex) {
+    Throwable current = ex;
+    while (current != null) {
+      if (current instanceof AmqpConnectException
+          || current instanceof AmqpIOException
+          || current instanceof AmqpTimeoutException
+          || current instanceof IOException
+          || current instanceof TimeoutException
+          || current instanceof InterruptedException) {
+        return true;
+      }
+      current = current.getCause();
+    }
+    return false;
+  }
+
+  private String extractErrorMessage(Throwable ex) {
+    if (ex.getMessage() != null && !ex.getMessage().isBlank()) {
+      return ex.getMessage();
+    }
+    return ex.getClass().getSimpleName();
   }
 
   private long computeBackoffSeconds(int currentRetries) {
@@ -113,5 +215,25 @@ public class OutboxRelayProcessor {
       return cap;
     }
     return Math.min(cap, base * factor);
+  }
+
+  private enum PublishOutcome {
+    PUBLISHED,
+    FAILED,
+    BROKER_UNAVAILABLE
+  }
+
+  /**
+   * Outcome of a single outbox relay batch transaction.
+   */
+  public record BatchResult(int claimedCount, int progressedCount, boolean brokerUnavailable) {
+
+    public static BatchResult empty() {
+      return new BatchResult(0, 0, false);
+    }
+
+    public boolean shouldContinue() {
+      return !brokerUnavailable && progressedCount > 0;
+    }
   }
 }
