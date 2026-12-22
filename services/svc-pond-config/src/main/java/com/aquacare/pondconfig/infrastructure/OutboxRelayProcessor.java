@@ -38,6 +38,11 @@ public class OutboxRelayProcessor {
     this.properties = properties;
   }
 
+  /**
+   * Claims and processes up to {@code batchSize} pending outbox rows.
+   *
+   * @return number of claimed rows processed in this batch (published or rescheduled with backoff)
+   */
   @Transactional
   public int processBatch() {
     Instant now = Instant.now();
@@ -48,14 +53,11 @@ public class OutboxRelayProcessor {
       return 0;
     }
 
-    int publishedCount = 0;
     for (OutboxEvent event : batch) {
-      if (publishSingle(event, now)) {
-        publishedCount += 1;
-      }
+      publishSingle(event, now);
     }
     outboxEventRepository.saveAll(batch);
-    return publishedCount;
+    return batch.size();
   }
 
   private boolean publishSingle(OutboxEvent event, Instant now) {

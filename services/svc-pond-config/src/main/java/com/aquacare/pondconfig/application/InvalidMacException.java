@@ -21,4 +21,9 @@ public class InvalidMacException extends PondException {
     return new InvalidMacException(
         "MAC_NOT_PROVISIONED", "Địa chỉ MAC không có trong danh mục thiết bị hợp lệ.");
   }
+
+  public static InvalidMacException notReadyForBinding() {
+    return new InvalidMacException(
+        "MAC_NOT_READY", "Thiết bị MAC chưa ở trạng thái sẵn sàng để gắn vào ao.");
+  }
 }

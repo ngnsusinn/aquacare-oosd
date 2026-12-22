@@ -203,6 +203,9 @@ public class PondService {
     if (!projection.isOwnedOrUnassigned(ownerUserId)) {
       throw PondAccessDeniedException.deviceOwnedByAnotherAccount();
     }
+    if (!projection.isBindable()) {
+      throw InvalidMacException.notReadyForBinding();
+    }
   }
 
   private Pond savePondAndFlush(Pond pond) {

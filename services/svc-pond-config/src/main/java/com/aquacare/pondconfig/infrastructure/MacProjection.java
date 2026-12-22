@@ -15,6 +15,8 @@ import java.util.UUID;
 @Table(name = "provisioned_mac_projection", schema = "pond_config_schema")
 public class MacProjection {
 
+  public static final String LIFECYCLE_INSTALLED = "INSTALLED";
+
   @Id
   @Column(name = "device_mac", nullable = false, updatable = false, length = 17)
   private String deviceMac;
@@ -45,6 +47,15 @@ public class MacProjection {
 
   public boolean isOwnedOrUnassigned(UUID userId) {
     return ownerUserId == null || ownerUserId.equals(userId);
+  }
+
+  /**
+   * Placeholder guard until Sprint 5 {@code commerce.device.provisioned} consumer synchronizes
+   * live lifecycle transitions from {@code svc-commerce-ops}: only {@code INSTALLED} devices are
+   * bindable (Sprint 2 uses pre-seeded {@code INSTALLED} rows in V2 migration).
+   */
+  public boolean isBindable() {
+    return LIFECYCLE_INSTALLED.equals(lifecycleStatus);
   }
 
   public String getDeviceMac() {

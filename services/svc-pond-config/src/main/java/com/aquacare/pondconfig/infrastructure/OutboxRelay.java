@@ -61,8 +61,8 @@ public class OutboxRelay {
   private void publishAllAvailable() {
     for (int i = 0; i < MAX_BATCHES_PER_TICK; i++) {
       try {
-        int published = processor.processBatch();
-        if (published < properties.batchSize()) {
+        int claimed = processor.processBatch();
+        if (claimed < properties.batchSize()) {
           return;
         }
       } catch (RuntimeException ex) {

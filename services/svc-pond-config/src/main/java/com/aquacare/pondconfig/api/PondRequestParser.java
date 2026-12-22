@@ -9,6 +9,7 @@ import com.aquacare.pondconfig.domain.PondType;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +22,8 @@ public class PondRequestParser {
 
   private static final int MAX_POND_NAME_LENGTH = 120;
   private static final int MAX_CAMERA_URL_LENGTH = 1024;
+  private static final Set<String> ALLOWED_CAMERA_SCHEMES =
+      Set.of("rtsp", "rtsps", "http", "https");
   private static final Set<String> ALLOWED_UPDATE_FIELDS =
       Set.of("pondName", "pondType", "cameraStreamUrl");
 
@@ -113,20 +116,30 @@ public class PondRequestParser {
 
   private String requireValidUri(JsonNode node) {
     if (!node.isTextual()) {
-      throw new PondValidationException("Đường dẫn camera (cameraStreamUrl) phải là URI hợp lệ.");
+      throw new PondValidationException(
+          "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
     }
     String trimmed = node.asText().trim();
     if (trimmed.isEmpty() || trimmed.length() > MAX_CAMERA_URL_LENGTH) {
-      throw new PondValidationException("Đường dẫn camera (cameraStreamUrl) phải là URI hợp lệ.");
+      throw new PondValidationException(
+          "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
     }
     try {
       URI uri = URI.create(trimmed);
-      if (!uri.isAbsolute() || uri.getScheme() == null || uri.getScheme().isBlank()) {
-        throw new PondValidationException("Đường dẫn camera (cameraStreamUrl) phải là URI hợp lệ.");
+      String scheme = uri.getScheme();
+      String host = uri.getHost();
+      if (!uri.isAbsolute()
+          || scheme == null
+          || !ALLOWED_CAMERA_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))
+          || host == null
+          || host.isBlank()) {
+        throw new PondValidationException(
+            "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
       }
       return trimmed;
     } catch (IllegalArgumentException ex) {
-      throw new PondValidationException("Đường dẫn camera (cameraStreamUrl) phải là URI hợp lệ.");
+      throw new PondValidationException(
+          "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
     }
   }
 }
