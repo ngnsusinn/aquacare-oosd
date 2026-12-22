@@ -3,6 +3,7 @@ package com.aquacare.iotdevice.infrastructure;
 import jakarta.annotation.PreDestroy;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
@@ -10,7 +11,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** Coordinates low-latency post-commit dispatch and periodic polling for iot outbox events. */
+/**
+ * Coordinates low-latency post-commit dispatch and periodic polling for iot outbox events on a
+ * single serialized worker thread per instance.
+ */
 @Component
 public class DeviceOutboxRelay {
 
@@ -35,7 +39,7 @@ public class DeviceOutboxRelay {
     if (!properties.relayEnabled()) {
       return;
     }
-    publishAllAvailable();
+    triggerAsync();
   }
 
   public void triggerAsync() {
@@ -43,7 +47,12 @@ public class DeviceOutboxRelay {
       return;
     }
     if (triggerQueued.compareAndSet(false, true)) {
-      executor.execute(this::drainQueued);
+      try {
+        executor.execute(this::drainQueued);
+      } catch (RejectedExecutionException ex) {
+        triggerQueued.set(false);
+        LOGGER.debug("Outbox relay executor rejected task during shutdown: {}", ex.getMessage());
+      }
     }
   }
 
@@ -53,15 +62,15 @@ public class DeviceOutboxRelay {
         publishAllAvailable();
       }
     } catch (RuntimeException ex) {
-      LOGGER.warn("Outbox immediate relay encountered an error: {}", ex.getMessage());
+      LOGGER.warn("Outbox relay encountered an error: {}", ex.getMessage());
     }
   }
 
   private void publishAllAvailable() {
     for (int i = 0; i < MAX_BATCHES_PER_TICK; i++) {
       try {
-        int claimed = processor.processBatch();
-        if (claimed < properties.batchSize()) {
+        DeviceOutboxRelayProcessor.BatchResult result = processor.processBatch();
+        if (!result.shouldContinue()) {
           return;
         }
       } catch (RuntimeException ex) {

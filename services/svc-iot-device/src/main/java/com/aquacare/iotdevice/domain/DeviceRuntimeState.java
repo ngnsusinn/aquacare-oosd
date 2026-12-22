@@ -43,10 +43,8 @@ public record DeviceRuntimeState(
    *
    * <ul>
    *   <li>thời điểm nhận cũ hơn {@code lastHeartbeatAt} đã lưu; hoặc
-   *   <li>{@code uptimeSec < lastUptimeSec} nhưng lớn hơn thời gian đã trôi qua cộng sai số (không
-   *       thể là khởi động lại bo mạch, mà là gói tin cũ đến trễ); hoặc
-   *   <li>thiết bị đã chuyển Offline và nhận lại đúng {@code uptimeSec == lastUptimeSec} lớn hơn
-   *       thời gian đã trôi qua cộng sai số (bản sao đến trễ của gói trước khi mất kết nối).
+   *   <li>{@code uptimeSec <= lastUptimeSec} nhưng lớn hơn thời gian đã trôi qua cộng sai số (không
+   *       thể là khởi động lại bo mạch, mà là gói tin cũ hoặc bản sao đến trễ).
    * </ul>
    */
   public boolean isStaleHeartbeat(
@@ -63,10 +61,7 @@ public record DeviceRuntimeState(
     long elapsedSeconds = Math.max(0L, Duration.between(lastHeartbeatAt, receivedAt).getSeconds());
     long maxPlausibleRebootUptime =
         elapsedSeconds + Math.max(0L, rebootTolerance.getSeconds());
-    if (incoming.uptimeSec() < lastUptimeSec) {
-      return incoming.uptimeSec() > maxPlausibleRebootUptime;
-    }
-    if (!online && incoming.uptimeSec() == lastUptimeSec) {
+    if (incoming.uptimeSec() <= lastUptimeSec) {
       return incoming.uptimeSec() > maxPlausibleRebootUptime;
     }
     return false;

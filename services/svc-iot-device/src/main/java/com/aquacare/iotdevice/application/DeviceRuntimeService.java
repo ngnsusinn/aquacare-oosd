@@ -11,6 +11,7 @@ import com.aquacare.iotdevice.infrastructure.ProcessedEventRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -157,30 +158,38 @@ public class DeviceRuntimeService {
     }
 
     String targetMac = event.deviceMac().compact();
-    Optional<DeviceRuntimeState> existingOpt = stateRepository.findByMacForUpdate(targetMac);
-    if (existingOpt.isEmpty()) {
-      LOG.info(
-          "Bỏ sự kiện MacUnbound vì MAC {} chưa có trong bảng trạng thái (eventId={})",
-          event.deviceMac().colonSeparated(),
-          event.eventId());
-      return;
-    }
+    stateRepository.insertIfAbsent(targetMac, now);
+    DeviceRuntimeState existing = stateRepository.findByMacForUpdate(targetMac).orElseThrow();
 
-    DeviceRuntimeState existing = existingOpt.get();
-    if (!event.pondId().equals(existing.logicalPondId())) {
-      LOG.info(
-          "Bỏ sự kiện MacUnbound vì cặp (pondId={}, mac={}) không khớp ao hiện tại ({})",
-          event.pondId(),
-          event.deviceMac().colonSeparated(),
-          existing.logicalPondId());
-      return;
-    }
     if (existing.bindingUpdatedAt() != null
         && event.occurredAt().isBefore(existing.bindingUpdatedAt())) {
       LOG.info(
           "Bỏ sự kiện MacUnbound cũ hơn trạng thái hiện tại eventId={} mac={}",
           event.eventId(),
           event.deviceMac().colonSeparated());
+      return;
+    }
+
+    if (existing.logicalPondId() == null) {
+      if (existing.bindingUpdatedAt() == null
+          || event.occurredAt().isAfter(existing.bindingUpdatedAt())) {
+        stateRepository.updateBinding(targetMac, null, event.occurredAt(), now);
+        LOG.info(
+            "Ghi nhận mốc gỡ ánh xạ MacUnbound cho MAC {} (chưa gắn ao) tại occurredAt={}"
+                + " (eventId={})",
+            event.deviceMac().colonSeparated(),
+            event.occurredAt(),
+            event.eventId());
+      }
+      return;
+    }
+
+    if (!event.pondId().equals(existing.logicalPondId())) {
+      LOG.info(
+          "Bỏ sự kiện MacUnbound vì cặp (pondId={}, mac={}) không khớp ao hiện tại ({})",
+          event.pondId(),
+          event.deviceMac().colonSeparated(),
+          existing.logicalPondId());
       return;
     }
 
@@ -272,25 +281,8 @@ public class DeviceRuntimeService {
   }
 
   @Transactional(readOnly = true)
-  public DeviceStatusSnapshot getStatusByMac(String rawColonMac) {
-    DeviceMac mac;
-    try {
-      mac = DeviceMac.parseColonFormat(rawColonMac);
-    } catch (IllegalArgumentException ex) {
-      throw new DeviceValidationException("INVALID_MAC", ex.getMessage());
-    }
-    DeviceRuntimeState state =
-        stateRepository
-            .findByMac(mac.compact())
-            .orElseThrow(() -> new DeviceNotFoundException(mac.colonSeparated()));
-    return DeviceStatusSnapshot.from(state);
-  }
-
-  @Transactional(readOnly = true)
   public DeviceStatusSnapshot getStatusByPondId(UUID pondId) {
-    if (pondId == null) {
-      throw new DeviceValidationException("pondId không được rỗng.");
-    }
+    Objects.requireNonNull(pondId, "pondId must not be null");
     return stateRepository
         .findByPondId(pondId)
         .map(DeviceStatusSnapshot::from)

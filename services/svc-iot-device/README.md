@@ -8,8 +8,7 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
                                                                                ├──> iot_device_schema.telemetry_logs
                                                                                ├──> iot_device_schema.outbox_events ──> RabbitMQ (device.offline)
                                                                                ├──> RabbitMQ (device.telemetry.ingested)
-                                                                               ├──> WebSocket /ws/v1/ponds/{pondId}/live (telemetry & device_status)
-                                                                               └──> REST /api/v1/devices/{mac}/status, /api/v1/devices/status?pondId=...
+                                                                               └──> WebSocket /ws/v1/ponds/{pondId}/live (telemetry & device_status)
 ```
 
 ## Chức năng chính
@@ -18,23 +17,21 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
    - Tiêu thụ sự kiện `pond.mac.bound` (`MacBound`) và `pond.mac.unbound` (`MacUnbound`) từ exchange `aquacare.events` qua các queue durable `svc-iot-device.pond.mac.bound` và `svc-iot-device.pond.mac.unbound` (kèm DLQ `svc-iot-device.pond.mac.bound.dlq`, `svc-iot-device.pond.mac.unbound.dlq`).
    - Không gọi trực tiếp CSDL của `svc-pond-config`; lưu bản sao trạng thái tại `iot_device_schema.device_runtime_states` và chống trùng lặp lũy đẳng theo `eventId` trên `iot_device_schema.processed_events`.
    - Đổi ao của một MAC có hiệu lực ngay với số đo mới mà không cần khởi động lại service; MAC chưa gắn ao sẽ bỏ qua telemetry và không tạo dòng `telemetry_logs`.
+   - Khi `MacUnbound` mới hơn tới trước `MacBound` cũ hơn (do 2 queue chạy song song), dịch vụ ghi nhận mốc `binding_updated_at` kèm `logical_pond_id = NULL` để chặn `MacBound` cũ gắn lại MAC vào ao đã gỡ.
 2. **Thu nhận Telemetry (OOP-7):**
    - Subscribe `aquacare/nodes/+/telemetry` (QoS 1), kiểm tra payload `MqttTelemetry`.
    - Lưu từng kênh `PH`, `TDS`, `TEMP`, `LEVEL` vào `telemetry_logs` với khóa lũy đẳng `{mac}:{seq}:{channel_code}`, đẩy WebSocket `type: "telemetry"` và phát `TelemetryIngested`.
 3. **Giám sát Heartbeat & Phát hiện Offline trong 90 giây (FR-DEV-002, NFR-REL-003):**
    - Subscribe `aquacare/nodes/+/heartbeat` (QoS 0), kiểm tra payload `MqttHeartbeat` (`uptimeSec`, `fwVersion`, `rssi`).
    - Lưu `last_heartbeat_at`, `current_fw_version`, `last_uptime_sec`, `last_rssi` và chuyển `is_online = true`.
-   - Chặn các gói heartbeat đến trễ/đảo thứ tự (cũ hơn `last_heartbeat_at` hoặc `uptimeSec` cũ cùng phiên boot) để tránh nhấp nháy trạng thái.
-   - Bộ quét định kỳ chuyển các thiết bị có `last_heartbeat_at` quá 90 giây sang `Offline` một cách nguyên tử, ghi đúng **một** sự kiện `DeviceOffline` (`device.offline`) vào `iot_device_schema.outbox_events` trong cùng giao dịch rồi relay lên RabbitMQ, đồng thời đẩy `device_status` lên WebSocket. Khi có heartbeat mới trở lại, thiết bị chuyển lại `Online`.
+   - Chặn các gói heartbeat đến trễ/trùng lặp/đảo thứ tự (cũ hơn `last_heartbeat_at` hoặc `uptimeSec <= last_uptime_sec` không khớp kịch bản khởi động lại) để tránh nhấp nháy trạng thái hoặc gia hạn `last_heartbeat_at` ngoài ý muốn.
+   - Bộ quét định kỳ chuyển các thiết bị có `last_heartbeat_at` quá 90 giây sang `Offline` một cách nguyên tử, ghi đúng **một** sự kiện `DeviceOffline` (`device.offline`) vào `iot_device_schema.outbox_events` trong cùng giao dịch rồi relay lên RabbitMQ (bật Publisher Confirms + FIFO theo `aggregate_id`), đồng thời đẩy `device_status` lên WebSocket. Khi có heartbeat mới trở lại, thiết bị chuyển lại `Online`.
 4. **Cung cấp trạng thái kết nối cho Web (FR-MON-001):**
    - **WebSocket `/ws/v1/ponds/{pondId}/live`:** ngay sau bản tin `auth` hợp lệ, gửi ảnh chụp `type: "device_status"` (`ONLINE` / `OFFLINE` / `UNBOUND`), và tiếp tục đẩy mỗi khi nhận heartbeat, phát hiện Offline hoặc đổi liên kết MAC.
-   - **REST (qua Kong `/api/v1/devices/**`, yêu cầu JWT RS256 với vai trò `CUSTOMER`, `ADMIN`, `MAINTENANCE` hoặc `SUPPORT`):**
-     - `GET /api/v1/devices/{mac}/status` (`mac` định dạng `XX:XX:XX:XX:XX:XX`, trả `200`, `404` hoặc `422`).
-     - `GET /api/v1/devices/status?pondId={uuid}` (trả `200` với trạng thái `ONLINE`, `OFFLINE` hoặc `UNBOUND`; `422` nếu thiếu/sai UUID).
 
 ## Chạy trên máy cá nhân
 
-Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ, MQTT và khóa công khai JWT (nếu gọi REST API).
+Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
 Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
 Flyway quản lý migration `V1__create_telemetry_logs.sql` và `V2__create_device_runtime_states.sql`.
 
@@ -53,12 +50,11 @@ Kiểm tra `http://localhost:8083/health/ready`.
 | `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` | `localhost`, `5672`, `guest`, `guest`, `/` |
 | `MQTT_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` | `tcp://localhost:1883`, `svc-iot-device`, bắt buộc, `svc-iot-device` |
 | `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:[*],http://127.0.0.1:[*]` |
-| `HEARTBEAT_OFFLINE_TIMEOUT_SECONDS` | `90` |
-| `HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS` | `5000` |
-| `HEARTBEAT_REBOOT_TOLERANCE_SECONDS` | `5` |
+| `HEARTBEAT_OFFLINE_TIMEOUT_SECONDS` | `90` (phải `> 0`) |
+| `HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`) |
+| `HEARTBEAT_REBOOT_TOLERANCE_SECONDS` | `5` (phải `>= 0`) |
 | `HEARTBEAT_DETECTOR_ENABLED` | `true` |
-| `OUTBOX_EXCHANGE`, `OUTBOX_POLL_DELAY_MS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_MAX_RETRIES`, `OUTBOX_RELAY_ENABLED` | `aquacare.events`, `500`, `50`, `50`, `true` |
-| `JWT_PUBLIC_KEY`, `JWT_PUBLIC_KEY_LOCATION`, `JWT_JWK_SET_URI`, `JWT_ISSUER` | rỗng (fail-closed với khóa RSA tạm) |
+| `OUTBOX_EXCHANGE`, `OUTBOX_POLL_DELAY_MS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_MAX_RETRIES`, `OUTBOX_BASE_RETRY_DELAY_SECONDS`, `OUTBOX_MAX_RETRY_DELAY_SECONDS`, `OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS`, `OUTBOX_RELAY_ENABLED` | `aquacare.events`, `500`, `50`, `50`, `2`, `60`, `5000`, `true` |
 | `SERVER_PORT` | `8083` |
 
 ## Định dạng bản tin WebSocket `/ws/v1/ponds/{pondId}/live`
@@ -107,5 +103,5 @@ Nếu bo mạch chưa gắn ao khi mất kết nối, trường `pondId` đượ
 ## Giới hạn hiện tại
 
 - WebSocket `/ws/v1/ponds/{pondId}/live` hiện mới kiểm tra có chuỗi `token` không rỗng để tương thích OOP-9 khi chưa bật luồng đăng nhập đầy đủ; sẽ bật kiểm tra chữ ký JWT và quyền sở hữu ao khi `svc-identity` phát hành JWT và đồng bộ quyền sở hữu ao sang `svc-iot-device`.
-- Sự kiện `MacBound`/`MacUnbound` (OOP-25) chưa mang `ownerUserId`, do đó REST trạng thái thiết bị hiện kiểm tra JWT RS256 và RBAC theo vai trò, chưa kiểm tra BOLA theo chủ sở hữu ao.
+- Không mở endpoint REST ngoài hợp đồng `contracts/openapi.yaml` (chỉ cung cấp trạng thái qua WebSocket `device_status` cho tới khi có hợp đồng OpenAPI và đồng bộ `ownerUserId`).
 - Sự kiện `TelemetryIngested` vẫn phát trực tiếp trên luồng bất đồng bộ của OOP-7; `DeviceOffline` đi qua Transactional Outbox (`iot_device_schema.outbox_events`).

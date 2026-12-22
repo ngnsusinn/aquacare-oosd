@@ -41,15 +41,15 @@ public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
     public static final long DEFAULT_REBOOT_TOLERANCE_SECONDS = 5L;
 
     public Heartbeat {
-      if (offlineTimeoutSeconds <= 0L) {
-        offlineTimeoutSeconds = DEFAULT_OFFLINE_TIMEOUT_SECONDS;
-      }
-      if (offlineCheckIntervalMs <= 0L) {
-        offlineCheckIntervalMs = DEFAULT_CHECK_INTERVAL_MS;
-      }
-      if (rebootToleranceSeconds < 0L) {
-        rebootToleranceSeconds = DEFAULT_REBOOT_TOLERANCE_SECONDS;
-      }
+      Assert.isTrue(
+          offlineTimeoutSeconds > 0L,
+          "aquacare.heartbeat.offline-timeout-seconds must be > 0");
+      Assert.isTrue(
+          offlineCheckIntervalMs > 0L,
+          "aquacare.heartbeat.offline-check-interval-ms must be > 0");
+      Assert.isTrue(
+          rebootToleranceSeconds >= 0L,
+          "aquacare.heartbeat.reboot-tolerance-seconds must be >= 0");
     }
 
     public Duration offlineTimeout() {

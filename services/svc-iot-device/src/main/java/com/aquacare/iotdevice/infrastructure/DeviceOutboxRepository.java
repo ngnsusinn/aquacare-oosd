@@ -20,10 +20,10 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class DeviceOutboxRepository {
 
-  private static final String COLUMNS =
-      "id, sequence_no, aggregate_type, aggregate_id, event_type, routing_key, correlation_id, "
-          + "payload::text AS payload, status, retry_count, last_error, next_retry_at, created_at, "
-          + "published_at";
+  private static final String ALIASED_COLUMNS =
+      "e.id, e.sequence_no, e.aggregate_type, e.aggregate_id, e.event_type, e.routing_key, "
+          + "e.correlation_id, e.payload::text AS payload, e.status, e.retry_count, e.last_error, "
+          + "e.next_retry_at, e.created_at, e.published_at";
 
   private static final RowMapper<DeviceOutboxEvent> ROW_MAPPER = DeviceOutboxRepository::mapRow;
 
@@ -55,12 +55,20 @@ public class DeviceOutboxRepository {
   public List<DeviceOutboxEvent> lockNextPendingBatch(Instant now, int limit) {
     return jdbc.query(
         "SELECT "
-            + COLUMNS
-            + " FROM iot_device_schema.outbox_events "
-            + "WHERE status = 'PENDING' AND next_retry_at <= ? "
-            + "ORDER BY sequence_no ASC "
+            + ALIASED_COLUMNS
+            + " FROM iot_device_schema.outbox_events e "
+            + "WHERE e.status = 'PENDING' "
+            + "AND e.next_retry_at <= ? "
+            + "AND NOT EXISTS ("
+            + "SELECT 1 FROM iot_device_schema.outbox_events earlier "
+            + "WHERE earlier.aggregate_type = e.aggregate_type "
+            + "AND earlier.aggregate_id = e.aggregate_id "
+            + "AND earlier.status = 'PENDING' "
+            + "AND earlier.sequence_no < e.sequence_no"
+            + ") "
+            + "ORDER BY e.sequence_no ASC "
             + "LIMIT ? "
-            + "FOR UPDATE SKIP LOCKED",
+            + "FOR UPDATE OF e SKIP LOCKED",
         ROW_MAPPER,
         toUtc(now),
         limit);
