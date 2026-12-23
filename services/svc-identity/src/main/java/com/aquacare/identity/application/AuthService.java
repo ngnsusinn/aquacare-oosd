@@ -241,12 +241,15 @@ public class AuthService {
           User lockedUser =
               userRepository.findByIdForUpdate(userId).orElseThrow(IdentityException::accountLocked);
           if (lockedUser.isLocked()) {
-            auditWriter.recordLoginAudit(
+            auditWriter.recordLoginAuditInNewTx(
                 lockedUser.getId(), Map.of("stage", "LOGIN", "outcome", "ACCOUNT_LOCKED"), now);
             throw IdentityException.accountLocked();
           }
           if (lockedUser.isTemporarilyLocked(now)) {
-            throw IdentityException.tooManyAttempts(lockedUser.remainingLockSeconds(now));
+            long retryAfter = lockedUser.remainingLockSeconds(now);
+            auditWriter.recordLoginAuditInNewTx(
+                lockedUser.getId(), Map.of("stage", "LOGIN", "outcome", "TEMP_LOCKED"), now);
+            throw IdentityException.tooManyAttempts(retryAfter);
           }
           if (lockedUser.resetFailedLogins(now)) {
             userRepository.save(lockedUser);

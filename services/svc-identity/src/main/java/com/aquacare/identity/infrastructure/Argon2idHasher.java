@@ -25,7 +25,7 @@ public class Argon2idHasher implements PasswordHasher {
             properties.parallelism(),
             properties.memoryKb(),
             properties.iterations());
-    this.concurrencyGuard = new Semaphore(Math.max(1, properties.maxConcurrentHashes()), true);
+    this.concurrencyGuard = new Semaphore(properties.maxConcurrentHashes(), true);
     this.dummyHash = this.encoder.encode(UUID.randomUUID().toString());
   }
 

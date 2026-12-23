@@ -1,10 +1,13 @@
 package com.aquacare.identity.infrastructure;
 
+import jakarta.validation.constraints.Positive;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.validation.annotation.Validated;
 
 /**
  * RS256 JWT signing, verification, and token TTL configuration.
  */
+@Validated
 @ConfigurationProperties(prefix = "aquacare.security.jwt")
 public record JwtProperties(
     String privateKey,
@@ -14,6 +17,6 @@ public record JwtProperties(
     String issuer,
     String keyId,
     boolean allowEphemeralKey,
-    int accessTokenTtlSeconds,
-    int refreshTokenTtlSeconds,
-    int stepUpTokenTtlSeconds) {}
+    @Positive int accessTokenTtlSeconds,
+    @Positive int refreshTokenTtlSeconds,
+    @Positive int stepUpTokenTtlSeconds) {}
