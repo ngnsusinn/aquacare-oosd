@@ -16,6 +16,8 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * Translates identity, validation, and unexpected errors into OpenAPI Error payloads without
@@ -76,6 +78,12 @@ public class AuthExceptionHandler {
   ResponseEntity<ErrorResponse> handleMethodNotAllowed(HttpRequestMethodNotSupportedException ex) {
     return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
         .body(error("METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ."));
+  }
+
+  @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+  ResponseEntity<ErrorResponse> handleNotFound(Exception ex) {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(error("NOT_FOUND", "Không tìm thấy đường dẫn yêu cầu."));
   }
 
   @ExceptionHandler(Exception.class)

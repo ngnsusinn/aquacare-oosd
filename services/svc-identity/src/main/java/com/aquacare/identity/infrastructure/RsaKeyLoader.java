@@ -5,6 +5,8 @@ import com.nimbusds.jose.jwk.KeyUse;
 import com.nimbusds.jose.jwk.RSAKey;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -33,6 +35,9 @@ public final class RsaKeyLoader {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(RsaKeyLoader.class);
   private static final HexFormat HEX_FORMAT = HexFormat.of();
+  private static final int MIN_RSA_KEY_BITS = 2048;
+  private static final String RESOURCE_SCHEME_PATTERN =
+      "(?i)^(file|classpath|classpath\\*|http|https):.*";
 
   private RsaKeyLoader() {
   }
@@ -62,6 +67,7 @@ public final class RsaKeyLoader {
       publicKey =
           StringUtils.hasText(publicPem) ? parsePublicKey(publicPem) : derivePublicKey(privateKey);
       verifyPairMatches(privateKey, publicKey);
+      verifyMinimumKeySize(publicKey);
     }
 
     String keyId =
@@ -84,11 +90,15 @@ public final class RsaKeyLoader {
       return inlinePem.replace("\\n", "\n");
     }
     if (StringUtils.hasText(location)) {
-      Resource resource = resourceLoader.getResource(location.trim());
+      String trimmed = location.trim();
       try {
-        return resource.getContentAsString(StandardCharsets.UTF_8);
+        if (trimmed.matches(RESOURCE_SCHEME_PATTERN)) {
+          Resource resource = resourceLoader.getResource(trimmed);
+          return resource.getContentAsString(StandardCharsets.UTF_8);
+        }
+        return Files.readString(Path.of(trimmed), StandardCharsets.UTF_8);
       } catch (IOException ex) {
-        throw new IllegalStateException("Failed to read JWT key from location: " + location, ex);
+        throw new IllegalStateException("Failed to read JWT key from location: " + trimmed, ex);
       }
     }
     return null;
@@ -154,6 +164,14 @@ public final class RsaKeyLoader {
         && (!crtKey.getModulus().equals(publicKey.getModulus())
             || !crtKey.getPublicExponent().equals(publicKey.getPublicExponent()))) {
       throw new IllegalStateException("Configured JWT private key and public key do not match.");
+    }
+  }
+
+  private static void verifyMinimumKeySize(RSAPublicKey publicKey) {
+    int bits = publicKey.getModulus().bitLength();
+    if (bits < MIN_RSA_KEY_BITS) {
+      throw new IllegalStateException(
+          "JWT RSA key size must be at least " + MIN_RSA_KEY_BITS + " bits (got " + bits + ").");
     }
   }
 
