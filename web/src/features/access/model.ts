@@ -23,14 +23,18 @@ export function macOf(raw: string) {
 export function knownRole(value: unknown): value is Role {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(homes, value);
 }
-export function renewalDelay(token: string, now: number) {
+// Login and refresh issue fresh JWTs. Both timestamps use the server clock.
+export function renewalDelay(token: string, now = Date.now()) {
+  const fallback = 14 * 60_000;
   try {
     const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    const { exp } = JSON.parse(atob(payload));
-    if (typeof exp === 'number') {
-      const remaining = exp * 1000 - now;
-      return Math.max(1000, remaining - Math.min(30000, remaining / 4));
-    }
-  } catch { /* Use the default interval when the expiry cannot be read. */ }
-  return 14 * 60 * 1000;
+    const { exp, iat } = JSON.parse(atob(payload));
+    if (!Number.isFinite(exp)) return fallback;
+    const ttl = Number.isFinite(iat) ? (exp - iat) * 1000 : exp * 1000 - now;
+    if (!Number.isFinite(ttl) || ttl <= 0) return fallback;
+    const delay = ttl - Math.min(30_000, ttl / 4);
+    return Math.min(2_147_483_647, Math.max(10_000, delay));
+  } catch {
+    return fallback;
+  }
 }

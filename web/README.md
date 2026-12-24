@@ -124,7 +124,7 @@ npm run build
 
 Không sửa thủ công các file trong `src/api/generated/`.
 
-Client dùng chung nằm ở `src/api/client.ts`. Với OOP-30, `src/features/access/session.ts` sử dụng `IdentityApi`, `PondConfigApi` và mở rộng `BaseAPI` cho các thao tác còn thiếu trong client đã sinh. Module này quản lý token, gửi Bearer token cho yêu cầu cần xác thực và dùng chung một lần làm mới phiên khi nhiều yêu cầu cùng trả về 401.
+Client dùng chung nằm ở `src/api/client.ts`. Với OOP-30, `src/features/access/session.ts` dùng trực tiếp `IdentityApi` và `PondConfigApi` được sinh từ hợp đồng OpenAPI 0.2.0. Module này quản lý token, gửi Bearer token cho yêu cầu cần xác thực và dùng chung một lần làm mới phiên khi nhiều yêu cầu cùng trả về 401. Khi gặp lỗi mạng hoặc 503, ứng dụng giữ refresh token để thử lại. Việc gia hạn phiên giữ nguyên các WebSocket đang mở. Khi kết nối lại, mỗi ao dùng access token mới nhất.
 
 Ví dụ lấy danh sách ao sau khi đăng nhập, từ `src/features/access/Ponds.tsx`:
 

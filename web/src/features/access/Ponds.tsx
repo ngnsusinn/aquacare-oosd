@@ -8,20 +8,20 @@ import { changeMac, createPond, describe, editPond, listPonds } from './session'
 
 type Mode = 'create'|'edit'|'bind'|'unbind';
 const titles = { create: 'Tạo ao mới', edit: 'Sửa hồ sơ ao', bind: 'Gắn bo', unbind: 'Gỡ bo' };
-function Badge({row,token}: {row:Pond;token:string}) {
-  return row.deviceMac ? <BoundBadge id={row.id} token={token} mac={row.deviceMac}/> : <span>Chưa gắn bo</span>;
+function Badge({row}: {row:Pond}) {
+  return row.deviceMac ? <BoundBadge id={row.id} mac={row.deviceMac}/> : <span>Chưa gắn bo</span>;
 }
-function BoundBadge({id,token,mac}: {id:string;token:string;mac:string}) {
-  const online = useDeviceStatus(id,token,mac);
+function BoundBadge({id,mac}: {id:string;mac:string}) {
+  const online = useDeviceStatus(id,mac);
   return <span className={online ? 'aq-green' : ''}>● {online === true ? 'Online' : online === false ? 'Offline' : 'Chưa rõ'}</span>;
 }
-function Monitor({id,token,mac}: {id:string;token:string;mac:string}) {
-  const online = useDeviceStatus(id,token,mac);
+function Monitor({id,mac}: {id:string;mac:string}) {
+  const online = useDeviceStatus(id,mac);
   return online === false ? <div className="aq-idle"><PortalIcon path="/farmer" size={30}/><h2>Bo đang Offline</h2>
     <p>Kiểm tra nguồn và kết nối của bo. Trạng thái sẽ tự cập nhật khi bo gửi tín hiệu.</p></div>
-    : <div className="pond aq-ph"><PhCard pondId={id} token={token} mac={mac}/></div>;
+    : <div className="pond aq-ph"><PhCard pondId={id} mac={mac}/></div>;
 }
-export default function Ponds({ token, id }: { token: string; id?: string }) {
+export default function Ponds({ id }: { id?: string }) {
   const navigate = useNavigate();
   const [rows, setRows] = useState<Pond[]>([]);
   const [revision, setRevision] = useState(0);
@@ -36,7 +36,7 @@ export default function Ponds({ token, id }: { token: string; id?: string }) {
     let live = true;
     setLoading(true); setFailure('');
     listPonds().then(data => { if (live) setRows(data); })
-      .catch(e => { if (live) setFailure(describe(e,'read')); })
+      .catch(async e => { const reason = await describe(e,'read'); if (live) setFailure(reason); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [revision]);
@@ -54,12 +54,12 @@ export default function Ponds({ token, id }: { token: string; id?: string }) {
       <div className="aq-row"><button disabled={busy} onClick={() => {open();setRevision(v => v+1);}}>Tải lại</button>
       <button disabled={busy} className="aq-primary" onClick={() => open('create')}>＋ Tạo ao</button></div></div>
     {note && <p role="status">{note}</p>}
-    {id && !selected && <p role="alert">Không tìm thấy ao trong tài khoản này. Hãy chọn ao khác.</p>}
+    {id && !selected && mode !== 'create' && <p role="alert">Không tìm thấy ao trong tài khoản này. Hãy chọn ao khác.</p>}
     <div className="aq-grid">
       <section className="aq-list"><h2><PortalIcon path="/farmer" size={22}/> Danh sách ao</h2>
         {!rows.length && <p>Chọn Tạo ao để gắn bo đầu tiên.</p>}
         {rows.map(row => <button disabled={busy} key={row.id} aria-pressed={selected?.id === row.id && mode !== 'create'}
-          onClick={() => select(row.id)}><div><b>{row.pondName}</b><small>{types[row.pondType]}</small></div><Badge row={row} token={token}/></button>)}
+          onClick={() => select(row.id)}><div><b>{row.pondName}</b><small>{types[row.pondType]}</small></div><Badge row={row}/></button>)}
       </section>
       {mode && (mode === 'create' || selected) ? <form className="aq-panel" key={mode + id} onSubmit={async event => {
         event.preventDefault();
@@ -86,7 +86,7 @@ export default function Ponds({ token, id }: { token: string; id?: string }) {
           }
           setRows(old => mode === 'create' ? [...old, next] : old.map(p => p.id === next.id ? next : p));
           select(next.id); setNote(titles[mode] + ' thành công.');
-        } catch (e) { setError(describe(e,'save')); }
+        } catch (e) { setError(await describe(e,mode)); }
         finally { setBusy(false); }
       }}>
         <h2>{titles[mode]}</h2>
@@ -96,7 +96,7 @@ export default function Ponds({ token, id }: { token: string; id?: string }) {
           <label>Mô hình nuôi<select name="type" defaultValue={mode === 'edit' ? selected?.pondType : 'COMMERCIAL'}>
             {Object.entries(types).map(([key,name]) => <option key={key} value={key}>{name}</option>)}
           </select></label></>}
-        {(mode === 'create' || mode === 'bind') && <label>Địa chỉ MAC của bo<input name="mac" onChange={() => setError('')} required placeholder="A1:B2:C3:D4:E5:F8"/><span className="aq-hint">Nhập 12 ký tự trên nhãn bo, có thể bỏ dấu hai chấm.</span></label>}
+        {(mode === 'create' || mode === 'bind') && <label>Địa chỉ MAC của bo<input name="mac" maxLength={17} onChange={() => setError('')} required placeholder="A1:B2:C3:D4:E5:F8"/><span className="aq-hint">Nhập 12 ký tự trên nhãn bo, có thể bỏ dấu hai chấm.</span></label>}
         {mode === 'unbind' && <p>Gỡ bo {selected?.deviceMac}? Ao sẽ ngừng nhận dữ liệu từ bo này. Bạn có thể gắn bo mới sau đó.</p>}
         {error && <p role="alert">{error}</p>}
         <div className="aq-row"><button disabled={busy} className="aq-primary">{busy ? 'Đang lưu…' : mode === 'unbind' ? 'Xác nhận gỡ' : 'Lưu'}</button>
@@ -106,10 +106,10 @@ export default function Ponds({ token, id }: { token: string; id?: string }) {
           {rows.map(r => <option key={r.id} value={r.id}>{r.pondName}</option>)}
         </select></label>
         <div className="aq-summary">
-          <div><h2>{selected.pondName}</h2><p>{types[selected.pondType]} · <Badge row={selected} token={token}/></p></div>
+          <div><h2>{selected.pondName}</h2><p>{types[selected.pondType]} · <Badge row={selected}/></p></div>
           <button onClick={() => open('edit')}>Sửa ao</button>
         </div>
-        {selected.deviceMac && <Monitor id={selected.id} token={token} mac={selected.deviceMac}/>}
+        {selected.deviceMac && <Monitor id={selected.id} mac={selected.deviceMac}/>}
         {!selected.deviceMac && <div className="aq-idle"><h2>Ao chưa gắn bo</h2><p>Gắn bo để bắt đầu theo dõi pH.</p></div>}
         <div className="aq-summary aq-device"><div><small>BO ĐIỀU KHIỂN</small>
           <strong>{selected.deviceMac ?? 'Chưa gắn bo'}</strong></div>

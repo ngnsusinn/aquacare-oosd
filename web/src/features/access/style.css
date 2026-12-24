@@ -1,6 +1,6 @@
 .aq {min-height:100vh;background:#f1f7f8;color:#112f3e;overflow-wrap:anywhere}
 .aq h1,.aq h2,.aq p {margin:0}
-.aq h1 {font-size:clamp(28px,3.5vw,40px);letter-spacing:-.04em;line-height:1.16}
+.aq h1,.aq .aq-slogan {font-size:clamp(28px,3.5vw,40px);letter-spacing:-.04em;line-height:1.16}
 .aq h2 {font-size:21px}
 .aq p {color:#466470;line-height:1.55;font-size:15px}
 .aq small {color:#057375;font-weight:700;letter-spacing:.13em;font-size:11px}
@@ -20,7 +20,8 @@
 .aq-sea,.aq-banner {color:white;position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at bottom right,#27aea5,transparent 65%),linear-gradient(120deg,#0d293a,#075668)}
 .aq-sea {padding:10%;display:flex;flex-direction:column;gap:15vh}
 .aq-sea small,.aq-banner small {color:#93f1df}
-.aq-sea h1,.aq-heading h1 {margin:12px 0}
+.aq .aq-sea .aq-slogan {margin:12px 0;color:white;font-weight:700}
+.aq .aq-summary .aq-green {color:#00755f}
 .aq-sea .pond-art {width:83%;bottom:2%}
 .aq-brand {display:flex;align-items:center;gap:10px;letter-spacing:-1px;font-size:24px}
 .aq-brand span {display:grid;place-items:center;width:38px;height:38px;border-radius:13px;background:#2fc7ba;color:#073847;font-size:31px}

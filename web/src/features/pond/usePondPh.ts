@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { current as session } from '../access/session';
 import { buildWebSocketUrl } from '../../api/gateway';
 import { readPh, type Reading } from './telemetry';
 
@@ -16,7 +17,8 @@ export function readStatus(raw: unknown, pondId: string, mac?: string) {
     const data = JSON.parse(raw);
     if (data?.type !== 'device_status' || data.pondId !== pondId) return;
     if (data.status === 'UNBOUND') return 'UNBOUND';
-    if (!mac || data.deviceMac !== mac) return;
+    if (!mac || typeof data.deviceMac !== 'string'
+        || data.deviceMac.replace(/:/g, '') !== mac.replace(/:/g, '')) return;
     if (data.status === 'ONLINE' && data.online === true) return 'ONLINE';
     if (data.status === 'OFFLINE' && data.online === false) return 'OFFLINE';
   } catch { return; }
@@ -25,8 +27,8 @@ export function readStatus(raw: unknown, pondId: string, mac?: string) {
 type Stream = { value: State; listeners: Set<() => void>; close: () => void };
 const streams = new Map<string, Stream>();
 // The list badge and the pH card share one authenticated connection per bound pond.
-export function subscribePond(pondId: string, token: string, mac: string | undefined, notify: () => void) {
-  const key = JSON.stringify([pondId, token, mac]);
+export function subscribePond(pondId: string, token: string | undefined, mac: string | undefined, notify: () => void) {
+  const key = JSON.stringify([pondId, mac]);
   let stream = streams.get(key);
   if (!stream) {
     const entry: Stream = { value: initial, listeners: new Set(), close: () => {} };
@@ -47,17 +49,17 @@ export function subscribePond(pondId: string, token: string, mac: string | undef
     }
   };
 }
-function useStream<T>(pondId: string, token: string, mac: string | undefined, select: (s: State) => T) {
+function useStream<T>(pondId: string, token: string | undefined, mac: string | undefined, select: (s: State) => T) {
   const subscribe = useCallback((notify: () => void) => subscribePond(pondId, token, mac, notify), [pondId, token, mac]);
-  return useSyncExternalStore(subscribe, () => select(streams.get(JSON.stringify([pondId, token, mac]))?.value ?? initial));
+  return useSyncExternalStore(subscribe, () => select(streams.get(JSON.stringify([pondId, mac]))?.value ?? initial));
 }
-export function useDeviceStatus(pondId: string, token: string, mac: string) {
-  return useStream(pondId, token, mac, s => s.online);
+export function useDeviceStatus(pondId: string, mac: string) {
+  return useStream(pondId, undefined, mac, s => s.online);
 }
-export function usePondPh(pondId: string, token: string, mac?: string) {
-  return useStream(pondId, token, mac, s => s);
+export function usePondPh(pondId: string, token: string | undefined, mac?: string) {
+  return useStream(pondId, mock ? token : undefined, mac, s => s);
 }
-function connectPond(pondId: string, token: string, mac: string | undefined,
+function connectPond(pondId: string, token: string | undefined, mac: string | undefined,
   setState: (value: State | ((previous: State) => State)) => void) {
   const url = buildWebSocketUrl('/ws/v1/ponds/' + encodeURIComponent(pondId) + '/live');
   let socket: WebSocket | undefined;
@@ -106,24 +108,30 @@ function connectPond(pondId: string, token: string, mac: string | undefined,
       return;
     }
     const current = socket;
+    let device: ReturnType<typeof readStatus>;
     watchdog = window.setTimeout(() => disconnect(), OPEN_TIMEOUT_MS);
     current.onopen = () => {
-      current.send(JSON.stringify({ type: 'auth', token }));
+      const credential = mock ? token : session()?.accessToken;
+      if (!credential) return disconnect(4401);
+      current.send(JSON.stringify({ type: 'auth', token: credential }));
       setState(previous => ({ ...previous, connection: 'waiting', sample: null }));
       waitForPh();
     };
     current.onclose = event => disconnect(event.code);
-    current.onerror = () => disconnect();
+    // Wait for close after an error so the server close code is preserved.
     current.onmessage = event => {
       const status = readStatus(event.data, pondId, mac);
       if (status) {
         delay = 500;
+        if (status === device) return;
+        device = status;
         const online = status === 'UNBOUND' ? undefined : status === 'ONLINE';
-        setState(previous => ({ ...previous, online,
-          sample: online ? previous.sample : null,
-          connection: online ? previous.connection : 'waiting' }));
+        if (online) waitForPh();
+        else window.clearTimeout(watchdog);
+        setState(previous => ({ ...previous, online, sample: null, connection: 'waiting' }));
         return;
       }
+      if (device === 'OFFLINE' || device === 'UNBOUND') return;
       const sample = readPh(event.data, pondId, mac);
       if (!sample) return;
       const time = Date.parse(sample.recordedAt);
