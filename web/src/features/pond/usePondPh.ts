@@ -11,22 +11,34 @@ const OPEN_TIMEOUT_MS = 4500;
 // OOP-6 publishes every 5s by default. OOP-7 has no application heartbeat or auth ACK.
 const PH_TIMEOUT_MS = mock ? 4500 : 12000;
 
-export function readStatus(raw: unknown, pondId: string, mac?: string) {
+const bindingListeners = new Set<() => void>();
+export function onBindingChange(listener: () => void) {
+  bindingListeners.add(listener);
+  return () => { bindingListeners.delete(listener); };
+}
+
+function deviceFrame(raw: unknown, pondId: string) {
   if (typeof raw !== 'string') return;
   try {
     const data = JSON.parse(raw);
     if (data?.type !== 'device_status' || data.pondId !== pondId) return;
-    if (data.status === 'UNBOUND') return 'UNBOUND';
-    if (!mac || typeof data.deviceMac !== 'string'
-        || data.deviceMac.replace(/:/g, '') !== mac.replace(/:/g, '')) return;
-    if (data.status === 'ONLINE' && data.online === true) return 'ONLINE';
-    if (data.status === 'OFFLINE' && data.online === false) return 'OFFLINE';
+    if (data.status === 'UNBOUND') return { status: 'UNBOUND', mac: '' } as const;
+    if (typeof data.deviceMac !== 'string') return;
+    const mac = data.deviceMac.replace(/:/g, '').toUpperCase();
+    if (!/^[0-9A-F]{12}$/.test(mac)) return;
+    if (data.status === 'ONLINE' && data.online === true) return { status: 'ONLINE', mac } as const;
+    if (data.status === 'OFFLINE' && data.online === false) return { status: 'OFFLINE', mac } as const;
   } catch { return; }
+}
+
+export function readStatus(raw: unknown, pondId: string, mac?: string) {
+  const frame = deviceFrame(raw, pondId);
+  if (frame && (!frame.mac || frame.mac === mac?.replace(/:/g, '').toUpperCase())) return frame.status;
 }
 
 type Stream = { value: State; listeners: Set<() => void>; close: () => void };
 const streams = new Map<string, Stream>();
-// The list badge and the pH card share one authenticated connection per bound pond.
+// The list badge and the pH card share one authenticated connection per pond.
 export function subscribePond(pondId: string, token: string | undefined, mac: string | undefined, notify: () => void) {
   const key = JSON.stringify([pondId, mac]);
   let stream = streams.get(key);
@@ -53,7 +65,7 @@ function useStream<T>(pondId: string, token: string | undefined, mac: string | u
   const subscribe = useCallback((notify: () => void) => subscribePond(pondId, token, mac, notify), [pondId, token, mac]);
   return useSyncExternalStore(subscribe, () => select(streams.get(JSON.stringify([pondId, mac]))?.value ?? initial));
 }
-export function useDeviceStatus(pondId: string, mac: string) {
+export function useDeviceStatus(pondId: string, mac?: string) {
   return useStream(pondId, undefined, mac, s => s.online);
 }
 export function usePondPh(pondId: string, token: string | undefined, mac?: string) {
@@ -109,19 +121,27 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
     }
     const current = socket;
     let device: ReturnType<typeof readStatus>;
+    const expected = mac?.replace(/:/g, '').toUpperCase() ?? '';
+    let observed = expected;
     watchdog = window.setTimeout(() => disconnect(), OPEN_TIMEOUT_MS);
     current.onopen = () => {
       const credential = mock ? token : session()?.accessToken;
       if (!credential) return disconnect(4401);
       current.send(JSON.stringify({ type: 'auth', token: credential }));
       setState(previous => ({ ...previous, connection: 'waiting', sample: null }));
-      waitForPh();
+      if (mock || mac) waitForPh();
     };
     current.onclose = event => disconnect(event.code);
     // Wait for close after an error so the server close code is preserved.
     current.onmessage = event => {
-      const status = readStatus(event.data, pondId, mac);
-      if (status) {
+      const frame = deviceFrame(event.data, pondId);
+      if (frame) {
+        // REST owns the profile. Never apply readings for a replacement MAC to the old board.
+        if (observed !== frame.mac) {
+          observed = frame.mac;
+          bindingListeners.forEach(listener => listener());
+        }
+        const status = observed === expected ? frame.status : 'UNBOUND';
         delay = 500;
         if (status === device) return;
         device = status;
@@ -131,7 +151,7 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
         setState(previous => ({ ...previous, online, sample: null, connection: 'waiting' }));
         return;
       }
-      if (device === 'OFFLINE' || device === 'UNBOUND') return;
+      if ((!mock && !mac) || device === 'OFFLINE' || device === 'UNBOUND') return;
       const sample = readPh(event.data, pondId, mac);
       if (!sample) return;
       const time = Date.parse(sample.recordedAt);

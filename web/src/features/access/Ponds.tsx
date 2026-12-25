@@ -1,18 +1,16 @@
 import PortalIcon from '../../components/common/PortalIcon';
-import { useDeviceStatus } from '../pond/usePondPh';
-import { useEffect, useState } from 'react';
+import { onBindingChange, useDeviceStatus } from '../pond/usePondPh';
+import { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import PhCard from '../pond/PhCard';
 import { types, macOf, type Pond } from './model';
-import { changeMac, createPond, describe, editPond, listPonds } from './session';
+import { changeMac, createPond, describe, editPond, listPonds, status } from './session';
 
 type Mode = 'create'|'edit'|'bind'|'unbind';
 const titles = { create: 'Tạo ao mới', edit: 'Sửa hồ sơ ao', bind: 'Gắn bo', unbind: 'Gỡ bo' };
 function Badge({row}: {row:Pond}) {
-  return row.deviceMac ? <BoundBadge id={row.id} mac={row.deviceMac}/> : <span>Chưa gắn bo</span>;
-}
-function BoundBadge({id,mac}: {id:string;mac:string}) {
-  const online = useDeviceStatus(id,mac);
+  const online = useDeviceStatus(row.id, row.deviceMac);
+  if (!row.deviceMac) return <span>Chưa gắn bo</span>;
   return <span className={online ? 'aq-green' : ''}>● {online === true ? 'Online' : online === false ? 'Offline' : 'Chưa rõ'}</span>;
 }
 function Monitor({id,mac}: {id:string;mac:string}) {
@@ -31,6 +29,10 @@ export default function Ponds({ id }: { id?: string }) {
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [mode, setMode] = useState<Mode>();
+  const [uncertain, setUncertain] = useState(false);
+  const [sync, setSync] = useState(0);
+  const [syncNote, setSyncNote] = useState('');
+  const actionMac = useRef<string>();
   const selected = id ? rows.find(p => p.id === id) : rows[0];
   useEffect(() => {
     let live = true;
@@ -40,8 +42,38 @@ export default function Ponds({ id }: { id?: string }) {
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [revision]);
-  useEffect(() => { setMode(undefined); setError(''); }, [id]);
-  function open(value?: Mode) { setMode(value); setError(''); setNote(''); }
+  // Coalesce socket notifications. Cancel stale reads when saving or switching views.
+  useEffect(() => onBindingChange(() => setSync(n => n + 1)), []);
+  useEffect(() => {
+    if (!sync || busy || loading) return;
+    let live = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const fresh = await listPonds();
+        if (!live) return;
+        setRows(fresh);
+        setSyncNote('Đã cập nhật danh sách ao.');
+        setSync(0);
+      } catch {
+        if (!live) return;
+        setSyncNote('Chưa đồng bộ được hồ sơ ao. Hãy tải lại danh sách trước khi thao tác.');
+        setSync(0);
+      }
+    }, 100);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [sync, busy, loading]);
+  useEffect(() => { setMode(undefined); setError(''); setUncertain(false); }, [id]);
+  useEffect(() => {
+    if ((mode === 'bind' || mode === 'unbind') && actionMac.current !== selected?.deviceMac) {
+      setMode(undefined);
+      setError('');
+      setSyncNote('Liên kết bo đã thay đổi. Vui lòng kiểm tra lại trước khi thao tác.');
+    }
+  }, [mode, selected?.deviceMac]);
+  function open(value?: Mode) {
+    actionMac.current = selected?.deviceMac;
+    setMode(value); setError(''); setNote(''); setUncertain(false); setSyncNote('');
+  }
   function select(next: string) {
     open(); navigate('/farmer/ponds/' + encodeURIComponent(next));
   }
@@ -53,6 +85,7 @@ export default function Ponds({ id }: { id?: string }) {
       <p>{rows.length} ao · {rows.filter(p => p.deviceMac).length} bo đã gắn</p></div>
       <div className="aq-row"><button disabled={busy} onClick={() => {open();setRevision(v => v+1);}}>Tải lại</button>
       <button disabled={busy} className="aq-primary" onClick={() => open('create')}>＋ Tạo ao</button></div></div>
+    {syncNote && <p role="status">{syncNote}</p>}
     {note && <p role="status">{note}</p>}
     {id && !selected && mode !== 'create' && <p role="alert">Không tìm thấy ao trong tài khoản này. Hãy chọn ao khác.</p>}
     <div className="aq-grid">
@@ -63,7 +96,7 @@ export default function Ponds({ id }: { id?: string }) {
       </section>
       {mode && (mode === 'create' || selected) ? <form className="aq-panel" key={mode + id} onSubmit={async event => {
         event.preventDefault();
-        if (busy) return;
+        if (busy || sync) return;
         const form = new FormData(event.currentTarget);
         const pondName = String(form.get('name') ?? '').trim();
         const pondType = form.get('type') as Pond['pondType'];
@@ -74,7 +107,7 @@ export default function Ponds({ id }: { id?: string }) {
           catch (e) { return setError((e as Error).message); }
         }
         if (!navigator.onLine) return setError('Mất mạng. Dữ liệu chưa được gửi. Kết nối lại rồi thử lưu.');
-        setBusy(true); setError('');
+        setBusy(true); setError(''); setUncertain(false); setSyncNote('');
         try {
           let next: Pond;
           if (mode === 'create') next = await createPond({ pondName, pondType, deviceMac: mac });
@@ -84,9 +117,12 @@ export default function Ponds({ id }: { id?: string }) {
             await changeMac(selected.id, mac || undefined);
             next = {...selected, deviceMac: mac || undefined};
           }
-          setRows(old => mode === 'create' ? [...old, next] : old.map(p => p.id === next.id ? next : p));
+          setRows(old => mode === 'create' && !old.some(p => p.id === next.id) ? [...old, next] : old.map(p => p.id === next.id ? next : p));
           select(next.id); setNote(titles[mode] + ' thành công.');
-        } catch (e) { setError(await describe(e,mode)); }
+        } catch (e) {
+          setUncertain(status(e) === 504);
+          setError(await describe(e,mode));
+        }
         finally { setBusy(false); }
       }}>
         <h2>{titles[mode]}</h2>
@@ -96,10 +132,13 @@ export default function Ponds({ id }: { id?: string }) {
           <label>Mô hình nuôi<select name="type" defaultValue={mode === 'edit' ? selected?.pondType : 'COMMERCIAL'}>
             {Object.entries(types).map(([key,name]) => <option key={key} value={key}>{name}</option>)}
           </select></label></>}
-        {(mode === 'create' || mode === 'bind') && <label>Địa chỉ MAC của bo<input name="mac" maxLength={17} onChange={() => setError('')} required placeholder="A1:B2:C3:D4:E5:F8"/><span className="aq-hint">Nhập 12 ký tự trên nhãn bo, có thể bỏ dấu hai chấm.</span></label>}
+        {(mode === 'create' || mode === 'bind') && <label>Địa chỉ MAC của bo<input name="mac" maxLength={17} onChange={() => { if (!uncertain) setError(''); }} required placeholder="A1:B2:C3:D4:E5:F8"/><span className="aq-hint">Nhập 12 ký tự trên nhãn bo, có thể bỏ dấu hai chấm.</span></label>}
         {mode === 'unbind' && <p>Gỡ bo {selected?.deviceMac}? Ao sẽ ngừng nhận dữ liệu từ bo này. Bạn có thể gắn bo mới sau đó.</p>}
         {error && <p role="alert">{error}</p>}
-        <div className="aq-row"><button disabled={busy} className="aq-primary">{busy ? 'Đang lưu…' : mode === 'unbind' ? 'Xác nhận gỡ' : 'Lưu'}</button>
+        {uncertain && <button type="button" disabled={!!sync} onClick={() => setSync(n => n + 1)}>
+          {sync ? 'Đang đối chiếu…' : 'Đối chiếu danh sách ao'}
+        </button>}
+        <div className="aq-row"><button disabled={busy || !!sync} className="aq-primary">{busy ? 'Đang lưu…' : mode === 'unbind' ? 'Xác nhận gỡ' : 'Lưu'}</button>
           <button disabled={busy} type="button" onClick={() => open()}>Hủy</button></div>
       </form> : selected ? <section className="aq-panel aq-details">
         <label className="aq-switch">Chuyển nhanh<select value={selected.id} onChange={e => select(e.target.value)}>

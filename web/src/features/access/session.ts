@@ -147,6 +147,8 @@ export async function describe(error: unknown, action: Action) {
     ? 'Phản hồi khi lưu không hợp lệ. Tải lại danh sách để kiểm tra kết quả.'
     : 'Dữ liệu phản hồi không hợp lệ. Vui lòng thử lại.';
   const http = error.response.status;
+  if (saving && http === 504)
+    return 'Hết thời gian chờ (504). Chưa xác định được kết quả lưu. Dữ liệu có thể đã được lưu. Hãy đối chiếu danh sách ao trước khi gửi lại.';
   if (http >= 500) return 'Dịch vụ tạm thời không khả dụng. Vui lòng thử lại sau.';
   const body: Partial<ModelError> | null = await error.response.clone().json().catch(() => null);
   const detail = typeof body?.message === 'string' ? body.message.trim() : '';
