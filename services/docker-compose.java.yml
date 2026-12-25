@@ -10,6 +10,11 @@ x-java-env: &java-common-env
   FLYWAY_PASSWORD: ${FLYWAY_PASSWORD:-}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+  JWT_ISSUER: ${JWT_ISSUER:-aquacare-identity}
+  JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+  JWT_PUBLIC_KEY_LOCATION: ${JWT_PUBLIC_KEY_LOCATION:-}
+  JWT_JWK_SET_URI: ${JWT_JWK_SET_URI:-http://svc-identity:8081/.well-known/jwks.json}
+  POND_CONFIG_BASE_URL: ${POND_CONFIG_BASE_URL:-http://svc-pond-config:8082}
 
 x-java-service: &java-service-base
   restart: unless-stopped
@@ -120,7 +125,7 @@ services:
       MQTT_USERNAME: ${MQTT_USERNAME:-svc-iot-device}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?Missing MQTT_PASSWORD in .env}
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-svc-iot-device}
-      WS_ALLOWED_ORIGIN_PATTERNS: "${WS_ALLOWED_ORIGIN_PATTERNS:-http://localhost:[*],http://127.0.0.1:[*]}"
+      WS_ALLOWED_ORIGIN_PATTERNS: "${WS_ALLOWED_ORIGIN_PATTERNS:-http://localhost:5173,http://127.0.0.1:5173}"
       RABBITMQ_HOST: ${RABBITMQ_HOST:-event-bus}
       RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
       RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-${RABBITMQ_DEFAULT_USER:-guest}}

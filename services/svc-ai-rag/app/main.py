@@ -15,6 +15,12 @@ from .core.config import Settings
 from .core.correlation import CorrelationIdMiddleware, get_correlation_id
 from .core.database import DatabaseManager
 from .core.logging import configure_logging
+from .core.security import (
+    AuthEnforcementMiddleware,
+    JwtVerifier,
+    PondOwnershipVerifier,
+    UserRole,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -24,11 +30,15 @@ def create_fastapi_app() -> FastAPI:
     settings = Settings.from_env()
     configure_logging(settings.service_name, settings.log_level)
     db_manager = DatabaseManager(settings)
+    jwt_verifier = JwtVerifier(settings)
+    pond_ownership_verifier = PondOwnershipVerifier(settings.pond_config_base_url)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.settings = settings
         application.state.db_manager = db_manager
+        application.state.jwt_verifier = jwt_verifier
+        application.state.pond_ownership_verifier = pond_ownership_verifier
         await db_manager.connect_initial()
         try:
             yield
@@ -61,6 +71,13 @@ def create_fastapi_app() -> FastAPI:
             },
         )
 
+    application.add_middleware(
+        AuthEnforcementMiddleware,
+        jwt_verifier=jwt_verifier,
+        pond_ownership_verifier=pond_ownership_verifier,
+        allowed_roles=(UserRole.CUSTOMER,),
+        enforce_pond_ownership=True,
+    )
     application.include_router(health_router)
     return application
 
