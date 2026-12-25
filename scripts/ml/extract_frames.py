@@ -33,6 +33,7 @@ def extract_frames(
         if fps > min(source_fps, 1000):
             raise ValueError("--fps exceeds source rate or millisecond resolution")
 
+        expected = capture.get(cv2.CAP_PROP_FRAME_COUNT)
         output.mkdir(parents=True, exist_ok=False)
         index = count = 0
         while capture.grab():
@@ -52,6 +53,13 @@ def extract_frames(
             index += 1
         if not count:
             raise ValueError("No frames decoded")
+        # Frame counts can be estimates. Allow small rounding or container errors.
+        if math.isfinite(expected) and expected - index > max(2, expected * 0.01):
+            raise ValueError(
+                f"Possible incomplete video: read {index} of {expected:.0f} frames "
+                f"reported by metadata. Check the source before using the "
+                f"{count} partial images in {output}."
+            )
         return count
     finally:
         capture.release()

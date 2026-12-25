@@ -76,10 +76,19 @@ Sao chép mẫu cho từng buổi. Ghi tên tệp và mốc phút, giây để n
 | Mã buổi, ngày giờ, người quay, người kiểm tra | Chưa ghi nhận |
 | Bể, loại cám, model Tapo, độ cao, bố trí đèn | Chưa ghi nhận |
 | Độ phân giải, số khung/giây, thời lượng, liên kết thư mục | Chưa ghi nhận |
-| Cá bơi bình thường, cá tụ, viên nổi và thời điểm thả | Chưa có mốc video |
-| Cảnh tối trước và sau chỉnh, thao tác đã làm, kết quả | Chưa kiểm thử |
-| Cảnh lóa trước và sau chỉnh, thao tác đã làm, kết quả | Chưa kiểm thử |
+| Thời điểm viên đầu tiên chạm nước (phút:giây) | Chưa có mốc video |
 | Ảnh mẫu đạt theo từng cảnh, cảnh cần quay bù | Chưa đánh giá |
+
+| Cảnh chính | Link clip và khoảng thời gian (phút:giây) | Quan sát và số ảnh đạt trên 5 ảnh |
+| --- | --- | --- |
+| Cá bơi bình thường | Chưa có | Chưa đánh giá |
+| Cá tụ khi cho ăn | Chưa có | Chưa đánh giá |
+| Viên cám nổi | Chưa có | Chưa đánh giá |
+
+| Thử nghiệm | Link clip trước chỉnh | Thao tác tại bể | Link clip sau chỉnh | Kết quả quan sát |
+| --- | --- | --- | --- | --- |
+| Thiếu sáng | Chưa có | Chưa ghi nhận | Chưa có | Chưa kiểm thử |
+| Lóa mặt nước | Chưa có | Chưa ghi nhận | Chưa có | Chưa kiểm thử |
 
 **Cách duyệt đề xuất.** Xem lại video gốc và lấy 5 khung hình khác nhau cho mỗi cảnh chính. Người kiểm tra phải chỉ ra được biên từng cá thể cần gán nhãn ở cảnh cá và từng viên ở cảnh cám trên ít nhất 4/5 ảnh mỗi cảnh. Ghi số đạt và lưu ảnh đối chiếu. Nếu thiếu cảnh hoặc hình quá mờ, chưa duyệt buổi đó.
 
@@ -119,5 +128,7 @@ python scripts/ml/extract_frames.py "$buoi\raw\bua-an.mp4" "$buoi\frames\bua-an"
 Với cấu trúc `<ma-buoi>/raw/<clip>`, script tự lấy mã buổi nếu bỏ qua `--session`. Với cấu trúc khác, truyền mã bằng `--session` khi xử lý nhiều buổi. Mã chỉ gồm chữ, số, dấu gạch ngang và gạch dưới. Script từ chối thư mục đầu ra đã tồn tại để tránh ghi đè.
 
 Ảnh ở giây 7 có tên `20261224_B1_01_bua-an_0007000.jpg`. Mốc mili giây có ít nhất 7 chữ số để ảnh ở giây 100 xếp sau giây 99 khi sắp theo tên.
+
+Nếu số khung đọc được thấp hơn số khung video khai báo quá 2 khung và quá 1%, script báo lỗi, trả mã 2 và giữ lại ảnh đã trích để kiểm tra. Tạm loại thư mục này khỏi bộ gán nhãn. Kiểm tra thời lượng và đoạn cuối của bản gốc, sao chép lại video nếu cần rồi chạy vào thư mục mới. Khi video không khai báo tổng số khung hoặc khai báo sai, phép so sánh này có thể bỏ sót lỗi hoặc báo nhầm.
 
 `--fps` là số ảnh lấy mỗi giây trên toàn clip, mặc định là 1. Script giữ độ phân giải gốc, lấy từ khung đầu và chọn khung gần nhất với mỗi mốc. Mốc thời gian được tính từ tốc độ khung hình cố định của video. Với video có tốc độ khung hình thay đổi, mốc tính được có thể lệch thời gian phát thực tế.
