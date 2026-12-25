@@ -49,6 +49,11 @@ import {
     WidgetCardToJSON,
 } from '../models/index';
 
+export interface DeleteConfirmedPondMacRequest {
+    pondId: string;
+    expectedMac: string;
+}
+
 export interface DeletePondRequest {
     pondId: string;
 }
@@ -106,6 +111,60 @@ export interface PutPondsLayoutRequest {
  * 
  */
 export class PondConfigApi extends runtime.BaseAPI {
+
+    /**
+     * Kiểm tra MAC trong giao dịch khóa hồ sơ ao. Nếu liên kết thay đổi, giữ nguyên hồ sơ và không phát MacUnbound.
+     * Chỉ gỡ bo có MAC đã được xác nhận
+     */
+    async deleteConfirmedPondMacRaw(requestParameters: DeleteConfirmedPondMacRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        if (requestParameters['pondId'] == null) {
+            throw new runtime.RequiredError(
+                'pondId',
+                'Required parameter "pondId" was null or undefined when calling deleteConfirmedPondMac().'
+            );
+        }
+
+        if (requestParameters['expectedMac'] == null) {
+            throw new runtime.RequiredError(
+                'expectedMac',
+                'Required parameter "expectedMac" was null or undefined when calling deleteConfirmedPondMac().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/ponds/{pondId}/mac/{expectedMac}`;
+        urlPath = urlPath.replace(`{${"pondId"}}`, encodeURIComponent(String(requestParameters['pondId'])));
+        urlPath = urlPath.replace(`{${"expectedMac"}}`, encodeURIComponent(String(requestParameters['expectedMac'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'DELETE',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     * Kiểm tra MAC trong giao dịch khóa hồ sơ ao. Nếu liên kết thay đổi, giữ nguyên hồ sơ và không phát MacUnbound.
+     * Chỉ gỡ bo có MAC đã được xác nhận
+     */
+    async deleteConfirmedPondMac(requestParameters: DeleteConfirmedPondMacRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.deleteConfirmedPondMacRaw(requestParameters, initOverrides);
+    }
 
     /**
      * Nếu còn bo mạch, gỡ liên kết và ghi MacUnbound vào Outbox cùng giao dịch.

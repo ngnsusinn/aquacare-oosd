@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import PhCard from '../pond/PhCard';
 import { types, macOf, type Pond } from './model';
-import { changeMac, createPond, describe, editPond, listPonds, status } from './session';
+import { bindMac, unbindMac, createPond, describe, editPond, listPonds, status } from './session';
 
 type Mode = 'create'|'edit'|'bind'|'unbind';
 const titles = { create: 'Tạo ao mới', edit: 'Sửa hồ sơ ao', bind: 'Gắn bo', unbind: 'Gỡ bo' };
@@ -131,12 +131,28 @@ export default function Ponds({ id }: { id?: string }) {
           else if (!selected) return;
           else if (mode === 'edit') next = await editPond(selected.id, pondName, pondType);
           else {
-            await changeMac(selected.id, mac || undefined);
+            if (mode === 'unbind') {
+              const confirmed = action.current;
+              if (!confirmed?.mac || confirmed.id !== selected.id || confirmed.mac !== selected.deviceMac) return;
+              await unbindMac(confirmed.id, confirmed.mac);
+            } else {
+              await bindMac(selected.id, mac);
+            }
             next = {...selected, deviceMac: mac || undefined};
           }
           setRows(old => mode === 'create' && !old.some(p => p.id === next.id) ? [...old, next] : old.map(p => p.id === next.id ? next : p));
           select(next.id); setNote(titles[mode] + ' thành công.');
         } catch (e) {
+          if (mode === 'unbind' && [409, 412, 404, 405].includes(status(e))) {
+            // Never fall back to an unconditional DELETE, even on an older gateway.
+            bindingVersion.current++;
+            open();
+            setNote([409, 412].includes(status(e))
+              ? 'Liên kết bo đã thay đổi. Chưa gỡ bo. Kiểm tra MAC hiện tại và xác nhận lại.'
+              : 'Chưa gỡ bo. Không tìm thấy ao hoặc dịch vụ chưa hỗ trợ gỡ theo MAC.');
+            setSync(n => n + 1);
+            return;
+          }
           setUncertain(status(e) === 504);
           setError(await describe(e,mode));
         }

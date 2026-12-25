@@ -205,6 +205,7 @@ export const editPond = (pondId: string, pondName: string, pondType: Pond['pondT
   authorized(async token => toPond(await ponds.patchPond({
     pondId, pondUpdate: { pondName, pondType },
   }, auth(token))));
-export const changeMac = (pondId: string, mac?: string) => authorized(token => mac
-  ? ponds.putPondMac({ pondId, putPondMacRequest: { deviceMac: mac } }, auth(token))
-  : ponds.deletePondMac({ pondId }, auth(token)));
+export const bindMac = (pondId: string, deviceMac: string) => authorized(token =>
+  ponds.putPondMac({ pondId, putPondMacRequest: { deviceMac } }, auth(token)));
+export const unbindMac = (pondId: string, expectedMac: string) => authorized(token =>
+  ponds.deleteConfirmedPondMac({ pondId, expectedMac }, auth(token)));
