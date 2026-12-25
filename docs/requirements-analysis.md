@@ -108,11 +108,11 @@ Trước **mọi** lệnh xả thức ăn — chu trình thích ứng, lệnh ta
 
 ### 3.3 Quy trình Cho Ăn Thích Ứng 4 Giai Đoạn Khép Kín
 1. **Giai đoạn 1 – Kiểm tra khóa liên động & hạn mức (`Safety Interlock & Quota Gate`):** Đánh giá bảng chân trị $F_{\text{safe}}$. Nếu $F_{\text{safe}} = 0$, từ chối chu trình và ghi nhật ký lý do chặn (mã minterm).
-2. **Giai đoạn 2 – Đánh giá phản xạ đói qua thị giác (`Vision Hunger Reflex Assessment`):** Camera thẳng đứng phân tích chuỗi khung hình trong cửa sổ thời gian $\Delta t_{\text{observe}}$ để đo mật độ đàn cá (schooling density) và mức độ tụ tập mặt nước tại vùng cho ăn. Nếu chỉ số đói đạt ngưỡng -> sang Giai đoạn 3.
+2. **Giai đoạn 2 – Đánh giá phản xạ đói qua thị giác (`Vision Hunger Reflex Assessment`):** Camera thẳng đứng phân tích chuỗi khung hình trong cửa sổ thời gian $\Delta t_{\text{observe}}$ để đo mật độ đàn cá (schooling density) tại vùng cho ăn và đếm số viên thức ăn có sẵn dưới đáy để làm mức nền. Nếu chỉ số đói đạt ngưỡng -> sang Giai đoạn 3.
 3. **Giai đoạn 3 – Xác thực bằng mồi thử vi lượng (`Micro-bait Verification`):** Nhả một xung cực ngắn gồm vài viên thức ăn thử và quan sát phản ứng đớp mồi trong cửa sổ $\Delta t_{\text{bait}}$.
-   - Nếu tốc độ tiêu thụ mồi cao / cá quẫy đớp mạnh -> Xác nhận cá thực sự đói -> sang Giai đoạn 4.
-   - Nếu cá thờ ơ, viên mồi còn nguyên trên mặt nước -> **Hủy ngay lập tức (`Abort`)** để tránh ô nhiễm nước và đánh dấu chống lặp nhờ thời gian chờ.
-4. **Giai đoạn 4 – Xả khẩu phần theo xung & Ngắt sớm khi no (`Pulsed Dispensing & Early Satiation Shutoff`):** Xả từng đợt ngắn xen kẽ khoảng dừng quan sát. Chu trình kết thúc khi đạt một trong các điều kiện dừng: (a) Đàn cá tản ra khỏi vùng cho ăn, (b) Phát hiện viên thức ăn dư tích tụ trên mặt nước vượt ngưỡng, (c) Chạm hạn mức khẩu phần bữa/ngày, hoặc (d) Có lệnh dừng khẩn cấp/biến động thông số an toàn.
+   - Nếu cá vẫn tụ tại vùng ăn và số viên mồi còn lại không vượt ngưỡng -> Xác nhận cá thực sự đói -> sang Giai đoạn 4.
+   - Nếu cá thờ ơ hoặc viên mồi còn nằm dưới đáy vùng ăn vượt ngưỡng -> **Hủy ngay lập tức (`Abort`)** để tránh ô nhiễm nước và đánh dấu chống lặp nhờ thời gian chờ.
+4. **Giai đoạn 4 – Xả khẩu phần theo xung & Ngắt sớm khi no (`Pulsed Dispensing & Early Satiation Shutoff`):** Xả từng đợt ngắn xen kẽ khoảng dừng quan sát. Chu trình kết thúc khi đạt một trong các điều kiện dừng: (a) Đàn cá tản ra khỏi vùng cho ăn, (b) Phát hiện viên thức ăn dư tích tụ dưới đáy vùng ăn vượt ngưỡng, (c) Chạm hạn mức khẩu phần bữa/ngày, (d) Có lệnh dừng khẩn cấp/biến động thông số an toàn, hoặc (e) Mất hình camera hoặc không nhìn thấy đáy vùng ăn (`CAMERA_ERROR`).
 
 **Ba nguồn lệnh xả khác ngoài chu trình thích ứng:**
 | Nguồn lệnh | Qua bảng chân trị? | Trừ hạn mức? | Qua camera? | Ghi chú |

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AquaCare Public API (qua api-gateway)
-  version: 0.2.0
+  version: 0.2.1
   description: |
     Hợp đồng REST Bắc – Nam giữa SPA React và 7 microservices, đi qua `api-gateway` (Kong).
     Hợp đồng Sprint 1 và các phần mở rộng cho Sprint 2–4.
@@ -1189,7 +1189,7 @@ components:
         minterm: { type: integer }
         pulsesDispensed: { type: integer }
         dispensedGrams: { type: number }
-        endReason: { type: string, enum: [COMPLETED, BLOCKED_SAFETY, BLOCKED_LOCAL, NO_APPETITE, EARLY_SATIATION] }
+        endReason: { type: string, enum: [COMPLETED, BLOCKED_SAFETY, BLOCKED_LOCAL, NO_APPETITE, EARLY_SATIATION, CAMERA_ERROR] }
         startedAt: { type: string, format: date-time }
     Order:
       type: object
