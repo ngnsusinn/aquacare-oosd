@@ -32,30 +32,43 @@ export default function Ponds({ id }: { id?: string }) {
   const [uncertain, setUncertain] = useState(false);
   const [sync, setSync] = useState(0);
   const [syncNote, setSyncNote] = useState('');
-  const actionMac = useRef<string>();
+  // A failed read ends the request, but cannot validate a stale binding.
+  const bindingVersion = useRef(0);
+  const [verifiedVersion, setVerifiedVersion] = useState(0);
+  const action = useRef<{ id: string; mac?: string }>();
   const selected = id ? rows.find(p => p.id === id) : rows[0];
+  const bindingForm = mode === 'bind' || mode === 'unbind';
+  const changed = bindingForm && (action.current?.id !== selected?.id || action.current?.mac !== selected?.deviceMac);
+  const stale = verifiedVersion !== bindingVersion.current;
+  const blocked = busy || !!sync || (bindingForm && (stale || changed));
   useEffect(() => {
     let live = true;
+    const version = bindingVersion.current;
     setLoading(true); setFailure('');
-    listPonds().then(data => { if (live) setRows(data); })
+    listPonds().then(data => { if (live && version === bindingVersion.current) { setRows(data); setVerifiedVersion(version); } })
       .catch(async e => { const reason = await describe(e,'read'); if (live) setFailure(reason); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [revision]);
   // Coalesce socket notifications. Cancel stale reads when saving or switching views.
-  useEffect(() => onBindingChange(() => setSync(n => n + 1)), []);
+  useEffect(() => onBindingChange(() => {
+    bindingVersion.current++;
+    setSync(n => n + 1);
+  }), []);
   useEffect(() => {
     if (!sync || busy || loading) return;
     let live = true;
+    const version = bindingVersion.current;
     const timer = window.setTimeout(async () => {
       try {
         const fresh = await listPonds();
-        if (!live) return;
+        if (!live || version !== bindingVersion.current) return;
         setRows(fresh);
+        setVerifiedVersion(version);
         setSyncNote('Đã cập nhật danh sách ao.');
         setSync(0);
       } catch {
-        if (!live) return;
+        if (!live || version !== bindingVersion.current) return;
         setSyncNote('Chưa đồng bộ được hồ sơ ao. Hãy tải lại danh sách trước khi thao tác.');
         setSync(0);
       }
@@ -64,14 +77,15 @@ export default function Ponds({ id }: { id?: string }) {
   }, [sync, busy, loading]);
   useEffect(() => { setMode(undefined); setError(''); setUncertain(false); }, [id]);
   useEffect(() => {
-    if ((mode === 'bind' || mode === 'unbind') && actionMac.current !== selected?.deviceMac) {
+    if (changed) {
       setMode(undefined);
       setError('');
-      setSyncNote('Liên kết bo đã thay đổi. Vui lòng kiểm tra lại trước khi thao tác.');
+      setSyncNote('Liên kết bo đã thay đổi. Vui lòng kiểm tra MAC hiện tại và xác nhận lại.');
     }
-  }, [mode, selected?.deviceMac]);
+  }, [changed]);
   function open(value?: Mode) {
-    actionMac.current = selected?.deviceMac;
+    if ((value === 'bind' || value === 'unbind') && (sync || verifiedVersion !== bindingVersion.current)) return;
+    action.current = selected && { id: selected.id, mac: selected.deviceMac };
     setMode(value); setError(''); setNote(''); setUncertain(false); setSyncNote('');
   }
   function select(next: string) {
@@ -85,7 +99,10 @@ export default function Ponds({ id }: { id?: string }) {
       <p>{rows.length} ao · {rows.filter(p => p.deviceMac).length} bo đã gắn</p></div>
       <div className="aq-row"><button disabled={busy} onClick={() => {open();setRevision(v => v+1);}}>Tải lại</button>
       <button disabled={busy} className="aq-primary" onClick={() => open('create')}>＋ Tạo ao</button></div></div>
-    {syncNote && <p role="status">{syncNote}</p>}
+    {stale ? <div role="alert">
+      {sync ? 'Đang kiểm tra liên kết bo…' : 'Chưa đồng bộ được hồ sơ ao. Tạm khóa gắn/gỡ bo cho đến khi tải lại thành công.'}
+      {!sync && <button type="button" disabled={busy} onClick={() => setSync(n => n + 1)}>Thử lại</button>}
+    </div> : syncNote && <p role="status">{syncNote}</p>}
     {note && <p role="status">{note}</p>}
     {id && !selected && mode !== 'create' && <p role="alert">Không tìm thấy ao trong tài khoản này. Hãy chọn ao khác.</p>}
     <div className="aq-grid">
@@ -96,7 +113,7 @@ export default function Ponds({ id }: { id?: string }) {
       </section>
       {mode && (mode === 'create' || selected) ? <form className="aq-panel" key={mode + id} onSubmit={async event => {
         event.preventDefault();
-        if (busy || sync) return;
+        if (blocked || (bindingForm && verifiedVersion !== bindingVersion.current)) return;
         const form = new FormData(event.currentTarget);
         const pondName = String(form.get('name') ?? '').trim();
         const pondType = form.get('type') as Pond['pondType'];
@@ -138,7 +155,7 @@ export default function Ponds({ id }: { id?: string }) {
         {uncertain && <button type="button" disabled={!!sync} onClick={() => setSync(n => n + 1)}>
           {sync ? 'Đang đối chiếu…' : 'Đối chiếu danh sách ao'}
         </button>}
-        <div className="aq-row"><button disabled={busy || !!sync} className="aq-primary">{busy ? 'Đang lưu…' : mode === 'unbind' ? 'Xác nhận gỡ' : 'Lưu'}</button>
+        <div className="aq-row"><button disabled={blocked} className="aq-primary">{busy ? 'Đang lưu…' : mode === 'unbind' ? 'Xác nhận gỡ' : 'Lưu'}</button>
           <button disabled={busy} type="button" onClick={() => open()}>Hủy</button></div>
       </form> : selected ? <section className="aq-panel aq-details">
         <label className="aq-switch">Chuyển nhanh<select value={selected.id} onChange={e => select(e.target.value)}>
@@ -152,7 +169,7 @@ export default function Ponds({ id }: { id?: string }) {
         {!selected.deviceMac && <div className="aq-idle"><h2>Ao chưa gắn bo</h2><p>Gắn bo để bắt đầu theo dõi pH.</p></div>}
         <div className="aq-summary aq-device"><div><small>BO ĐIỀU KHIỂN</small>
           <strong>{selected.deviceMac ?? 'Chưa gắn bo'}</strong></div>
-          <button onClick={() => open(selected.deviceMac ? 'unbind' : 'bind')}>{selected.deviceMac ? 'Gỡ bo' : 'Gắn bo'}</button>
+          <button disabled={stale || !!sync} onClick={() => open(selected.deviceMac ? 'unbind' : 'bind')}>{selected.deviceMac ? 'Gỡ bo' : 'Gắn bo'}</button>
         </div>
       </section> : null}
     </div>
