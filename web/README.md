@@ -82,6 +82,8 @@ UI-001 dùng dịch vụ danh tính qua Kong. Trình duyệt giữ access token 
 
 UI-002 dành cho người nuôi. Tại `/farmer`, chọn **Tạo ao**, nhập tên, mô hình nuôi và địa chỉ MAC của bo. Chọn một ao để sửa hồ sơ, gỡ hoặc gắn bo. Trên điện thoại có thể dùng **Chuyển nhanh**. Danh sách hiển thị **Chưa gắn bo** cho ao chưa có thiết bị và **Chưa rõ** khi chưa nhận được trạng thái hợp lệ.
 
+Khi gỡ bo, web gửi MAC đã xác nhận qua `DELETE /ponds/{pondId}/mac/{expectedMac}`. Cần triển khai phiên bản `svc-pond-config` hỗ trợ endpoint này trước hoặc cùng lúc với web. Nếu liên kết thay đổi (409), web tải lại hồ sơ và yêu cầu xác nhận lại. Web không tự chuyển sang lệnh gỡ chỉ có mã ao.
+
 Khi nhập MAC, dùng 12 ký tự hệ thập lục phân, có thể phân cách từng cặp bằng dấu hai chấm. Nếu trùng MAC, kiểm tra bo đã gắn ở ao khác chưa. Nếu MAC lạ, đối chiếu mã trên bo với danh mục thiết bị. Khi mất kết nối lúc lưu và chưa rõ kết quả, kết nối lại rồi tải lại danh sách trước khi thử lại.
 
 ## 6. Cấu trúc mã nguồn
@@ -124,7 +126,7 @@ npm run build
 
 Không sửa thủ công các file trong `src/api/generated/`.
 
-Client dùng chung nằm ở `src/api/client.ts`. Với OOP-30, `src/features/access/session.ts` dùng trực tiếp `IdentityApi` và `PondConfigApi` được sinh từ hợp đồng OpenAPI 0.2.0. Module này quản lý token, gửi Bearer token cho yêu cầu cần xác thực và dùng chung một lần làm mới phiên khi nhiều yêu cầu cùng trả về 401. Khi gặp lỗi mạng hoặc 503, ứng dụng giữ refresh token để thử lại. Việc gia hạn phiên giữ nguyên các WebSocket đang mở. Khi kết nối lại, mỗi ao dùng access token mới nhất.
+Client dùng chung nằm ở `src/api/client.ts`. Với OOP-30, `src/features/access/session.ts` dùng trực tiếp `IdentityApi` và `PondConfigApi` được sinh từ hợp đồng OpenAPI 0.2.2. Module này quản lý token, gửi Bearer token cho yêu cầu cần xác thực và dùng chung một lần làm mới phiên khi nhiều yêu cầu cùng trả về 401. Khi gặp lỗi mạng hoặc 503, ứng dụng giữ refresh token để thử lại. Việc gia hạn phiên giữ nguyên các WebSocket đang mở. Khi kết nối lại, mỗi ao dùng access token mới nhất.
 
 Ví dụ lấy danh sách ao sau khi đăng nhập, từ `src/features/access/Ponds.tsx`:
 

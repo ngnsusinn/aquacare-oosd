@@ -157,7 +157,19 @@ public class PondService {
 
   @Transactional
   public void unbindMac(UUID pondId, UUID ownerUserId) {
+    removeBinding(requireOwnedPondForUpdate(pondId, ownerUserId), ownerUserId);
+  }
+
+  @Transactional
+  public void unbindConfirmedMac(UUID pondId, UUID ownerUserId, String expectedMac) {
     Pond pond = requireOwnedPondForUpdate(pondId, ownerUserId);
+    if (!requireValidMacFormat(expectedMac).equals(pond.getDeviceMac())) {
+      throw MacConflictException.bindingChanged();
+    }
+    removeBinding(pond, ownerUserId);
+  }
+
+  private void removeBinding(Pond pond, UUID ownerUserId) {
     Instant now = Instant.now();
     String previousMac = pond.unbindDevice(now);
     if (previousMac == null) {
