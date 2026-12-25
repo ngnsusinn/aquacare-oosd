@@ -1,6 +1,6 @@
 # Hợp đồng giao tiếp AquaCare
 
-Bản **0.2.0** giữ các giao tiếp Sprint 1 và bổ sung hợp đồng cho Sprint 2–4 (OOP-25). Quy trình thay đổi hợp đồng nằm ở [SRS, Phụ lục D.2](../docs/SRS.md).
+Bản **0.2.0** giữ các giao tiếp Sprint 1 và bổ sung hợp đồng cho Sprint 2–4 (OOP-25). `openapi.yaml` bản **0.2.1** thêm giá trị `CAMERA_ERROR` cho `endReason` của phiên cho ăn (OOP-34). Quy trình thay đổi hợp đồng nằm ở [SRS, Phụ lục D.2](../docs/SRS.md).
 
 | Tệp | Phạm vi |
 |---|---|

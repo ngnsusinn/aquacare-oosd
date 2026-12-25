@@ -47,9 +47,9 @@ Toàn bộ tài liệu phân tích thiết kế hướng đối tượng (OOSD),
   - **`Disable` (Vô hiệu hóa kênh phần cứng):** Phát sự kiện bất đồng bộ để `svc-iot-device` gửi lệnh MQTT xuống STM32 dừng quét ADC trên kênh trống; kênh đã `Disable` không sinh cảnh báo nào và không cần nạp lại firmware.
 - **Cho ăn thích ứng 4 giai đoạn khép kín:**
   1. *Cổng khóa an toàn bảng chân trị:* Tổng hợp và kiểm chứng vét cạn `32/32` tổ hợp đầu vào (Nhiệt độ, pH, độ tĩnh máy bơm, khung giờ/cooldown, hạn mức ngày) theo kiến trúc **Bộ giải mã 5-to-32 và Cổng OR**.
-  2. *Đánh giá phản xạ đói bằng thị giác:* Camera thẳng đứng đo mật độ tụ đàn và hành vi gom mặt nước tại vùng ăn.
+  2. *Đánh giá phản xạ đói bằng thị giác:* Camera thẳng đứng đo mật độ tụ đàn tại vùng ăn.
   3. *Xác thực bằng mồi thử vi lượng (`Micro-bait`):* Nhả vài viên thức ăn thử; nếu cá thờ ơ thì hủy ngay chu trình để giữ sạch nước, nếu cá đớp mạnh mới vào bữa chính.
-  4. *Xả theo xung & Ngắt sớm khi cá no:* Nhả từng đợt ngắn kèm `hardware pulse timeout` an toàn trên STM32; tự ngắt sớm ngay khi đàn cá tản ra hoặc viên thức ăn dư tích tụ trên mặt nước.
+  4. *Xả theo xung & Ngắt sớm khi cá no:* Nhả từng đợt ngắn kèm `hardware pulse timeout` an toàn trên STM32; tự ngắt sớm ngay khi đàn cá tản ra hoặc viên thức ăn chìm còn dư dưới đáy vùng ăn.
   - *Lệnh tay và hẹn giờ cho máy cho ăn* cũng phải qua bảng chân trị và trừ hạn mức. Chỉ nút **Cho ăn khẩn cấp** được bỏ qua, với điều kiện xác nhận 2 bước (nhập lại mật khẩu) và ghi nhật ký kiểm toán.
   - *Hồ sơ an toàn theo cảm biến được lắp:* ao đủ cảm biến chỉ cho phép minterm 31; ao không lắp cảm biến nhiệt độ cho phép {15, 31}; không lắp pH cho phép {23, 31}; không lắp cả hai cho phép {7, 15, 23, 31}. Thời gian nghỉ, hạn mức và độ lặng mặt nước thì không hồ sơ nào được bỏ qua.
   - *Hai lớp khóa:* bảng chân trị chạy trên cloud (`svc-feeding-vision`) và chạy lại trên STM32 bằng số đo tại chỗ, nên lỗi cloud hay lệnh MQTT lặp cũng không làm máy xả sai.
