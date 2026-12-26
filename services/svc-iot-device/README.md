@@ -49,7 +49,7 @@ Kiểm tra `http://localhost:8083/health/ready`.
 | `DB_URL`, `DB_USER`, `DB_PASSWORD` | Ghép từ `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_SSLMODE`; dự phòng `DB_USERNAME`, `DB_PASSWORD_IOT_DEVICE` |
 | `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` | `localhost`, `5672`, `guest`, `guest`, `/` |
 | `MQTT_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` | `tcp://localhost:1883`, `svc-iot-device`, bắt buộc, `svc-iot-device` |
-| `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:[*],http://127.0.0.1:[*]` |
+| `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:5173,http://127.0.0.1:5173` |
 | `HEARTBEAT_OFFLINE_TIMEOUT_SECONDS` | `90` (phải `> 0`) |
 | `HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`) |
 | `HEARTBEAT_REBOOT_TOLERANCE_SECONDS` | `5` (phải `>= 0`) |
@@ -82,6 +82,12 @@ Sau khi client gửi `{"type":"auth","token":"<JWT>"}`:
 
 Khi ao chưa gắn thiết bị, `status` là `"UNBOUND"`, `online` là `false` và `deviceMac` là `null`.
 
+| Trường hợp | Server xử lý |
+|---|---|
+| `pondId` không phải UUID | Đóng với mã `1007` |
+| Không gửi `auth` trong 10 giây, bản tin đầu không phải `auth`, `token` thiếu/hết hạn/sai chữ ký RS256/sai `iss`, sai vai trò (`CUSTOMER`) hoặc không phải chủ ao | Đóng với mã `1008` |
+| Header `Origin` không nằm trong `WS_ALLOWED_ORIGIN_PATTERNS` | Từ chối bắt tay, HTTP `403` |
+
 ## Sự kiện `DeviceOffline`
 
 Phát qua Transactional Outbox lên exchange `aquacare.events`, routing key `device.offline`, theo `contracts/asyncapi.yaml`:
@@ -102,6 +108,7 @@ Nếu bo mạch chưa gắn ao khi mất kết nối, trường `pondId` đượ
 
 ## Giới hạn hiện tại
 
-- WebSocket `/ws/v1/ponds/{pondId}/live` hiện mới kiểm tra có chuỗi `token` không rỗng để tương thích OOP-9 khi chưa bật luồng đăng nhập đầy đủ; sẽ bật kiểm tra chữ ký JWT và quyền sở hữu ao khi `svc-identity` phát hành JWT và đồng bộ quyền sở hữu ao sang `svc-iot-device`.
-- Không mở endpoint REST ngoài hợp đồng `contracts/openapi.yaml` (chỉ cung cấp trạng thái qua WebSocket `device_status` cho tới khi có hợp đồng OpenAPI và đồng bộ `ownerUserId`).
-- Sự kiện `TelemetryIngested` vẫn phát trực tiếp trên luồng bất đồng bộ của OOP-7; `DeviceOffline` đi qua Transactional Outbox (`iot_device_schema.outbox_events`).
+- WebSocket `/ws/v1/ponds/{pondId}/live` đã kiểm tra chữ ký RS256 JWT, `exp`, `iss`, vai trò `CUSTOMER` và quyền sở hữu ao qua `svc-pond-config` (OOP-27).
+- Không mở endpoint REST ngoài hợp đồng `contracts/openapi.yaml` (chỉ cung cấp trạng thái qua WebSocket `device_status` cho tới khi có hợp đồng OpenAPI tương ứng).
+- Sự kiện `DeviceOffline` đã đi qua Transactional Outbox (`iot_device_schema.outbox_events`); sự kiện `TelemetryIngested` vẫn phát trực tiếp trên luồng bất đồng bộ của OOP-7.
+- Định dạng bản tin WebSocket ở trên chưa có trong `contracts/`. Web (OOP-9) cần dùng đúng định dạng này.

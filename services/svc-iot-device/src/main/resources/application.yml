@@ -48,7 +48,7 @@ aquacare:
     password: ${MQTT_PASSWORD}
     client-id: ${MQTT_CLIENT_ID:svc-iot-device}
   ws:
-    allowed-origin-patterns: ${WS_ALLOWED_ORIGIN_PATTERNS:http://localhost:[*],http://127.0.0.1:[*]}
+    allowed-origin-patterns: ${WS_ALLOWED_ORIGIN_PATTERNS:http://localhost:5173,http://127.0.0.1:5173}
   heartbeat:
     offline-timeout-seconds: ${HEARTBEAT_OFFLINE_TIMEOUT_SECONDS:90}
     offline-check-interval-ms: ${HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS:5000}
