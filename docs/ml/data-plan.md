@@ -1,9 +1,9 @@
 # Kế hoạch thu thập ảnh cá và viên thức ăn — đợt 1
 
 **S2-12 · OOP-34 · [FR-FEED-003](../SRS.md#L802)**
-**Trạng thái** — Đã thử trích ảnh từ hai video Pexels (mục 7). Chưa nghiệm thu buổi quay tại bể của nhóm hoặc hai thử nghiệm lỗi.
+**Trạng thái** — Đã thử trích ảnh từ hai video Pexels (mục 7). Tạm hoãn buổi tự quay bằng Tapo và hai thử nghiệm thiếu sáng, lóa mặt nước. Đợt 1 chưa được nghiệm thu.
 
-Đợt 1 cần ít nhất một buổi quay dùng được để gán nhãn. Giữ video liên tục từ lúc cá bơi bình thường đến sau khi thả mồi để nhóm có thể đối chiếu thời điểm cá tụ lại với thời điểm viên cám biến mất. Một ảnh cá tụ đàn chưa đủ để kết luận cá đói.
+Đợt 1 cần ít nhất một buổi quay dùng được để gán nhãn. Giữ video liên tục từ lúc cá bơi bình thường đến sau khi thả mồi để nhóm có thể đối chiếu thời điểm cá tụ lại với quá trình cám chìm và các khoảng cá ngừng ăn rồi ăn tiếp. Một ảnh cá tụ đàn chưa đủ để kết luận cá đói.
 
 ## 1. Mục tiêu dữ liệu
 
@@ -12,7 +12,7 @@ Các con số dưới đây là mục tiêu cho bộ ảnh tích lũy qua nhiề
 | ID YOLO | Lớp | Ảnh có ít nhất một đối tượng rõ | Cách nhận diện |
 | --- | --- | ---: | --- |
 | 0 | `fish` | 1.000 | Từng con cá nhìn từ trên xuống, kể cả khi bơi sát nhau |
-| 1 | `feed_pellet` | 500 | Từng viên thức ăn nổi còn phân biệt được với bọt khí và điểm phản sáng |
+| 1 | `feed_pellet` | 500 | Từng viên cám khi chạm nước, đang chìm hoặc nằm trên đáy, phân biệt được với sỏi, bọt khí và điểm phản sáng |
 
 Một ảnh có 5 con cá và 3 viên cám tính là một ảnh cho mỗi lớp. Không cộng hai chỉ tiêu để suy ra số ảnh duy nhất. Ghi riêng số ảnh và số hộp bao của từng lớp. Ưu tiên bổ sung cảnh thiếu ở buổi sau thay vì lấy nhiều khung hình gần như giống nhau.
 
@@ -22,23 +22,25 @@ Mỗi ảnh có một tệp `.txt` cùng tên gốc. Mỗi dòng ghi `class_id x
 
 ## 2. Checklist tại bể
 
-- [ ] Xác nhận bể thử trong nhà, cá và loại cám nổi. Ghi mã bể và mã camera trên tem vì [hồ sơ thiết bị](../../hardware/component-selection.md#L13) đang ghi cả C200 và C222.
-- [ ] Gá chắc Tapo phía trên vùng cho ăn, trục ống kính vuông góc mặt nước. Giữ cố định hướng nhìn trong suốt buổi. Ghi khoảng cách từ ống kính đến mặt nước và chụp lại bố trí.
+- [ ] Xác nhận bể thử trong nhà, cá và loại cám chìm. Ghi mã bể và mã camera trên tem vì [hồ sơ thiết bị](../../hardware/component-selection.md#L13) đang ghi cả C200 và C222.
+- [ ] Gá chắc Tapo phía trên vùng cho ăn, trục ống kính vuông góc mặt nước. Căn khung để thấy cả điểm thả trên mặt nước và đáy vùng ăn. Giữ cố định hướng nhìn trong suốt buổi. Ghi khoảng cách từ ống kính đến mặt nước và chụp lại bố trí.
 - [ ] Dùng ánh sáng tán xạ từ bên cạnh. Kiểm tra vùng thả cám không bị bóng gá, mép bể hoặc phản chiếu đèn che khuất.
 - [ ] Mở luồng RTSP của camera trong phần mềm ghi hình, chọn luồng chính ở độ phân giải gốc. Ghi thử 15 giây vào thư mục ngoài repo, mở lại và dừng hình ở kích thước gốc. Ghi độ phân giải và tốc độ khung hình thực tế. Không lưu địa chỉ RTSP chứa thông tin đăng nhập vào tài liệu.
 - [ ] Nếu không phân biệt được viên cám, chỉnh khoảng cách hoặc lấy nét nếu thiết bị hỗ trợ, vẫn giữ trọn vùng ăn trong hình. Kiểm tra lại trước khi ghi buổi chính.
 
 ## 3. Trình tự quay
 
-Ghi một video chính liên tục. Ghi mốc thời gian theo đồng hồ phát video, lấy lúc viên đầu tiên chạm mặt nước làm mốc thả mồi. Các thời lượng sau là gợi ý. Hai cảnh sau có thể trùng thời gian.
+Ghi một video chính liên tục. Ghi mốc thời gian theo đồng hồ phát video, lấy lúc viên đầu tiên chạm mặt nước làm mốc thả mồi. Các thời lượng sau là gợi ý. Các cảnh có thể trùng thời gian.
 
 | Cảnh | Cách quay | Cần thấy khi xem lại |
 | --- | --- | --- |
 | Cá bơi bình thường | Ghi 60 giây trước khi thả cám | Phân biệt được thân cá với nền bể và bóng cá |
 | Cá tụ khi cho ăn | Thả một phần nhỏ trong khẩu phần của bữa, tiếp tục ghi ít nhất 60 giây | Thấy cá tiến về vùng ăn và thay đổi mật độ quanh điểm thả |
-| Viên thức ăn nổi | Xem kỹ đoạn ngay khi cám chạm nước đến khi hết hoặc còn trôi | Tách được viên cám khỏi bọt và theo dõi được qua nhiều khung hình |
+| Cám chìm từ mặt nước đến đáy | Theo dõi cùng một viên từ lúc chạm nước đến khi chạm đáy | Phân biệt được viên cám với bọt khí và nền đáy qua nhiều khung hình |
+| Cá ăn ngắt quãng | Tiếp tục ghi khi cá ngừng ăn rồi ăn tiếp | Xác định được lúc cá dừng và quay lại ăn tại vị trí còn cám |
+| Đáy bể không có cám | Ghi trước khi thả và sau bữa nếu đã hết cám | Thấy rõ đáy vùng ăn, không có cám và không bị cá hoặc vùng lóa che khuất |
 
-Ghi đúng phản ứng quan sát được. Nếu cá không tụ hoặc cám biến mất quá nhanh để thấy rõ, ghi cảnh còn thiếu và quay bù vào bữa sau. Không thả thêm cám chỉ để đủ ảnh. Nếu viên cám bị cá che hoặc trôi khỏi khung, ghi là mất dấu.
+Ghi đúng phản ứng quan sát được. Nếu cá không tụ hoặc cám biến mất quá nhanh để thấy rõ, ghi cảnh còn thiếu và quay bù vào bữa sau. Không thả thêm cám chỉ để đủ ảnh. Nếu viên cám bị cá che hoặc trôi khỏi khung, ghi là mất dấu. Không kết luận cá đã ăn hết khi mất dấu cám.
 
 ## 4. Thử cảnh tối và lóa
 
@@ -76,21 +78,23 @@ Sao chép mẫu cho từng buổi. Ghi tên tệp và mốc phút, giây để n
 | Mã buổi, ngày giờ, người quay, người kiểm tra | Chưa ghi nhận |
 | Bể, loại cám, model Tapo, độ cao, bố trí đèn | Chưa ghi nhận |
 | Độ phân giải, số khung/giây, thời lượng, liên kết thư mục | Chưa ghi nhận |
-| Thời điểm viên đầu tiên chạm nước (phút:giây) | Chưa có mốc video |
+| Mốc chạm nước và chạm đáy của cùng một viên (phút:giây) | Chưa có mốc video |
 | Ảnh mẫu đạt theo từng cảnh, cảnh cần quay bù | Chưa đánh giá |
 
 | Cảnh chính | Link clip và khoảng thời gian (phút:giây) | Quan sát và số ảnh đạt trên 5 ảnh |
 | --- | --- | --- |
 | Cá bơi bình thường | Chưa có | Chưa đánh giá |
 | Cá tụ khi cho ăn | Chưa có | Chưa đánh giá |
-| Viên cám nổi | Chưa có | Chưa đánh giá |
+| Cám chìm từ mặt nước đến đáy | Chưa có | Chưa đánh giá |
+| Cá ăn ngắt quãng (ghi mốc dừng và ăn tiếp) | Chưa có | Chưa đánh giá |
+| Đáy bể không có cám | Chưa có | Chưa đánh giá |
 
 | Thử nghiệm | Link clip trước chỉnh | Thao tác tại bể | Link clip sau chỉnh | Kết quả quan sát |
 | --- | --- | --- | --- | --- |
 | Thiếu sáng | Chưa có | Chưa ghi nhận | Chưa có | Chưa kiểm thử |
 | Lóa mặt nước | Chưa có | Chưa ghi nhận | Chưa có | Chưa kiểm thử |
 
-**Cách duyệt đề xuất.** Xem lại video gốc và lấy 5 khung hình khác nhau cho mỗi cảnh chính. Người kiểm tra phải chỉ ra được biên từng cá thể cần gán nhãn ở cảnh cá và từng viên ở cảnh cám trên ít nhất 4/5 ảnh mỗi cảnh. Ghi số đạt và lưu ảnh đối chiếu. Nếu thiếu cảnh hoặc hình quá mờ, chưa duyệt buổi đó.
+**Cách duyệt đề xuất.** Xem lại video gốc và lấy 5 khung hình khác nhau cho mỗi cảnh chính. Người kiểm tra phải chỉ ra được biên từng cá thể cần gán nhãn ở cảnh cá và từng viên ở cảnh cám trên ít nhất 4/5 ảnh mỗi cảnh. Với cảnh đáy không có cám, ít nhất 4/5 ảnh phải cho thấy rõ đáy vùng ăn và không có viên cám. Không gán nhãn `feed_pellet` cho ảnh này. Dùng video liên tục để xác nhận quá trình chìm và khoảng ngừng ăn. Ghi số đạt và lưu ảnh đối chiếu. Nếu thiếu cảnh hoặc hình quá mờ, chưa duyệt buổi đó.
 
 Chỉ đánh dấu hoàn tất S2-12 khi có ít nhất một buổi đạt, nhóm truy cập được video và cả hai thử nghiệm lỗi đã có bằng chứng cùng cách xử lý thực tế. Gán nhãn toàn bộ, huấn luyện và phát trực tiếp lên web thuộc các sprint sau.
 
@@ -103,7 +107,7 @@ Chỉ đánh dấu hoàn tất S2-12 khi có ít nhất một buổi đạt, nh�
 
 Đã xem bảng 15 ảnh mẫu. Hàng đầu là cá bơi ở giây 1, 4, 7, 10 và 13. Góc nhìn bao quát bể nhưng vùng tối sát đáy ảnh làm mất biên một số cá. Hàng giữa là cảnh ăn ở giây 2, 4, 6, 8 và 10. Tay người che vùng ăn ở giây 2. Đến giây 8, thấy nhiều cá tập trung cạnh cám.
 
-Hàng cuối phóng vùng ăn ở giây 3, 4,6, 5,8, 7 và 7,6. Ở giây 7, có thể phân biệt các viên nâu cạnh thân cá đỏ trắng với bọt khí có viền sáng. Khi quay thật, giữ tay ngoài vùng quan sát và kiểm tra độ rõ của viên trên mặt nước ngay sau khi thả. Bỏ qua cám còn trên tay.
+Hàng cuối phóng vùng ăn ở giây 3, 4,6, 5,8, 7 và 7,6. Ở giây 7, có thể phân biệt các viên nâu cạnh thân cá đỏ trắng với bọt khí có viền sáng. Khi quay thật, giữ tay ngoài vùng quan sát và kiểm tra độ rõ của viên từ lúc chạm nước đến khi chạm đáy. Bỏ qua cám còn trên tay.
 
 108 ảnh là số tệp trích xuất trước khi lọc và gán nhãn. Hai video khác bể nên không thể so sánh mật độ đàn cá trước và sau thả mồi giữa hai clip. Giữ riêng dữ liệu thử, không tính vào chỉ tiêu của nhóm. Các vùng tối và lóa có sẵn trong clip không thay thế thử nghiệm trước và sau chỉnh đèn.
 

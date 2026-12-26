@@ -2,7 +2,7 @@
 
 [Mở bộ dữ liệu trên Google Drive](https://drive.google.com/drive/folders/1_jJXVV69B98grJTEdRKDpDpUXHuIGA_m?usp=sharing)
 
-Nhóm dùng hai video công khai từ **Pexels** để thử trích ảnh cá và viên thức ăn cho FR-FEED-003. Hai video được quay ở hai bể khác nhau. Bộ dữ liệu này chưa bao gồm buổi quay thực tế bằng camera Tapo của nhóm.
+Nhóm dùng hai video công khai từ **Pexels** để thử trích ảnh cá và viên thức ăn cho FR-FEED-003. Hai video được quay ở hai bể khác nhau. Video cám nổi chỉ dùng để thử công cụ trích ảnh. Nhóm đang tạm hoãn quay cám chìm bằng Tapo tại bể và thử hai cảnh thiếu sáng, lóa mặt nước.
 
 | Video gốc trên Pexels | Nội dung | Tần suất lấy mẫu | Số ảnh |
 | --- | --- | --- | ---: |
