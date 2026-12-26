@@ -232,9 +232,13 @@ class JwtVerifier:
             if cooldown_elapsed:
                 await self._refresh_jwks()
 
-            resolved = self._lookup_cached_key(kid)
-            if resolved is not None:
-                return resolved
+            if time.monotonic() < self._jwks_expires_at:
+                resolved = self._lookup_cached_key(kid)
+                if resolved is not None:
+                    return resolved
+            else:
+                self._jwks_by_kid = {}
+                self._jwks_all = []
 
         raise ValueError("Unable to resolve JWT signing key")
 

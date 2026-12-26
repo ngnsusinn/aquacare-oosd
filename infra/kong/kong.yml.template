@@ -68,6 +68,39 @@ __KONG_CORS_ORIGINS_YAML__
       hide_client_headers: false
       fault_tolerant: true
 
+  # Normalize Kong-generated 401 JWT errors to OpenAPI Error schema (code, message, correlationId)
+  # while preserving X-Correlation-ID header (OOP-27 / contracts/openapi.yaml).
+  - name: post-function
+    config:
+      header_filter:
+        - |
+          if kong.response.get_status() == 401 and kong.response.get_source() == "exit" then
+            kong.response.clear_header("Content-Length")
+            kong.response.set_header("Content-Type", "application/json; charset=utf-8")
+            local cid = kong.response.get_header("X-Correlation-ID")
+              or kong.request.get_header("X-Correlation-ID")
+            if cid and cid ~= "" then
+              kong.response.set_header("X-Correlation-ID", cid)
+              kong.ctx.shared.aquacare_401_cid = cid
+            end
+            kong.ctx.shared.aquacare_rewrite_401 = true
+          end
+      body_filter:
+        - |
+          if kong.ctx.shared.aquacare_rewrite_401 then
+            local function esc(s)
+              return (s:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\r', ' '):gsub('\n', ' '))
+            end
+            local cid = kong.ctx.shared.aquacare_401_cid
+            local body
+            if cid and cid ~= "" then
+              body = '{"code":"UNAUTHORIZED","message":"Missing, expired, or invalid JWT","correlationId":"' .. esc(cid) .. '"}'
+            else
+              body = '{"code":"UNAUTHORIZED","message":"Missing, expired, or invalid JWT"}'
+            end
+            kong.response.set_raw_body(body)
+          end
+
 services:
   # 1. svc-identity: Authentication, RBAC & Audit Logs
   - name: svc-identity

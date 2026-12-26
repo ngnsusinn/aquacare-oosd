@@ -64,7 +64,21 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d
   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt-private.pem
   openssl rsa -pubout -in jwt-private.pem -out jwt-public.pem
   ```
-- Khai báo `JWT_PUBLIC_KEY` (PEM trên 1 dòng với `\n`) hoặc `JWT_PUBLIC_KEY_LOCATION` trong `.env`.
+- Khai báo theo một trong hai cách trong `.env`:
+  - **Cách 1 (PEM trên 1 dòng):** đặt `JWT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"`.
+  - **Cách 2 (Mount file chỉ đọc & dùng đường dẫn *trong container*):** không điền đường dẫn trên máy host vào `.env` (Kong sẽ báo không đọc được file). Hãy mount file PEM chỉ đọc qua `docker-compose.override.yml` rồi trỏ `JWT_PUBLIC_KEY_LOCATION` tới đường dẫn bên trong container:
+    ```yaml
+    # docker-compose.override.yml (ví dụ local, không commit file khóa)
+    services:
+      api-gateway:
+        volumes:
+          - ./secrets/jwt-public.pem:/run/secrets/jwt-public.pem:ro
+    ```
+    ```env
+    # .env
+    JWT_PUBLIC_KEY=
+    JWT_PUBLIC_KEY_LOCATION=/run/secrets/jwt-public.pem
+    ```
 - **Phòng thủ nhiều lớp (`SRS NFR-SEC-001`, `NFR-SEC-002`):** Kong kiểm chữ ký RS256, hạn `exp`, `iss`, giới hạn tần suất (`rate-limiting`) và CORS chặt theo `KONG_CORS_ORIGINS`; đồng thời **mọi microservice Java & Python đều tự xác minh lại JWT, vai trò (6 roles) và quyền chủ ao (`owner_user_id == sub`)**.
 
 ---
