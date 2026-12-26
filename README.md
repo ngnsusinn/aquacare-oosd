@@ -126,6 +126,7 @@ Yêu cầu: **Docker Engine 28+** và **Docker Compose v2** (`docker compose ver
 git clone https://github.com/ngnsusinn/aquacare-oosd.git
 cd aquacare-oosd
 cp .env.example .env
+# Bắt buộc: cấu hình khóa công khai RSA-2048 cho Kong (JWT_PUBLIC_KEY hoặc mount file chỉ đọc + JWT_PUBLIC_KEY_LOCATION) trong .env trước khi khởi chạy (xem infra/README.md)
 docker compose up -d
 docker compose ps
 ```
@@ -142,7 +143,7 @@ aquacare-oosd/
 ├── docker-compose.yml              # Điểm khởi chạy gốc (include infra/docker-compose.yml)
 ├── infra/                          # Hạ tầng Docker Compose dùng chung (Kong, RabbitMQ, Mosquitto)
 │   ├── docker-compose.yml          # Định nghĩa 3 container lõi, mạng aquacare-net & healthcheck
-│   ├── kong/kong.yml               # Cấu hình DB-less Kong 3.x (REST /api/v1/* & WS /ws/v1/*)
+│   ├── kong/                       # Cấu hình DB-less Kong 3.x (kong.yml.template & docker-entrypoint.sh: JWT RS256, CORS, rate-limit)
 │   ├── rabbitmq/                   # Cấu hình RabbitMQ 3.13 & definitions.json (exchange aquacare.events)
 │   ├── mosquitto/                  # Cấu hình Mosquitto 2.x (TLS 8883, xác thực user/pass)
 │   └── README.md                   # Hướng dẫn vận hành & kiểm tra hạ tầng
