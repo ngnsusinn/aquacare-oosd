@@ -37,7 +37,7 @@ Khi chạy trực tiếp trên máy, dùng broker OOP-6 mở cổng 1883. Trư�
 | `DB_URL`, `DB_USER`, `DB_PASSWORD` | Nếu thiếu `DB_URL`, dịch vụ ghép URL từ `DB_HOST`, `DB_PORT`, `DB_NAME` và `DB_SSLMODE`. Tài khoản và mật khẩu dự phòng lấy từ `DB_USERNAME` và `DB_PASSWORD_IOT_DEVICE`. |
 | `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` | `localhost`, `5672`, `guest`, `guest`, `/` |
 | `MQTT_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` | `tcp://localhost:1883`, `svc-iot-device`, bắt buộc, `svc-iot-device` |
-| `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:[*],http://127.0.0.1:[*]` |
+| `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:5173,http://127.0.0.1:5173` |
 | `SERVER_PORT` | `8083` |
 
 **Ánh xạ MAC → ao** đang là cấu hình tạm trong `application.yml` (`aquacare.pond-by-mac`). Sprint 2 sẽ lấy từ svc-pond-config. Mặc định có hai bo mạch giả lập của OOP-6:
@@ -75,7 +75,7 @@ Sau đó, mỗi khi ao có số đo mới, server gửi xuống:
 | Trường hợp | Server xử lý |
 |---|---|
 | `pondId` không phải UUID | Đóng với mã `1007` |
-| Không gửi `auth` trong 10 giây, bản tin đầu không phải `auth` hoặc `token` rỗng | Đóng với mã `1008` |
+| Không gửi `auth` trong 10 giây, bản tin đầu không phải `auth`, `token` thiếu/hết hạn/sai chữ ký RS256/sai `iss`, sai vai trò (`CUSTOMER`) hoặc không phải chủ ao | Đóng với mã `1008` |
 | Header `Origin` không nằm trong `WS_ALLOWED_ORIGIN_PATTERNS` | Từ chối bắt tay, HTTP `403` |
 
 ## Sự kiện `TelemetryIngested`
@@ -141,6 +141,6 @@ Chế độ mock của web dùng ID riêng `00000000-0000-4000-8000-000000000001
 
 ## Giới hạn hiện tại
 
-- Mới kiểm tra `token` có giá trị, **chưa kiểm chữ ký JWT và quyền sở hữu ao**. Cần bổ sung khi svc-identity phát hành JWT.
+- Đã kiểm chữ ký RS256 JWT, `exp`, `iss`, vai trò `CUSTOMER` và quyền chủ ao qua `svc-pond-config` (OOP-27).
 - Sự kiện chưa đi qua Transactional Outbox, vì chưa có bảng `outbox_events`.
 - Định dạng bản tin WebSocket ở trên chưa có trong `contracts/`. Web (OOP-9) cần dùng đúng định dạng này.

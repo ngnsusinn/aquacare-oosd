@@ -24,11 +24,12 @@ Chạy tại **thư mục gốc của repo**:
 git clone https://github.com/ngnsusinn/aquacare-oosd.git
 cd aquacare-oosd
 cp .env.example .env
+# Bắt buộc: cấu hình khóa công khai RSA-2048 cho Kong (JWT_PUBLIC_KEY hoặc JWT_PUBLIC_KEY_LOCATION) trong .env trước khi khởi chạy (xem Mục 2)
 docker compose up -d
 docker compose ps
 ```
 
-> Khuyến nghị: sửa `RABBITMQ_DEFAULT_PASS` và `MQTT_PASSWORD` trong file `.env` trước khi chạy trên môi trường dùng chung. File `.env` đã được đưa vào `.gitignore`.
+> Lưu ý: `api-gateway` sẽ fail-fast nếu thiếu `JWT_PUBLIC_KEY`/`JWT_PUBLIC_KEY_LOCATION` trong `.env`. Đồng thời nên đổi `RABBITMQ_DEFAULT_PASS` và `MQTT_PASSWORD` trước khi chạy trên môi trường dùng chung. File `.env` đã được đưa vào `.gitignore`.
 
 Khi thành công, `docker compose ps` hiển thị cả 3 container ở trạng thái **`(healthy)`** trong vòng ≤ 2 phút.
 
@@ -81,8 +82,9 @@ docker compose exec event-bus sh -c 'su-exec rabbitmq rabbitmqctl list_exchanges
 curl -i http://127.0.0.1:8000/api/v1/not-found
 curl -ik https://127.0.0.1:8443/api/v1/not-found
 
-# 4. Kiểm tra route có khai báo nhưng service đích chưa chạy -> Kong trả 502/503 (không treo)
+# 4. Kiểm tra bảo vệ JWT: route bảo vệ (/api/v1/alerts) thiếu JWT -> Kong trả 401; route công khai (/api/v1/packages) khi service chưa chạy -> Kong trả 502/503 (không treo)
 curl -i http://127.0.0.1:8000/api/v1/alerts
+curl -i http://127.0.0.1:8000/api/v1/packages
 
 # 5. Kiểm tra Mosquitto TLS + xác thực từ bên trong container
 docker compose exec mqtt-broker sh -c 'mosquitto_sub -h 127.0.0.1 -p 8883 --cafile /mosquitto/certs/ca.crt -u "$MQTT_USERNAME" -P "$MQTT_PASSWORD" -t "\$SYS/broker/version" -C 1 -W 3'

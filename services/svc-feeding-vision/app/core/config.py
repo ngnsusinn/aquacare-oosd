@@ -54,7 +54,7 @@ class Settings:
     jwt_public_key: str | None = None
     jwt_public_key_location: str | None = None
     jwt_jwk_set_uri: str | None = "http://svc-identity:8081/.well-known/jwks.json"
-    jwt_issuer: str | None = "aquacare-identity"
+    jwt_issuer: str = "aquacare-identity"
     pond_config_base_url: str = "http://svc-pond-config:8082"
 
     def __post_init__(self) -> None:
@@ -82,6 +82,8 @@ class Settings:
             raise ValueError(
                 f"DB_QUERY_TIMEOUT must be a finite number > 0, got {self.db_query_timeout}"
             )
+        if not self.jwt_issuer or not self.jwt_issuer.strip():
+            raise ValueError("JWT_ISSUER must not be blank")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -89,6 +91,8 @@ class Settings:
             os.getenv("POND_CONFIG_BASE_URL", "http://svc-pond-config:8082").strip()
             or "http://svc-pond-config:8082"
         )
+        raw_issuer = os.getenv("JWT_ISSUER")
+        jwt_issuer = "aquacare-identity" if raw_issuer is None else raw_issuer.strip()
         return cls(
             service_name=os.getenv("SERVICE_NAME", "svc-feeding-vision").strip()
             or "svc-feeding-vision",
@@ -112,6 +116,6 @@ class Settings:
                 "JWT_JWK_SET_URI", "http://svc-identity:8081/.well-known/jwks.json"
             ).strip()
             or None,
-            jwt_issuer=os.getenv("JWT_ISSUER", "aquacare-identity").strip() or None,
+            jwt_issuer=jwt_issuer,
             pond_config_base_url=pond_url.rstrip("/"),
         )

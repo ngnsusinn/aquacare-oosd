@@ -40,13 +40,13 @@ public class AquaCareSecurityAutoConfiguration {
 
   @Bean
   @ConditionalOnMissingBean
-  public SecurityErrorWriter securityErrorWriter(ObjectMapper objectMapper) {
+  public SecurityErrorWriter aquaCareSecurityErrorWriter(ObjectMapper objectMapper) {
     return new SecurityErrorWriter(objectMapper);
   }
 
   @Bean
   @ConditionalOnMissingBean
-  public PondOwnershipClient pondOwnershipClient(AquaCareJwtProperties properties) {
+  public PondOwnershipClient aquaCarePondOwnershipClient(AquaCareJwtProperties properties) {
     return new HttpPondOwnershipClient(properties.resolvedPondConfigBaseUrl());
   }
 
@@ -59,20 +59,23 @@ public class AquaCareSecurityAutoConfiguration {
 
   @Bean
   @ConditionalOnMissingBean
-  public PondOwnershipAuthorizationManager pondOwnershipAuthorizationManager(
+  public PondOwnershipAuthorizationManager aquaCarePondOwnershipAuthorizationManager(
       PondOwnershipClient pondOwnershipClient) {
     return new PondOwnershipAuthorizationManager(pondOwnershipClient);
   }
 
   @Bean
   @ConditionalOnMissingBean(JwtDecoder.class)
-  public JwtDecoder jwtDecoder(AquaCareJwtProperties properties, ResourceLoader resourceLoader) {
+  public JwtDecoder aquaCareJwtDecoder(
+      AquaCareJwtProperties properties, ResourceLoader resourceLoader) {
     AquaCareJwtProperties.JwtConfig jwtCfg = properties.jwtOrEmpty();
+    if (!StringUtils.hasText(jwtCfg.issuer())) {
+      throw new IllegalStateException(
+          "JWT_ISSUER (aquacare.security.jwt.issuer) must not be blank");
+    }
     NimbusJwtDecoder decoder = buildDecoder(jwtCfg, resourceLoader);
     OAuth2TokenValidator<Jwt> baseValidator =
-        StringUtils.hasText(jwtCfg.issuer())
-            ? JwtValidators.createDefaultWithIssuer(jwtCfg.issuer().trim())
-            : JwtValidators.createDefault();
+        JwtValidators.createDefaultWithIssuer(jwtCfg.issuer().trim());
     decoder.setJwtValidator(
         new DelegatingOAuth2TokenValidator<>(
             List.of(baseValidator, new AquaCareAccessTokenValidator())));

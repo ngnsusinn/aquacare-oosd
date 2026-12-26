@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp
 
 from .api.health import router as health_router
@@ -20,6 +21,7 @@ from .core.security import (
     JwtVerifier,
     PondOwnershipVerifier,
     UserRole,
+    normalize_http_error,
 )
 
 _logger = logging.getLogger(__name__)
@@ -53,6 +55,16 @@ def create_fastapi_app() -> FastAPI:
         openapi_url=None,
         lifespan=lifespan,
     )
+
+    @application.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(
+        _request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=normalize_http_error(exc.status_code, exc.detail),
+            headers=exc.headers,
+        )
 
     @application.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
