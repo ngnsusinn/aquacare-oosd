@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AquaCare Public API (qua api-gateway)
-  version: 0.2.1
+  version: 0.2.2
   description: |
     Hợp đồng REST Bắc – Nam giữa SPA React và 7 microservices, đi qua `api-gateway` (Kong).
     Hợp đồng Sprint 1 và các phần mở rộng cho Sprint 2–4.
@@ -291,6 +291,33 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+  /ponds/{pondId}/mac/{expectedMac}:
+    parameters:
+      - { $ref: '#/components/parameters/PondId' }
+      - name: expectedMac
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/MacAddress' }
+    delete:
+      operationId: deleteConfirmedPondMac
+      tags: [pond-config]
+      x-service: svc-pond-config
+      summary: Chỉ gỡ bo có MAC đã được xác nhận
+      description: Kiểm tra MAC trong giao dịch khóa hồ sơ ao. Nếu liên kết thay đổi, giữ nguyên hồ sơ và không phát MacUnbound.
+      responses:
+        '204': { description: Đã gỡ đúng bo được xác nhận }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Ao đã đổi bo hoặc không còn bo. Tải lại hồ sơ và xác nhận lại trước khi gỡ.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                code: MAC_BINDING_CHANGED
+                message: Liên kết bo đã thay đổi. Hãy kiểm tra lại MAC trước khi gỡ.
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
   /ponds/{pondId}/camera/token:
     parameters: [ { $ref: '#/components/parameters/PondId' } ]

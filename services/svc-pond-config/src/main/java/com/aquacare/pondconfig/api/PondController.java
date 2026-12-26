@@ -103,6 +103,15 @@ public class PondController {
     pondService.bindMac(pondId, ownerUserId, deviceMac);
   }
 
+  @DeleteMapping("/{pondId}/mac/{expectedMac}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void unbindConfirmedMac(
+      @AuthenticationPrincipal Jwt jwt,
+      @PathVariable("pondId") UUID pondId,
+      @PathVariable("expectedMac") String expectedMac) {
+    pondService.unbindConfirmedMac(pondId, userResolver.requireUserId(jwt), expectedMac);
+  }
+
   @DeleteMapping("/{pondId}/mac")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void unbindMac(@AuthenticationPrincipal Jwt jwt, @PathVariable("pondId") UUID pondId) {

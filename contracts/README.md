@@ -9,6 +9,8 @@ Bản **0.2.0** giữ các giao tiếp Sprint 1 và bổ sung hợp đồng cho 
 
 ## REST
 
+Bản **0.2.2** bổ sung thao tác gỡ bo theo MAC đã xác nhận (OOP-30, FR-POND-001). API cũ vẫn phục vụ các client trước đây.
+
 Chỉ đăng ký, đăng nhập, làm mới token và xem gói thiết bị được gọi công khai. Các thao tác khác cần `Authorization: Bearer <JWT>`. Kong kiểm tra JWT, service kiểm tra vai trò và quyền sở hữu.
 
 | Chức năng | Phương thức và đường dẫn | Quy ước |
@@ -16,6 +18,7 @@ Chỉ đăng ký, đăng nhập, làm mới token và xem gói thiết bị đư
 | Tài khoản | `POST /auth/register`, `POST /auth/logout`, `GET /auth/me` | Đăng ký bằng `email`, `password`, `fullName`. Server cấp vai trò `CUSTOMER`. Đăng xuất thu hồi `refreshToken` của phiên hiện tại. |
 | Hồ sơ ao | `PATCH`, `DELETE /ponds/{pondId}` | PATCH chỉ nhận thông tin hồ sơ. Xóa ao đang gắn bo đồng thời gỡ MAC. |
 | Liên kết bo | `PUT`, `DELETE /ponds/{pondId}/mac` | PUT nhận `deviceMac`. Gỡ MAC cũ trước khi đổi bo. Khi đã gỡ, phản hồi `Pond` bỏ trường `deviceMac`. `POST /ponds` vẫn yêu cầu MAC như Sprint 1. |
+| Gỡ bo đã xác nhận | `DELETE /ponds/{pondId}/mac/{expectedMac}` | Khóa hồ sơ ao và so sánh MAC trong cùng giao dịch. Khớp trả 204. Nếu đã đổi bo hoặc ao không còn bo, trả 409 `MAC_BINDING_CHANGED` và không phát `MacUnbound`. |
 | Lịch rơ-le | `GET`, `PUT /ponds/{pondId}/relay-schedules/{relay}` | Chỉ `PUMP` và `AERATOR`. PUT kèm `Idempotency-Key`, thay toàn bộ lịch của một rơ-le. GET trả lịch đã lưu. |
 | Camera | `POST /ponds/{pondId}/camera/token` | Chủ ao nhận token theo ao, thời điểm hết hạn và URL Media Gateway cho WebRTC và LL-HLS. |
 | Firmware | `GET`, `POST /devices/firmware-releases` | ADMIN gửi tệp đã ký dạng multipart và `X-Step-Up-Token` có mục đích `OTA_RELEASE`. GET trả các bản đã phát hành. |

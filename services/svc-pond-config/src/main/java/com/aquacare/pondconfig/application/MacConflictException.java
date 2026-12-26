@@ -11,6 +11,11 @@ public class MacConflictException extends PondException {
     super(HttpStatus.CONFLICT, code, message);
   }
 
+  public static MacConflictException bindingChanged() {
+    return new MacConflictException(
+        "MAC_BINDING_CHANGED", "Liên kết bo đã thay đổi. Hãy kiểm tra lại MAC trước khi gỡ.");
+  }
+
   public static MacConflictException macAlreadyBound() {
     return new MacConflictException(
         "MAC_ALREADY_BOUND", "Địa chỉ MAC đang được gắn với một ao khác.");
