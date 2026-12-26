@@ -1,6 +1,6 @@
 # Kế hoạch thu thập ảnh cá và viên thức ăn — đợt 1
 
-**S2-12 · OOP-34 · [FR-FEED-003](../SRS.md#L802)**
+**S2-12 · OOP-34 · [FR-FEED-003](../SRS.md#fr-feed-003-đánh-giá-phản-xạ-đói-qua-camera-thẳng-đứng-và-xác-thực-bằng-mồi-thử-vi-lượng-micro-bait-verification)**
 **Trạng thái** — Đã thử trích ảnh từ hai video Pexels (mục 7). Tạm hoãn buổi tự quay bằng Tapo và hai thử nghiệm thiếu sáng, lóa mặt nước. Đợt 1 chưa được nghiệm thu.
 
 Đợt 1 cần ít nhất một buổi quay dùng được để gán nhãn. Giữ video liên tục từ lúc cá bơi bình thường đến sau khi thả mồi để nhóm có thể đối chiếu thời điểm cá tụ lại với quá trình cám chìm và các khoảng cá ngừng ăn rồi ăn tiếp. Một ảnh cá tụ đàn chưa đủ để kết luận cá đói.
