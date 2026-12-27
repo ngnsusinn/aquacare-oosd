@@ -1,5 +1,6 @@
 #include "config_store.h"
 #include <Preferences.h>
+#include <esp_random.h>
 
 namespace aquacare {
 
@@ -8,9 +9,9 @@ void ConfigStore::setDefaults(DeviceConfig& cfg) {
   cfg.wifiPass = "";
   cfg.mqttHost = DEFAULT_MQTT_HOST;
   cfg.mqttPort = DEFAULT_MQTT_PORT;
-  cfg.mqttUser = DEFAULT_MQTT_USER;
+  cfg.mqttUser = "";
   cfg.mqttPass = "";
-  cfg.tlsMode = TlsMode::Insecure;
+  cfg.tlsMode = TlsMode::VerifyCA;
   cfg.caCertPem = "";
   cfg.dataMode = DataMode::Uart;
   cfg.telemetryIntervalSec = DEFAULT_TELEMETRY_INTERVAL_SEC;
@@ -156,6 +157,25 @@ void ConfigStore::saveSeq(uint64_t seq) {
   }
   prefs.putULong64("seq", seq);
   prefs.end();
+}
+
+String ConfigStore::loadOrCreatePortalPass() {
+  Preferences prefs;
+  bool opened = prefs.begin(kSystemNamespace, false);
+  String pass = opened ? prefs.getString("portal_pass", "") : String();
+  if (pass.length() < 8) {
+    // Bỏ các ký tự dễ nhầm khi gõ tay (0/o, 1/l/i)
+    static const char kAlphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";
+    pass = "";
+    for (int i = 0; i < 10; ++i) {
+      pass += kAlphabet[esp_random() % (sizeof(kAlphabet) - 1)];
+    }
+    if (!opened || prefs.putString("portal_pass", pass) != pass.length()) {
+      Serial.println(F("[CFG] Không lưu được mật khẩu trang cài đặt, lần khởi động sau sẽ đổi."));
+    }
+  }
+  if (opened) prefs.end();
+  return pass;
 }
 
 }  // namespace aquacare

@@ -10,7 +10,7 @@ struct DeviceConfig {
   String wifiPass;
   String mqttHost;
   uint16_t mqttPort;
-  String mqttUser;
+  String mqttUser;  // Trống = dùng MAC (NFR-SEC-001)
   String mqttPass;
   TlsMode tlsMode;
   String caCertPem;
@@ -30,10 +30,14 @@ class ConfigStore {
   uint64_t loadSeq();
   void saveSeq(uint64_t seq);
 
+  // Mật khẩu trang cài đặt, sinh ngẫu nhiên một lần cho mỗi bo và không mất khi reset cấu hình
+  String loadOrCreatePortalPass();
+
   static void setDefaults(DeviceConfig& cfg);
 
  private:
   static constexpr const char* kNamespace = "aquacare";
+  static constexpr const char* kSystemNamespace = "aquacare-sys";
 };
 
 }  // namespace aquacare

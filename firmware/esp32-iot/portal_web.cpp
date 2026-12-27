@@ -6,6 +6,7 @@ namespace aquacare {
 
 namespace {
 const IPAddress kApIp(192, 168, 4, 1);
+constexpr const char* kPortalUser = "admin";
 const IPAddress kApGateway(192, 168, 4, 1);
 const IPAddress kApSubnet(255, 255, 255, 0);
 
@@ -316,12 +317,14 @@ void PortalWeb::sendNoCacheHeaders() {
 }
 
 void PortalWeb::begin(const String& apSsid,
+                      const String& portalPass,
                       DeviceConfig* cfg,
                       StatusProvider statusFn,
                       ConfigSaveCallback onSave,
                       ActionCallback onReset,
                       ActionCallback onReboot) {
   apSsid_ = apSsid;
+  portalPass_ = portalPass;
   cfg_ = cfg;
   statusFn_ = statusFn;
   onSave_ = onSave;
@@ -347,17 +350,22 @@ void PortalWeb::startAp() {
   } else {
     WiFi.mode(WIFI_AP);
   }
-  WiFi.softAP(apSsid_.c_str());
+  if (!WiFi.softAP(apSsid_.c_str(), portalPass_.c_str())) {
+    Serial.println(F("[PORTAL] Không bật được SoftAP."));
+    return;
+  }
   delay(100);
   WiFi.softAPConfig(kApIp, kApGateway, kApSubnet);
 
   dns_.setErrorReplyCode(DNSReplyCode::NoError);
   dns_.start(53, "*", kApIp);
   apActive_ = true;
+  lastActivityMs_ = millis();
   ensureServerStarted();
 
-  Serial.printf("[PORTAL] SoftAP started: SSID=%s IP=%s (http://%s/)\n",
+  Serial.printf("[PORTAL] SoftAP started: SSID=%s PASS=%s IP=%s (http://%s/)\n",
                 apSsid_.c_str(),
+                portalPass_.c_str(),
                 WiFi.softAPIP().toString().c_str(),
                 WiFi.softAPIP().toString().c_str());
 }
@@ -409,6 +417,28 @@ void PortalWeb::setupRoutes() {
   server_.onNotFound([this]() { handleNotFound(); });
 }
 
+bool PortalWeb::isFromSoftAp() {
+  if (!apActive_) return false;
+  auto inApSubnet = [](const IPAddress& ip) {
+    return ip[0] == kApIp[0] && ip[1] == kApIp[1] && ip[2] == kApIp[2];
+  };
+  // Mạng nhà trùng dải 192.168.4.x thì không phân biệt được, coi như đến từ LAN
+  if (WiFi.status() == WL_CONNECTED && inApSubnet(WiFi.localIP())) return false;
+  return inApSubnet(server_.client().remoteIP());
+}
+
+// Máy trong SoftAP đã nhập mật khẩu WiFi của bo; máy từ LAN phải đăng nhập bằng cùng mật khẩu đó.
+// Dùng Digest để mật khẩu không đi dạng rõ qua HTTP.
+bool PortalWeb::authorize() {
+  if (!isFromSoftAp() && !server_.authenticate(kPortalUser, portalPass_.c_str())) {
+    sendNoCacheHeaders();
+    server_.requestAuthentication(DIGEST_AUTH, "AquaCare", F("Sai hoac thieu mat khau trang cai dat."));
+    return false;
+  }
+  lastActivityMs_ = millis();
+  return true;
+}
+
 void PortalWeb::handleCaptiveRedirect() {
   if (apActive_) {
     server_.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
@@ -436,6 +466,7 @@ void PortalWeb::handleNotFound() {
 }
 
 void PortalWeb::handleApiStatus() {
+  if (!authorize()) return;
   sendNoCacheHeaders();
   RuntimeStatus st = statusFn_ ? statusFn_() : RuntimeStatus{};
   JsonDocument doc;
@@ -461,10 +492,10 @@ void PortalWeb::handleApiStatus() {
   doc["ntpSynced"] = st.ntpSynced;
   doc["isoTime"] = st.isoTime;
   doc["mode"] = cfg_ ? dataModeToStr(cfg_->dataMode) : "uart";
-  doc["tlsMode"] = cfg_ ? tlsModeToStr(cfg_->tlsMode) : "insecure";
+  doc["tlsMode"] = cfg_ ? tlsModeToStr(cfg_->tlsMode) : "ca";
   doc["mqttHost"] = cfg_ ? cfg_->mqttHost : "";
   doc["mqttPort"] = cfg_ ? cfg_->mqttPort : 0;
-  doc["mqttUser"] = cfg_ ? cfg_->mqttUser : "";
+  doc["mqttUser"] = (cfg_ && !cfg_->mqttUser.isEmpty()) ? cfg_->mqttUser : st.macCompact;
   doc["telemetryIntervalSec"] = cfg_ ? cfg_->telemetryIntervalSec : DEFAULT_TELEMETRY_INTERVAL_SEC;
   doc["heartbeatIntervalSec"] = cfg_ ? cfg_->heartbeatIntervalSec : DEFAULT_HEARTBEAT_INTERVAL_SEC;
   doc["hasCaCert"] = cfg_ ? !cfg_->caCertPem.isEmpty() : false;
@@ -537,6 +568,7 @@ void PortalWeb::sendActionPage(int httpCode,
 }
 
 void PortalWeb::handleRoot() {
+  if (!authorize()) return;
   sendNoCacheHeaders();
   RuntimeStatus st = statusFn_ ? statusFn_() : RuntimeStatus{};
   const DeviceConfig& c = *cfg_;
@@ -670,7 +702,7 @@ void PortalWeb::handleRoot() {
   html += F(":");
   html += String(c.mqttPort);
   html += F("</div><div class=\"stat-sub\">User: ");
-  html += c.mqttUser.isEmpty() ? String("(trống)") : htmlEscape(c.mqttUser);
+  html += htmlEscape(c.mqttUser.isEmpty() ? st.macCompact : c.mqttUser);
   html += F(" · TLS: ");
   html += tlsModeToStr(c.tlsMode);
   if (!st.mqttConnected && !st.mqttLastDetail.isEmpty()) {
@@ -749,24 +781,23 @@ void PortalWeb::handleRoot() {
             "<div class=\"row\"><div class=\"field\"><label for=\"mqtt_user\">MQTT Username</label>"
             "<input id=\"mqtt_user\" name=\"mqtt_user\" value=\"");
   html += htmlEscape(c.mqttUser);
-  html += F("\" placeholder=\"aquacare_iot hoặc ");
+  html += F("\" placeholder=\"Để trống = ");
   html += htmlEscape(st.macCompact);
   html += F("\"></div><div class=\"field\"><label for=\"mqtt_pass\">MQTT Password</label>"
             "<input id=\"mqtt_pass\" type=\"password\" name=\"mqtt_pass\" autocomplete=\"new-password\" placeholder=\"");
   html += c.mqttPass.isEmpty() ? F("(trống)") : F("(đã lưu — để trống để giữ nguyên)");
   html += F("\"></div></div>"
-            "<div class=\"hint\">Broker infra mặc định dùng user <code>aquacare_iot</code>; "
-            "broker bật ACL theo MAC dùng <code>");
+            "<div class=\"hint\">Mỗi bo dùng tài khoản riêng theo MAC: <code>");
   html += htmlEscape(st.macCompact);
-  html += F("</code>.</div></div>");
+  html += F("</code>. Không dùng tài khoản của service.</div></div>");
 
   html += F("<div class=\"section-divider\">3. Chế độ dữ liệu &amp; Chu kỳ gửi</div><div class=\"form-grid\">"
             "<div class=\"row\"><div class=\"field\"><label for=\"tls_mode\">TLS Mode</label>"
             "<select id=\"tls_mode\" name=\"tls_mode\" autocomplete=\"off\">");
-  html += String("<option value=\"insecure\"") + (c.tlsMode == TlsMode::Insecure ? " selected" : "") +
-          ">insecure (TLS 8883, bỏ kiểm tra SAN LAN)</option>";
   html += String("<option value=\"ca\"") + (c.tlsMode == TlsMode::VerifyCA ? " selected" : "") +
-          ">ca (TLS 8883, xác minh CA PEM)</option>";
+          ">ca (TLS 8883, kiểm chứng chỉ broker)</option>";
+  html += String("<option value=\"insecure\"") + (c.tlsMode == TlsMode::Insecure ? " selected" : "") +
+          ">insecure (không an toàn, chỉ để chẩn đoán)</option>";
   html += String("<option value=\"off\"") + (c.tlsMode == TlsMode::Off ? " selected" : "") +
           ">off (Plain TCP 1883)</option>";
   html += F("</select></div>"
@@ -792,10 +823,10 @@ void PortalWeb::handleRoot() {
   html += String(c.heartbeatIntervalSec);
   html += F("\"></div></div>");
 
-  html += F("<div class=\"field\"><label for=\"ca_pem\">CA Certificate PEM (chỉ dùng khi TLS = ca)</label>"
+  html += F("<div class=\"field\"><label for=\"ca_pem\">CA Certificate PEM (bắt buộc khi TLS = ca)</label>"
             "<textarea id=\"ca_pem\" name=\"ca_pem\" placeholder=\"-----BEGIN CERTIFICATE-----\">");
   html += htmlEscape(c.caCertPem);
-  html += F("</textarea><div class=\"hint\">Để trống khi dùng chế độ <code>insecure</code> hoặc <code>off</code>.</div>"
+  html += F("</textarea><div class=\"hint\">Dán cả dòng BEGIN và END. Thiếu CA thì bo không kết nối MQTT.</div>"
             "</div></div>");
 
   html += F("<div class=\"btn-bar\"><button class=\"btn btn-pri\" type=\"submit\">Lưu &amp; Áp dụng</button></div></form>");
@@ -848,6 +879,7 @@ void PortalWeb::handleRoot() {
 }
 
 void PortalWeb::handleSave() {
+  if (!authorize()) return;
   if (!cfg_) {
     sendActionPage(500,
                    "dan",
@@ -943,7 +975,7 @@ void PortalWeb::handleSave() {
     detail += F("</strong><span>MQTT Broker</span><strong>");
     detail += htmlEscape(next.mqttHost) + ":" + String(next.mqttPort);
     detail += F("</strong><span>MQTT User</span><strong>");
-    detail += next.mqttUser.isEmpty() ? String("(trống)") : htmlEscape(next.mqttUser);
+    detail += next.mqttUser.isEmpty() ? String("(MAC của bo)") : htmlEscape(next.mqttUser);
     detail += F("</strong><span>TLS Mode</span><strong>");
     detail += tlsModeToStr(next.tlsMode);
     detail += F("</strong><span>Data Mode</span><strong>");
@@ -951,14 +983,18 @@ void PortalWeb::handleSave() {
     detail += F("</strong><span>Chu kỳ</span><strong>tel=");
     detail += String(next.telemetryIntervalSec) + "s / hb=" + String(next.heartbeatIntervalSec) + "s";
     detail += F("</strong></div>");
+    const bool missingCa = next.tlsMode == TlsMode::VerifyCA && next.caCertPem.isEmpty();
+    if (missingCa) {
+      detail += F("<p><strong>Chưa có CA Certificate PEM nên bo sẽ không kết nối MQTT.</strong></p>");
+    }
 
     sendActionPage(200,
-                   "",
+                   missingCa ? "warn" : "",
                    "AQUACARE / NVS SAVED",
                    "Đã lưu cấu hình thành công",
-                   "Cấu hình mới đã được ghi vào NVS và đang áp dụng. Trang sẽ tự động quay lại sau 3 giây.",
+                   "Cấu hình mới đã được ghi vào NVS và đang áp dụng.",
                    detail,
-                   3);
+                   missingCa ? 0 : 3);
   } else {
     sendActionPage(500,
                    "dan",
@@ -971,6 +1007,7 @@ void PortalWeb::handleSave() {
 }
 
 void PortalWeb::handleReset() {
+  if (!authorize()) return;
   Serial.println(F("[PORTAL] POST /reset requested."));
   sendActionPage(200,
                  "dan",
@@ -984,6 +1021,7 @@ void PortalWeb::handleReset() {
 }
 
 void PortalWeb::handleReboot() {
+  if (!authorize()) return;
   Serial.println(F("[PORTAL] POST /reboot requested."));
   sendActionPage(200,
                  "warn",

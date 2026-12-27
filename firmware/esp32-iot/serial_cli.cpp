@@ -94,10 +94,11 @@ void SerialCli::printStatus() {
   Serial.printf("Uptime     : %llu s | Time(UTC): %s (%s)\n",
                 static_cast<unsigned long long>(st.uptimeSec),
                 st.isoTime.c_str(),
-                st.ntpSynced ? "NTP" : "fallback");
-  Serial.printf("SoftAP     : %s | SSID=%s | IP=%s\n",
+                st.ntpSynced ? "NTP" : "chưa có giờ NTP");
+  Serial.printf("SoftAP     : %s | SSID=%s | PASS=%s | IP=%s\n",
                 st.apActive ? "ON" : "OFF",
                 st.apSsid.c_str(),
+                st.portalPass.c_str(),
                 st.apActive ? st.apIp.c_str() : "-");
   Serial.printf("WiFi STA   : %s | SSID=%s | Pass=%s | IP=%s | RSSI=%ld dBm\n",
                 st.wifiConnected ? "CONNECTED" : "DISCONNECTED",
@@ -110,7 +111,7 @@ void SerialCli::printStatus() {
                 cfg_->mqttHost.c_str(),
                 cfg_->mqttPort,
                 tlsModeToStr(cfg_->tlsMode),
-                cfg_->mqttUser.isEmpty() ? "(empty)" : cfg_->mqttUser.c_str(),
+                cfg_->mqttUser.isEmpty() ? st.macCompact.c_str() : cfg_->mqttUser.c_str(),
                 cfg_->mqttPass.isEmpty() ? "(empty)" : "***");
   if (!st.mqttConnected && !st.mqttLastDetail.isEmpty()) {
     Serial.printf("MQTT Info  : %s (err=%d rc=%d)\n",
