@@ -22,7 +22,6 @@ constexpr uint8_t PIN_STATUS_RGB_LED = 48;  // Onboard WS2812 RGB LED on ESP32-S
 // Defaults aligned with repo (.env.example, infra/mosquitto/mosquitto.conf, contracts/asyncapi.yaml)
 constexpr const char* DEFAULT_MQTT_HOST = "192.168.58.26";
 constexpr uint16_t DEFAULT_MQTT_PORT = 8883;
-constexpr const char* DEFAULT_MQTT_USER = "aquacare_iot";  // Non-secret default in .env.example
 
 constexpr uint16_t DEFAULT_TELEMETRY_INTERVAL_SEC = 5;
 constexpr uint16_t DEFAULT_HEARTBEAT_INTERVAL_SEC = 20;
@@ -46,8 +45,8 @@ inline bool isValidSafetyMintermMask(uint32_t mask) {
 
 enum class TlsMode : uint8_t {
   Off = 0,       // Plain TCP (e.g. port 1883)
-  Insecure = 1,  // TLS 1.2+, skip CA/SAN verification (for LAN IP when dev cert SAN is localhost)
-  VerifyCA = 2   // TLS 1.2+, strict CA verification using PEM stored in NVS
+  Insecure = 1,  // TLS 1.2+ không kiểm chứng chỉ, chỉ để chẩn đoán, phải tự chọn
+  VerifyCA = 2   // Mặc định: TLS 1.2+, kiểm CA và SAN bằng PEM lưu trong NVS
 };
 
 enum class DataMode : uint8_t {
@@ -61,7 +60,7 @@ inline const char* tlsModeToStr(TlsMode m) {
     case TlsMode::Insecure: return "insecure";
     case TlsMode::VerifyCA: return "ca";
   }
-  return "insecure";
+  return "ca";
 }
 
 inline bool parseTlsMode(const String& s, TlsMode& out) {
