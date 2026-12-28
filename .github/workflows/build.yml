@@ -284,3 +284,86 @@ jobs:
           outputs: type=cacheonly
           cache-from: type=gha,scope=web-app
           cache-to: type=gha,mode=max,scope=web-app
+
+  build-mosquitto:
+    name: Build Mosquitto Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build Mosquitto Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./infra/mosquitto
+          file: ./infra/mosquitto/Dockerfile
+          push: false
+          load: false
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=infra-mosquitto
+          cache-to: type=gha,mode=max,scope=infra-mosquitto
+
+  validate-vps-deploy:
+    name: Validate VPS Compose & Scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Syntax-check VPS, Kong, and Web shell scripts
+        run: |
+          for f in deploy/vps/scripts/*.sh; do
+            bash -n "$f"
+          done
+          sh -n infra/kong/docker-entrypoint.sh
+          sh -n web/docker-entrypoint.d/40-env-config.sh
+
+      - name: Syntax-check node-simulator TLS script
+        run: python3 -m py_compile tools/node-simulator/simulator.py
+
+      - name: Validate docker-compose.yml + docker-compose.vps.yml syntax
+        run: |
+          cat <<'EOF' > /tmp/ci-vps.env
+          WEB_DOMAIN=app.aquacare.vn
+          API_DOMAIN=api.aquacare.vn
+          MQTT_DOMAIN=mqtt.aquacare.vn
+          CERTBOT_EMAIL=ci@aquacare.vn
+          IMAGE_REGISTRY=ghcr.io/ngnsusinn
+          IMAGE_TAG=latest
+          VITE_KONG_BASE_URL=https://api.aquacare.vn
+          KONG_CORS_ORIGINS=https://app.aquacare.vn
+          WS_ALLOWED_ORIGIN_PATTERNS=https://app.aquacare.vn
+          RABBITMQ_DEFAULT_USER=aquacare_bus
+          RABBITMQ_DEFAULT_PASS=CiStrongRmqPass123456
+          MQTT_USERNAME=aquacare_iot
+          MQTT_PASSWORD=CiStrongMqttPass123456
+          MQTT_TLS_HEALTHCHECK_HOST=mqtt.aquacare.vn
+          MQTT_NODE_ACCOUNTS=A1B2C3D4E5F6:CiStrongNodePass123456
+          DB_MODE=vps
+          POSTGRES_USER=postgres
+          POSTGRES_DB=postgres
+          POSTGRES_PASSWORD=CiStrongPgPass123456
+          DB_HOST=postgres
+          DB_PORT=5432
+          DB_NAME=postgres
+          DB_SSLMODE=disable
+          DB_PASSWORD_IDENTITY=CiStrongIdPass123456
+          DB_PASSWORD_POND_CONFIG=CiStrongPcPass123456
+          DB_PASSWORD_IOT_DEVICE=CiStrongIotPass123456
+          DB_PASSWORD_FEEDING_VISION=CiStrongFvPass123456
+          DB_PASSWORD_AI_RAG=CiStrongAiPass123456
+          DB_PASSWORD_COMMERCE_OPS=CiStrongCoPass123456
+          DB_PASSWORD_NOTIFICATION=CiStrongNoPass123456
+          FLYWAY_ENABLED=false
+          JWT_ISSUER=aquacare-identity
+          JWT_ALLOW_EPHEMERAL_KEY=false
+          SEED_USERS_ENABLED=false
+          EOF
+          bash deploy/vps/scripts/validate-env.sh --env-file /tmp/ci-vps.env --skip-file-checks
+          docker compose --env-file /tmp/ci-vps.env -f docker-compose.yml -f docker-compose.vps.yml --profile local-db config --quiet
+          rm -f /tmp/ci-vps.env

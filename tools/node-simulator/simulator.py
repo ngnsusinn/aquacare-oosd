@@ -1,10 +1,11 @@
-"""Bộ giả lập bo mạch AquaCare (OOP-6).
+"""Bộ giả lập bo mạch AquaCare (OOP-6, bổ sung TLS ở S3-14).
 
 Gửi telemetry và heartbeat lên Mosquitto đúng hợp đồng contracts/asyncapi.yaml
 (MqttTelemetry, MqttHeartbeat), để backend không phải chờ bo mạch thật.
 
 Ví dụ:
     python simulator.py --mac A1B2C3D4E5F6 --password <mật khẩu>
+    python simulator.py --mac A1B2C3D4E5F6 --host mqtt.example.com --port 8883 --tls --password <mật khẩu>
     python simulator.py --mac A1B2C3D4E5F6 --ph 5.5 --drop 60
 """
 
@@ -15,6 +16,7 @@ import math
 import os
 import random
 import re
+import ssl
 import sys
 import threading
 import time
@@ -73,6 +75,13 @@ def finite_arg(value):
     return value
 
 
+def ca_cert_arg(value):
+    path = Path(value)
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"không tìm thấy file chứng chỉ CA: {value}")
+    return path
+
+
 def load_seq(mac):
     """seq lần trước dừng ở đâu thì chạy tiếp từ đó; lần đầu trên máy này lấy Unix time."""
     try:
@@ -94,6 +103,18 @@ def encode(payload):
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def build_ssl_context(ca_cert=None):
+    """Tạo SSLContext TLS 1.2+ bắt buộc xác minh chuỗi CA và hostname (không tắt verify)."""
+    if ca_cert is not None:
+        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(ca_cert))
+    else:
+        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
 
 
 class Sensors:
@@ -124,10 +145,12 @@ def heartbeat_payload(uptime_sec):
 
 
 def parse_args(argv):
-    p = argparse.ArgumentParser(description="Giả lập bo mạch AquaCare gửi telemetry/heartbeat qua MQTT.")
+    p = argparse.ArgumentParser(description="Giả lập bo mạch AquaCare gửi telemetry/heartbeat qua MQTT/MQTTS.")
     p.add_argument("--mac", required=True, type=mac_arg, help="MAC của bo mạch, ví dụ A1B2C3D4E5F6")
     p.add_argument("--host", default="localhost")
     p.add_argument("--port", type=int, default=1883)
+    p.add_argument("--tls", action="store_true", help="bật kết nối TLS (tự động bật khi --port 8883 hoặc truyền --ca-cert)")
+    p.add_argument("--ca-cert", type=ca_cert_arg, help="đường dẫn file CA PEM để xác minh broker (mặc định dùng CA hệ thống)")
     p.add_argument("--username", help="mặc định là MAC (ACL của Mosquitto dựa vào username)")
     p.add_argument("--password", default=os.environ.get("MQTT_PASSWORD"), help="mặc định lấy từ biến môi trường MQTT_PASSWORD")
     p.add_argument("--interval", type=positive_arg, default=5.0, help="chu kỳ gửi telemetry, giây (mặc định 5)")
@@ -141,6 +164,7 @@ def parse_args(argv):
     args = p.parse_args(argv)
     if not args.password:
         p.error("thiếu mật khẩu: dùng --password hoặc biến môi trường MQTT_PASSWORD")
+    args.use_tls = bool(args.tls or args.ca_cert is not None or args.port == 8883)
     return args
 
 
@@ -151,11 +175,19 @@ def run(args):
     forced = {code: getattr(args, code.lower()) for code in CHANNELS if getattr(args, code.lower()) is not None}
     sensors = Sensors(forced)
     stop = threading.Event()
-    state = {"offline": False, "auth_failed": False}
+    state = {"offline": False, "auth_failed": False, "tls_failed": False}
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"sim-{args.mac}", protocol=mqtt.MQTTv5)
     client.username_pw_set(username, args.password)
     client.reconnect_delay_set(min_delay=1, max_delay=30)
+
+    if args.use_tls:
+        try:
+            ssl_ctx = build_ssl_context(args.ca_cert)
+        except ssl.SSLError as exc:
+            log.error("Không thể nạp cấu hình TLS/CA (%s): %s", args.ca_cert or "CA hệ thống", exc)
+            return 3
+        client.tls_set_context(ssl_ctx)
 
     def on_connect(c, userdata, flags, reason_code, properties):
         if reason_code.is_failure:
@@ -165,7 +197,8 @@ def run(args):
                 stop.set()
                 c.disconnect()
             return
-        log.info("Đã kết nối %s:%s với username %s", args.host, args.port, username)
+        proto = "MQTTS (TLS)" if args.use_tls else "MQTT"
+        log.info("Đã kết nối %s %s:%s với username %s", proto, args.host, args.port, username)
 
     def on_disconnect(c, userdata, flags, reason_code, properties):
         if not state["offline"] and not stop.is_set():
@@ -184,7 +217,25 @@ def run(args):
     client.on_publish = on_publish
 
     def go_online():
-        client.connect_async(args.host, args.port, keepalive=60)
+        if args.use_tls:
+            # Kết nối đồng bộ lần đầu để phát hiện ngay lỗi xác minh CA/hostname thay vì lặp ngầm vô hạn.
+            try:
+                client.connect(args.host, args.port, keepalive=60)
+            except ssl.SSLCertVerificationError as exc:
+                log.error("Xác minh chứng chỉ TLS thất bại tới %s:%s: %s", args.host, args.port, exc)
+                state["tls_failed"] = True
+                stop.set()
+                return
+            except ssl.SSLError as exc:
+                log.error("Lỗi bắt tay TLS tới %s:%s: %s", args.host, args.port, exc)
+                state["tls_failed"] = True
+                stop.set()
+                return
+            except OSError as exc:
+                log.warning("Chưa kết nối được %s:%s (%s), đang tự kết nối lại...", args.host, args.port, exc)
+                client.connect_async(args.host, args.port, keepalive=60)
+        else:
+            client.connect_async(args.host, args.port, keepalive=60)
         client.loop_start()  # luồng nền tự kết nối lại khi broker sập rồi lên lại
 
     seq = args.seq_start if args.seq_start is not None else load_seq(args.mac)
@@ -209,7 +260,11 @@ def run(args):
     drop_at = start + args.drop_after if args.drop else None
     drop_until = None
 
-    log.info("Giả lập MAC %s: telemetry mỗi %ss, heartbeat mỗi %ss, ép %s", args.mac, args.interval, args.heartbeat, forced or "không")
+    tls_note = f"TLS ({args.ca_cert})" if args.ca_cert else ("TLS (CA hệ thống)" if args.use_tls else "không TLS")
+    log.info(
+        "Giả lập MAC %s (%s): telemetry mỗi %ss, heartbeat mỗi %ss, ép %s",
+        args.mac, tls_note, args.interval, args.heartbeat, forced or "không",
+    )
     go_online()
     try:
         while not stop.is_set():
@@ -226,6 +281,8 @@ def run(args):
                 state["offline"] = False
                 drop_until = None
                 go_online()
+                if stop.is_set():
+                    break
 
             if now >= next_telemetry:
                 payload = telemetry_payload(seq, sensors.read())
@@ -258,7 +315,7 @@ def run(args):
         log.info("Dừng giả lập")
 
     deadline = time.monotonic() + ACK_TIMEOUT
-    while not state["auth_failed"] and time.monotonic() < deadline:
+    while not state["auth_failed"] and not state["tls_failed"] and time.monotonic() < deadline:
         collect_acks()
         if not pending:
             break
@@ -269,6 +326,8 @@ def run(args):
 
     log.info("Telemetry: sinh %d, bỏ do giả mất mạng %d, publish %d, broker xác nhận %d, broker từ chối %d",
              generated, generated - published, published, acked, rejected)
+    if state["tls_failed"]:
+        return 3
     if state["auth_failed"]:
         return 1
     if args.count and acked < args.count:
