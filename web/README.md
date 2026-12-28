@@ -31,7 +31,7 @@ if (!(Test-Path .env.local)) { Copy-Item .env.example .env.local }
 npm run dev
 ```
 
-Mở đường dẫn Vite in ra trong terminal, thường là http://localhost:5173/login. Nếu đã cài thư viện và cấu hình Kong, chỉ cần chạy `npm run dev` trong `web/`.
+Mở đường dẫn Vite in ra trong terminal, thường là http://localhost:5173. Nếu đã cài thư viện và cấu hình Kong, chỉ cần chạy `npm run dev` trong `web/`.
 
 ## 4. Cấu hình môi trường
 
@@ -70,7 +70,7 @@ Không commit `.env.local` lên repository.
 | /maintenance | KTV bảo trì |
 | /support | CSKH |
 
-Từ Sprint 2, `/` đưa người chưa đăng nhập đến `/login`, người đã đăng nhập đến cổng theo vai trò. Đăng ký người nuôi tại `/register`.
+`/` là trang chủ giới thiệu cho người chưa đăng nhập, và đưa người đã đăng nhập đến cổng theo vai trò. Chưa đăng nhập mà mở đường dẫn khác thì được đưa về `/login`. Đăng ký người nuôi tại `/register`.
 
 Sau khi đăng nhập, mở cổng của vai trò khác sẽ hiện cảnh báo quyền truy cập. Đường dẫn không tồn tại hiển thị trang 404.
 
@@ -90,16 +90,22 @@ Khi nhập MAC, dùng 12 ký tự hệ thập lục phân, có thể phân cách
 
 ```text
 web/
+├── public/              # favicon
 ├── src/
 │   ├── api/
 │   │   ├── generated/
 │   │   ├── client.ts
 │   │   └── gateway.ts
+│   ├── assets/          # font và ảnh, nguồn ở images/CREDITS.md
 │   ├── components/
+│   │   ├── common/      # logo, dải tiêu đề trang
+│   │   └── water/       # cá, sóng, bọt nước
 │   ├── config/
 │   ├── features/
-│   │   ├── access/
-│   │   └── pond/
+│   │   ├── access/      # đăng nhập, đăng ký, quản lý ao
+│   │   ├── home/        # trang chủ
+│   │   ├── pond/        # thẻ pH
+│   │   └── portals/     # khung cổng nhân sự
 │   ├── layouts/
 │   ├── pages/
 │   ├── routes/
@@ -111,6 +117,15 @@ web/
 ├── package.json
 └── package-lock.json
 ```
+
+### Giao diện
+
+Màu, bo góc và nhịp chuyển động khai báo thành biến CSS ở đầu `src/styles/global.css`. Dùng lại các biến này, không ghi mã màu mới trong từng trang.
+
+- `<Wave>` vẽ mép sóng giữa hai vùng màu. `<Swimmers>` thả đàn cá và bọt nước vào vùng chứa nó. Đặt vùng cá bơi tách khỏi chữ và số đo.
+- Mọi chuyển động đều tắt khi hệ điều hành bật chế độ giảm chuyển động (`prefers-reduced-motion`).
+- Trang chủ mô tả phạm vi theo SRS, gồm cả phần chưa xây xong. Số đo và ao thử cho ăn trên trang là minh họa, không gửi lệnh tới thiết bị.
+- Ảnh lấy từ Wikimedia Commons, phải giữ ghi công ở chân trang chủ. Khi đổi ảnh, sửa cả `src/assets/images/CREDITS.md` và `src/features/home/credits.ts`.
 
 ## 7. API Client và Contract-First
 
