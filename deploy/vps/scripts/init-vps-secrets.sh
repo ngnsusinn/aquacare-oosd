@@ -85,8 +85,8 @@ if [ "$FORCE" -eq 0 ] && { [ -f "$VPS_ENV_FILE" ] || [ -f "$MIG_ENV_FILE" ]; }; 
 fi
 
 gen_secret() {
-  # 28 ký tự chữ-số (~166 bit entropy), an toàn với JDBC URL, YAML và shell env
-  openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 28
+  # 32 ký tự hex ngẫu nhiên (128 bit entropy), không dùng pipe tránh SIGPIPE với pipefail
+  openssl rand -hex 16
 }
 
 umask 077
@@ -121,7 +121,7 @@ PW_NOTIFICATION="$(gen_secret)"
 NODE_ACCOUNTS_STR=""
 IFS=',' read -r -a MAC_LIST <<< "$NODE_MACS"
 for raw_mac in "${MAC_LIST[@]}"; do
-  clean_mac="$(printf '%s' "$raw_mac" | tr '[:lower:]' '[:upper:]' | tr -d ':- ')"
+  clean_mac="$(printf '%s' "$raw_mac" | tr '[:lower:]' '[:upper:]' | tr -d ': -')"
   if ! printf '%s' "$clean_mac" | grep -Eq '^[0-9A-F]{12}$'; then
     echo "ERROR: MAC không hợp lệ trong --node-macs: '${raw_mac}' (yêu cầu 12 ký tự hex)" >&2
     exit 1
