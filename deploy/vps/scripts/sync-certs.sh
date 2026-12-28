@@ -118,7 +118,11 @@ if [ -r "${MQTT_SRC}/fullchain.pem" ] && [ -r "${MQTT_SRC}/privkey.pem" ]; then
   cp -L "$SYSTEM_CA_BUNDLE" "${TMP_DIR}/ca.crt"
 
   verify_keypair "${TMP_DIR}/server.crt" "${TMP_DIR}/server.key"
-  openssl verify -CAfile "${TMP_DIR}/ca.crt" "${TMP_DIR}/server.crt" >/dev/null
+  if [ -r "${MQTT_SRC}/chain.pem" ]; then
+    openssl verify -CAfile "${TMP_DIR}/ca.crt" -untrusted "${MQTT_SRC}/chain.pem" "${TMP_DIR}/server.crt" >/dev/null
+  else
+    openssl verify -CAfile "${TMP_DIR}/ca.crt" "${TMP_DIR}/server.crt" >/dev/null
+  fi
 
   chown root:1883 "${TMP_DIR}/ca.crt" "${TMP_DIR}/server.crt" "${TMP_DIR}/server.key"
   chmod 0644 "${TMP_DIR}/ca.crt" "${TMP_DIR}/server.crt"
