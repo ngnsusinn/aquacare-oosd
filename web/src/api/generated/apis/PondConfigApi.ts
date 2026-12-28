@@ -77,6 +77,7 @@ export interface PatchPondRequest {
 }
 
 export interface PatchPondsSensorsOperationRequest {
+    idempotencyKey: string;
     pondId: string;
     channel: SensorChannel;
     patchPondsSensorsRequest: PatchPondsSensorsRequest;
@@ -449,10 +450,17 @@ export class PondConfigApi extends runtime.BaseAPI {
     }
 
     /**
-     * `isHidden` chỉ đổi giao diện. `isSamplingEnabled = false` phát sự kiện `SensorMaskChanged` để `svc-iot-device` gửi lệnh `SET_MASK` xuống STM32. Đổi `threshold` phát `ThresholdUpdated`. 
+     * Chỉ phát SensorMaskChanged khi isSamplingEnabled đổi giá trị. Cần có bo khi đổi lấy mẫu. Mỗi thao tác dùng Idempotency-Key UUID mới. Khi thử lại, giữ nguyên khóa và nội dung. Trong phạm vi người dùng, ao và kênh, yêu cầu thành công được lưu cùng giao dịch. Gửi lại trả kết quả ban đầu, không áp dụng lại thay đổi. Dùng GET để đọc trạng thái mới nhất. Dùng lại khóa với nội dung khác trả 409 IDEMPOTENCY_KEY_REUSED. `isHidden` chỉ đổi giao diện. Thay đổi lấy mẫu phát `SensorMaskChanged` để `svc-iot-device` gửi lệnh `SET_MASK` xuống STM32. Đổi `threshold` phát `ThresholdUpdated`.
      * Hide / Disable kênh và cài ngưỡng (FR-POND-003, FR-POND-004)
      */
     async patchPondsSensorsRaw(requestParameters: PatchPondsSensorsOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SensorChannelConfig>> {
+        if (requestParameters['idempotencyKey'] == null) {
+            throw new runtime.RequiredError(
+                'idempotencyKey',
+                'Required parameter "idempotencyKey" was null or undefined when calling patchPondsSensors().'
+            );
+        }
+
         if (requestParameters['pondId'] == null) {
             throw new runtime.RequiredError(
                 'pondId',
@@ -480,6 +488,10 @@ export class PondConfigApi extends runtime.BaseAPI {
 
         headerParameters['Content-Type'] = 'application/json';
 
+        if (requestParameters['idempotencyKey'] != null) {
+            headerParameters['Idempotency-Key'] = String(requestParameters['idempotencyKey']);
+        }
+
         if (this.configuration && this.configuration.accessToken) {
             const token = this.configuration.accessToken;
             const tokenString = await token("bearerAuth", []);
@@ -505,7 +517,7 @@ export class PondConfigApi extends runtime.BaseAPI {
     }
 
     /**
-     * `isHidden` chỉ đổi giao diện. `isSamplingEnabled = false` phát sự kiện `SensorMaskChanged` để `svc-iot-device` gửi lệnh `SET_MASK` xuống STM32. Đổi `threshold` phát `ThresholdUpdated`. 
+     * Chỉ phát SensorMaskChanged khi isSamplingEnabled đổi giá trị. Cần có bo khi đổi lấy mẫu. Mỗi thao tác dùng Idempotency-Key UUID mới. Khi thử lại, giữ nguyên khóa và nội dung. Trong phạm vi người dùng, ao và kênh, yêu cầu thành công được lưu cùng giao dịch. Gửi lại trả kết quả ban đầu, không áp dụng lại thay đổi. Dùng GET để đọc trạng thái mới nhất. Dùng lại khóa với nội dung khác trả 409 IDEMPOTENCY_KEY_REUSED. `isHidden` chỉ đổi giao diện. Thay đổi lấy mẫu phát `SensorMaskChanged` để `svc-iot-device` gửi lệnh `SET_MASK` xuống STM32. Đổi `threshold` phát `ThresholdUpdated`.
      * Hide / Disable kênh và cài ngưỡng (FR-POND-003, FR-POND-004)
      */
     async patchPondsSensors(requestParameters: PatchPondsSensorsOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SensorChannelConfig> {
@@ -741,6 +753,7 @@ export class PondConfigApi extends runtime.BaseAPI {
     }
 
     /**
+     * Thay toàn bộ bố cục của ao. Gửi [] để xóa. Các thẻ không chồng lấn và id nếu có phải duy nhất trong ao.
      * Lưu bố cục thẻ dashboard (FR-POND-002)
      */
     async putPondsLayoutRaw(requestParameters: PutPondsLayoutRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
@@ -788,6 +801,7 @@ export class PondConfigApi extends runtime.BaseAPI {
     }
 
     /**
+     * Thay toàn bộ bố cục của ao. Gửi [] để xóa. Các thẻ không chồng lấn và id nếu có phải duy nhất trong ao.
      * Lưu bố cục thẻ dashboard (FR-POND-002)
      */
     async putPondsLayout(requestParameters: PutPondsLayoutRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {

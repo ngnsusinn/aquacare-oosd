@@ -5,6 +5,18 @@ Dùng JWT của chủ ao qua Kong với tiền tố `/api/v1`. Flyway V3 thêm
 
 ## PATCH /ponds/{pondId}/sensors/{channel}
 
+Gửi header `Idempotency-Key` dạng UUID cho mọi PATCH, kể cả ẩn và hiện.
+Thiếu khóa hoặc sai định dạng trả 422. Client OOP-45 truyền `idempotencyKey`
+và `patchPondsSensorsRequest` vào `patchPondsSensors`. Tạo khóa mới cho mỗi
+thao tác, dùng lại khóa và nội dung cũ nếu thử lại sau lỗi mạng.
+
+Sau khi khóa ao và kiểm tra chủ sở hữu, service tra khóa theo người dùng, ao
+và kênh. Flyway V4 tạo `sensor_patch_results` để lưu yêu cầu đã chuẩn hóa và
+kết quả thành công cùng giao dịch với cấu hình và Outbox. Cùng khóa nhưng
+khác nội dung trả 409 IDEMPOTENCY_KEY_REUSED. Gửi lại đúng yêu cầu trả kết
+quả ban đầu. Dùng GET để đọc trạng thái mới nhất nếu đã có thay đổi khác.
+Bản ghi được giữ đến khi xóa ao.
+
 Kênh hỗ trợ gồm PH, TEMP, TDS và LEVEL. Trường bị bỏ qua giữ giá trị cũ.
 
 | Thao tác | JSON | Kết quả |
@@ -40,5 +52,16 @@ HTTP 204 khi lưu. Gửi [] để xóa bố cục. Tọa độ nguyên không â
 nguyên dương. Trùng id trong ao, thẻ chồng lấn hoặc dữ liệu sai trả 422.
 GET /ponds/{pondId} trả sensors và layout. Kiểm tra bằng cách lưu hai bố cục
 khác nhau, xóa một bố cục rồi đọc lại cả hai ao. Tài khoản CUSTOMER khác
-chủ ao phải nhận 403 khi truy cập hoặc sửa ao. Sau khi cập nhật hợp đồng,
-OOP-45 chạy npm run gen:api tại web để nhận trường confirmSafetyProfileChange.
+chủ ao phải nhận 403 khi truy cập hoặc sửa ao.
+
+## Kiểm thử gửi lại sau khi trạng thái đã đổi
+
+1. Chọn ao thử đã gắn bo và đang bật PH. Ghi lại số sự kiện của ao trước khi thử.
+2. Tắt PH có xác nhận bằng UUID A, bật lại bằng UUID B rồi gửi lại đúng A.
+3. Cả ba PATCH trả 200. Phản hồi cuối có isSamplingEnabled=false vì đó là kết quả A.
+   GET ao phải trả PH đang bật. Outbox chỉ tăng hai SensorMaskChanged (false, true),
+   một SENSOR_DISABLED và hai SAFETY_PROFILE_CHANGED trong các sự kiện audit.
+4. Thử lại A sau restart, số sự kiện phải giữ nguyên. Dùng A để bật PH phải trả 409.
+   Dùng tài khoản khác thử lại A trên ao này phải trả 403.
+5. Gửi đồng thời nhiều bản sao của cùng một thao tác tắt với UUID mới và kiểm tra
+   chỉ có một sự kiện tắt. Bật lại bằng UUID mới sau khi thử.

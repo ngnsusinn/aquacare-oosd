@@ -2,6 +2,7 @@ package com.aquacare.pondconfig.api;
 
 import com.aquacare.pondconfig.application.CreatePondCommand;
 import com.aquacare.pondconfig.application.PondService;
+import com.aquacare.pondconfig.application.SensorPatchResult;
 import com.aquacare.pondconfig.application.UpdatePondCommand;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -122,10 +124,15 @@ public class PondController {
   @PatchMapping(path = "/{pondId}/sensors/{channel}", consumes = MediaType.APPLICATION_JSON_VALUE)
   public SensorChannelConfigResponse patchSensor(
       @AuthenticationPrincipal Jwt jwt, @PathVariable("pondId") UUID pondId,
-      @PathVariable("channel") String channel, @RequestBody JsonNode body) {
+      @PathVariable("channel") String channel,
+      @RequestHeader(value = "Idempotency-Key", required = false) String key,
+      @RequestBody JsonNode body) {
     UUID actor = userResolver.requireUserId(jwt);
-    return pondMapper.toSensorResponse(
-        pondService.changeSensor(pondId, actor, requestParser.parseSensor(channel, body)));
+    SensorPatchResult result =
+        pondService.changeSensor(pondId, actor, requestParser.parseSensor(channel, body), key);
+    return new SensorChannelConfigResponse(
+        result.channel(), result.hidden(), result.enabled(), result.status(),
+        new ThresholdRuleResponse(result.min(), result.max(), result.holdSeconds()));
   }
 
   @PutMapping(path = "/{pondId}/layout", consumes = MediaType.APPLICATION_JSON_VALUE)

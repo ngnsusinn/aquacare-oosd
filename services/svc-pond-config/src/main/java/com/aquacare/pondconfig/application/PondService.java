@@ -14,6 +14,7 @@ import com.aquacare.pondconfig.infrastructure.MacProjection;
 import com.aquacare.pondconfig.infrastructure.MacProjectionRepository;
 import com.aquacare.pondconfig.infrastructure.OutboxPublisher;
 import com.aquacare.pondconfig.infrastructure.SensorChannelConfigRepository;
+import com.aquacare.pondconfig.infrastructure.SensorPatchRepository;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -43,7 +44,10 @@ public class PondService {
 
   private final DashboardRepository dashboards;
 
+  private final SensorPatchRepository patches;
+
   public PondService(
+      SensorPatchRepository patches,
       DashboardRepository dashboards,
       PondRepository pondRepository,
       SensorChannelConfigRepository sensorConfigRepository,
@@ -51,6 +55,7 @@ public class PondService {
       MacProjectionRepository macProjectionRepository,
       PondProfileFactory pondProfileFactory,
       OutboxPublisher outboxPublisher) {
+    this.patches = patches;
     this.dashboards = dashboards;
     this.pondRepository = pondRepository;
     this.sensorConfigRepository = sensorConfigRepository;
@@ -260,9 +265,15 @@ public class PondService {
   }
 
   @Transactional
-  public SensorChannelConfig changeSensor(UUID pondId, UUID actor, SensorChange change) {
+  public SensorPatchResult changeSensor(
+      UUID pondId, UUID actor, SensorChange change, String rawKey) {
     // Serialize with concurrent patches and MAC changes before reading the current flags.
     Pond pond = requireOwnedPondForUpdate(pondId, actor);
+    UUID key = requirePatchKey(rawKey);
+    var previous = patches.find(actor, pondId, key, change);
+    if (previous.isPresent()) {
+      return previous.get();
+    }
     SensorChannelConfig sensor = sensorConfigRepository.findByPondId(pondId).stream()
         .filter(row -> row.getChannelCode() == change.channel())
         .findFirst()
@@ -283,6 +294,16 @@ public class PondService {
     if (change.hidden() != null && change.hidden() != sensor.isHidden()) {
       sensor.changeVisibility(change.hidden(), now);
     }
-    return sensor;
+    SensorPatchResult result = SensorPatchResult.from(sensor);
+    patches.save(actor, pondId, key, change, result);
+    return result;
+  }
+
+  private UUID requirePatchKey(String value) {
+    if (value == null || !value.matches(
+        "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) {
+      throw new PondValidationException("Idempotency-Key phải là UUID.");
+    }
+    return UUID.fromString(value);
   }
 }

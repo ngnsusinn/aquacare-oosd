@@ -40,6 +40,12 @@ export interface PatchPondsSensorsRequest {
      */
     isSamplingEnabled?: boolean;
     /**
+     * Phải là true khi tắt PH hoặc TEMP. Không tự thay đổi trạng thái kênh.
+     * @type {boolean}
+     * @memberof PatchPondsSensorsRequest
+     */
+    confirmSafetyProfileChange?: boolean;
+    /**
      * 
      * @type {ThresholdRule}
      * @memberof PatchPondsSensorsRequest
@@ -84,6 +90,7 @@ export function PatchPondsSensorsRequestFromJSONTyped(json: any, ignoreDiscrimin
         
         'isHidden': json['isHidden'] == null ? undefined : json['isHidden'],
         'isSamplingEnabled': json['isSamplingEnabled'] == null ? undefined : json['isSamplingEnabled'],
+        'confirmSafetyProfileChange': json['confirmSafetyProfileChange'] == null ? undefined : json['confirmSafetyProfileChange'],
         'threshold': json['threshold'] == null ? undefined : ThresholdRuleFromJSON(json['threshold']),
         'notifyChannels': json['notifyChannels'] == null ? undefined : json['notifyChannels'],
     };
@@ -102,6 +109,7 @@ export function PatchPondsSensorsRequestToJSONTyped(value?: PatchPondsSensorsReq
         
         'isHidden': value['isHidden'],
         'isSamplingEnabled': value['isSamplingEnabled'],
+        'confirmSafetyProfileChange': value['confirmSafetyProfileChange'],
         'threshold': ThresholdRuleToJSON(value['threshold']),
         'notifyChannels': value['notifyChannels'],
     };

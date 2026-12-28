@@ -408,12 +408,16 @@ paths:
         schema: { $ref: '#/components/schemas/SensorChannel' }
     patch:
       operationId: patchPondsSensors
+      parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
       tags: [pond-config]
       x-service: svc-pond-config
       summary: Hide / Disable kênh và cài ngưỡng (FR-POND-003, FR-POND-004)
-      description: |
+      description: |-
         Chỉ phát SensorMaskChanged khi isSamplingEnabled đổi giá trị. Cần có bo khi đổi lấy mẫu.
-        Gửi lại trạng thái hiện tại không tạo thêm sự kiện.
+        Mỗi thao tác dùng Idempotency-Key UUID mới. Khi thử lại, giữ nguyên khóa và nội dung.
+        Trong phạm vi người dùng, ao và kênh, yêu cầu thành công được lưu cùng giao dịch.
+        Gửi lại trả kết quả ban đầu, không áp dụng lại thay đổi. Dùng GET để đọc trạng thái mới nhất.
+        Dùng lại khóa với nội dung khác trả 409 IDEMPOTENCY_KEY_REUSED.
         `isHidden` chỉ đổi giao diện. Thay đổi lấy mẫu phát `SensorMaskChanged`
         để `svc-iot-device` gửi lệnh `SET_MASK` xuống STM32. Đổi `threshold` phát `ThresholdUpdated`.
       requestBody:
@@ -442,8 +446,8 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: 'Thiếu xác nhận tắt PH/TEMP hoặc ao chưa gắn bo khi đổi lấy mẫu' }
-        '422': { description: Kênh hoặc dữ liệu cập nhật không hợp lệ }
+        '409': { description: 'Thiếu xác nhận tắt PH/TEMP, chưa gắn bo hoặc trùng khóa với nội dung khác' }
+        '422': { description: 'Thiếu hoặc sai UUID Idempotency-Key, kênh hoặc nội dung không hợp lệ' }
 
   /ponds/{pondId}/telemetry:
     parameters: [ { $ref: '#/components/parameters/PondId' } ]
