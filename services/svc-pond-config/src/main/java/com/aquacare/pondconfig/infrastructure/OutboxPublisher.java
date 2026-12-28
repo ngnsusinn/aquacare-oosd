@@ -1,6 +1,7 @@
 package com.aquacare.pondconfig.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
+import com.aquacare.pondconfig.domain.SensorChannel;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -124,6 +125,12 @@ public class OutboxPublisher {
     detail.put("pondId", pondId.toString());
     detail.put("deviceMac", deviceMac);
     detail.put("source", source);
+    writeAudit(pondId, actorUserId, actionCode, correlationId, occurredAt, eventId, detail);
+  }
+
+  private void writeAudit(
+      UUID pondId, UUID actorUserId, String actionCode, String correlationId,
+      Instant occurredAt, UUID eventId, Map<String, Object> detail) {
 
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("eventId", eventId.toString());
@@ -189,5 +196,30 @@ public class OutboxPublisher {
     } catch (JsonProcessingException ex) {
       throw new IllegalStateException("Failed to serialize outbox event payload", ex);
     }
+  }
+
+  public void appendSensorChange(
+      UUID pondId, String mac, UUID actor, SensorChannel channel, boolean enabled, Instant now) {
+    String correlation = resolveCorrelationId();
+    UUID id = UUID.randomUUID();
+    Map<String, Object> detail = Map.of(
+        "pondId", pondId.toString(), "deviceMac", mac,
+        "channel", channel.name(), "samplingEnabled", enabled);
+    Map<String, Object> payload = new LinkedHashMap<>(detail);
+    payload.put("eventId", id.toString());
+    payload.put("eventType", "SensorMaskChanged");
+    payload.put("occurredAt", now.toString());
+    payload.put("correlationId", correlation);
+    saveOutboxRecord(id, pondId, "SensorMaskChanged", "pond.sensor-mask.changed",
+        correlation, serializeJson(payload), now);
+    if (!enabled) {
+      writeAudit(pondId, actor, "SENSOR_DISABLED", correlation, now, UUID.randomUUID(), detail);
+    }
+    if (channel == SensorChannel.PH || channel == SensorChannel.TEMP) {
+      Map<String, Object> audit = new LinkedHashMap<>(detail);
+      audit.put("confirmedDisable", !enabled);
+      writeAudit(pondId, actor, "SAFETY_PROFILE_CHANGED", correlation, now, UUID.randomUUID(), audit);
+    }
+    scheduleRelayAfterCommit();
   }
 }

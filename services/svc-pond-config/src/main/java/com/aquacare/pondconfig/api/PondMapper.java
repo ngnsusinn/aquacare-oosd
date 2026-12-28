@@ -12,8 +12,6 @@ import org.springframework.stereotype.Component;
  *
  * <p>Deferred placeholders (owned by subsequent sprint tasks):
  * <ul>
- *   <li>Dashboard widget {@code layout}: returns empty placeholder until Sprint 3 FR-POND-002
- *       ({@code PUT /api/v1/ponds/{pondId}/layout}).
  *   <li>Relay schedules ({@code actuator_configs}): persisted with defaults here; exposed via
  *       {@code GET/PUT /api/v1/ponds/{pondId}/relay-schedules/{relay}} in Sprint 3/4.
  *   <li>Raw {@code cameraStreamUrl}: intentionally omitted per OOP-25; short-lived viewing tokens
@@ -23,7 +21,6 @@ import org.springframework.stereotype.Component;
 @Component
 public class PondMapper {
 
-  private static final List<WidgetCardResponse> EMPTY_WIDGET_LAYOUT_PLACEHOLDER = List.of();
 
   public PondResponse toResponse(PondDetails details) {
     Pond pond = details.pond();
@@ -35,10 +32,13 @@ public class PondMapper {
         pond.getPondType(),
         pond.getDeviceMac(),
         sensors,
-        EMPTY_WIDGET_LAYOUT_PLACEHOLDER);
+        details.layout().stream()
+            .map(c -> new WidgetCardResponse(
+                c.id(), c.widgetType(), c.targetCode(), c.x(), c.y(), c.w(), c.h()))
+            .toList());
   }
 
-  private SensorChannelConfigResponse toSensorResponse(SensorChannelConfig config) {
+  public SensorChannelConfigResponse toSensorResponse(SensorChannelConfig config) {
     ThresholdRule rule = config.getThreshold();
     return new SensorChannelConfigResponse(
         config.getChannelCode(),

@@ -118,4 +118,21 @@ public class PondController {
     UUID ownerUserId = userResolver.requireUserId(jwt);
     pondService.unbindMac(pondId, ownerUserId);
   }
+
+  @PatchMapping(path = "/{pondId}/sensors/{channel}", consumes = MediaType.APPLICATION_JSON_VALUE)
+  public SensorChannelConfigResponse patchSensor(
+      @AuthenticationPrincipal Jwt jwt, @PathVariable("pondId") UUID pondId,
+      @PathVariable("channel") String channel, @RequestBody JsonNode body) {
+    UUID actor = userResolver.requireUserId(jwt);
+    return pondMapper.toSensorResponse(
+        pondService.changeSensor(pondId, actor, requestParser.parseSensor(channel, body)));
+  }
+
+  @PutMapping(path = "/{pondId}/layout", consumes = MediaType.APPLICATION_JSON_VALUE)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void replaceLayout(
+      @AuthenticationPrincipal Jwt jwt, @PathVariable("pondId") UUID pondId,
+      @RequestBody JsonNode body) {
+    pondService.replaceLayout(pondId, userResolver.requireUserId(jwt), requestParser.parseLayout(body));
+  }
 }

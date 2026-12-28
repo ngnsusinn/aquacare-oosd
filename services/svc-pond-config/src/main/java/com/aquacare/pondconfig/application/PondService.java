@@ -1,12 +1,15 @@
 package com.aquacare.pondconfig.application;
 
+import com.aquacare.pondconfig.domain.DashboardLayout;
 import com.aquacare.pondconfig.domain.MacAddress;
 import com.aquacare.pondconfig.domain.Pond;
 import com.aquacare.pondconfig.domain.PondProfileFactory;
 import com.aquacare.pondconfig.domain.PondProvisioningBundle;
 import com.aquacare.pondconfig.domain.PondRepository;
 import com.aquacare.pondconfig.domain.SensorChannelConfig;
+import com.aquacare.pondconfig.domain.WidgetCard;
 import com.aquacare.pondconfig.infrastructure.ActuatorConfigRepository;
+import com.aquacare.pondconfig.infrastructure.DashboardRepository;
 import com.aquacare.pondconfig.infrastructure.MacProjection;
 import com.aquacare.pondconfig.infrastructure.MacProjectionRepository;
 import com.aquacare.pondconfig.infrastructure.OutboxPublisher;
@@ -38,13 +41,17 @@ public class PondService {
   private final PondProfileFactory pondProfileFactory;
   private final OutboxPublisher outboxPublisher;
 
+  private final DashboardRepository dashboards;
+
   public PondService(
+      DashboardRepository dashboards,
       PondRepository pondRepository,
       SensorChannelConfigRepository sensorConfigRepository,
       ActuatorConfigRepository actuatorConfigRepository,
       MacProjectionRepository macProjectionRepository,
       PondProfileFactory pondProfileFactory,
       OutboxPublisher outboxPublisher) {
+    this.dashboards = dashboards;
     this.pondRepository = pondRepository;
     this.sensorConfigRepository = sensorConfigRepository;
     this.actuatorConfigRepository = actuatorConfigRepository;
@@ -64,18 +71,22 @@ public class PondService {
         sensorConfigRepository.findByPondIdIn(pondIds).stream()
             .collect(Collectors.groupingBy(SensorChannelConfig::getPondId));
 
+    Map<UUID, List<WidgetCard>> layouts =
+        dashboards.findAllById(pondIds).stream()
+            .collect(Collectors.toMap(DashboardLayout::getPondId, DashboardLayout::getCards));
     return ponds.stream()
         .map(
             pond ->
                 new PondDetails(
-                    pond, sortSensors(sensorsByPond.getOrDefault(pond.getId(), List.of()))))
+                    pond, sortSensors(sensorsByPond.getOrDefault(pond.getId(), List.of())),
+                    layouts.getOrDefault(pond.getId(), List.of())))
         .toList();
   }
 
   @Transactional(readOnly = true)
   public PondDetails getPond(UUID pondId, UUID ownerUserId) {
     Pond pond = requireOwnedPondReadOnly(pondId, ownerUserId);
-    return new PondDetails(pond, loadSortedSensors(pond.getId()));
+    return new PondDetails(pond, loadSortedSensors(pond.getId()), layout(pondId));
   }
 
   @Transactional
@@ -103,7 +114,7 @@ public class PondService {
     actuatorConfigRepository.saveAll(bundle.actuators());
     outboxPublisher.appendMacBound(savedPond.getId(), deviceMac, ownerUserId, "POND_CREATED", now);
 
-    return new PondDetails(savedPond, sortSensors(bundle.sensors()));
+    return new PondDetails(savedPond, sortSensors(bundle.sensors()), List.of());
   }
 
   @Transactional
@@ -116,7 +127,7 @@ public class PondService {
         command.cameraStreamUrl(),
         Instant.now());
     Pond savedPond = pondRepository.saveAndFlush(pond);
-    return new PondDetails(savedPond, loadSortedSensors(savedPond.getId()));
+    return new PondDetails(savedPond, loadSortedSensors(savedPond.getId()), layout(pondId));
   }
 
   @Transactional
@@ -236,5 +247,42 @@ public class PondService {
 
   private List<SensorChannelConfig> sortSensors(List<SensorChannelConfig> sensors) {
     return sensors.stream().sorted(CHANNEL_ORDER).toList();
+  }
+
+  private List<WidgetCard> layout(UUID pondId) {
+    return dashboards.findById(pondId).map(DashboardLayout::getCards).orElse(List.of());
+  }
+
+  @Transactional
+  public void replaceLayout(UUID pondId, UUID actor, List<WidgetCard> cards) {
+    requireOwnedPondForUpdate(pondId, actor);
+    dashboards.save(new DashboardLayout(pondId, cards));
+  }
+
+  @Transactional
+  public SensorChannelConfig changeSensor(UUID pondId, UUID actor, SensorChange change) {
+    // Serialize with concurrent patches and MAC changes before reading the current flags.
+    Pond pond = requireOwnedPondForUpdate(pondId, actor);
+    SensorChannelConfig sensor = sensorConfigRepository.findByPondId(pondId).stream()
+        .filter(row -> row.getChannelCode() == change.channel())
+        .findFirst()
+        .orElseThrow(() -> new PondValidationException("Ao chưa có cấu hình kênh này."));
+    Instant now = Instant.now();
+    if (change.enabled() != null && change.enabled() != sensor.isSamplingEnabled()) {
+      if (!change.enabled() && change.affectsSafety() && !change.confirmed()) {
+        throw new SensorConflictException(
+            "SAFETY_CONFIRMATION_REQUIRED", "Cần xác nhận thay đổi hồ sơ an toàn cho ăn.");
+      }
+      if (pond.getDeviceMac() == null) {
+        throw new SensorConflictException("NO_BOUND_DEVICE", "Hãy gắn bo trước khi đổi lấy mẫu.");
+      }
+      sensor.changeSampling(change.enabled(), now);
+      outboxPublisher.appendSensorChange(
+          pondId, pond.getDeviceMac(), actor, change.channel(), change.enabled(), now);
+    }
+    if (change.hidden() != null && change.hidden() != sensor.isHidden()) {
+      sensor.changeVisibility(change.hidden(), now);
+    }
+    return sensor;
   }
 }

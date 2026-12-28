@@ -3,14 +3,21 @@ package com.aquacare.pondconfig.api;
 import com.aquacare.pondconfig.application.CreatePondCommand;
 import com.aquacare.pondconfig.application.InvalidMacException;
 import com.aquacare.pondconfig.application.PondValidationException;
+import com.aquacare.pondconfig.application.SensorChange;
 import com.aquacare.pondconfig.application.UpdatePondCommand;
 import com.aquacare.pondconfig.domain.MacAddress;
 import com.aquacare.pondconfig.domain.PondType;
+import com.aquacare.pondconfig.domain.SensorChannel;
+import com.aquacare.pondconfig.domain.WidgetCard;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import org.springframework.stereotype.Component;
 
 /**
@@ -141,5 +148,71 @@ public class PondRequestParser {
       throw new PondValidationException(
           "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
     }
+  }
+
+  public SensorChange parseSensor(String code, JsonNode body) {
+    requireJsonObject(body);
+    Set<String> flags = Set.of("isHidden", "isSamplingEnabled", "confirmSafetyProfileChange");
+    for (Iterator<String> it = body.fieldNames(); it.hasNext(); ) {
+      String field = it.next();
+      if (!flags.contains(field) || !body.get(field).isBoolean()) {
+        throw new PondValidationException("Trường không hỗ trợ hoặc sai kiểu boolean: " + field);
+      }
+    }
+    if (!body.has("isHidden") && !body.has("isSamplingEnabled")) {
+      throw new PondValidationException("Cần chọn trạng thái hiển thị hoặc lấy mẫu.");
+    }
+    try {
+      return new SensorChange(
+          SensorChannel.valueOf(code),
+          body.has("isHidden") ? body.get("isHidden").booleanValue() : null,
+          body.has("isSamplingEnabled") ? body.get("isSamplingEnabled").booleanValue() : null,
+          body.path("confirmSafetyProfileChange").asBoolean(false));
+    } catch (IllegalArgumentException ex) {
+      throw new PondValidationException("Kênh cảm biến không hợp lệ.");
+    }
+  }
+
+  public List<WidgetCard> parseLayout(JsonNode body) {
+    if (!body.isArray()) {
+      throw new PondValidationException("Bố cục phải là danh sách thẻ.");
+    }
+    List<WidgetCard> cards = new ArrayList<>();
+    Set<UUID> ids = new HashSet<>();
+    for (JsonNode item : body) {
+      String type = item.path("widgetType").textValue();
+      String target = item.path("targetCode").textValue();
+      if (type == null || type.isBlank() || (item.has("targetCode") && target == null)) {
+        throw new PondValidationException("Loại thẻ hoặc mã đích không hợp lệ.");
+      }
+      UUID id = null;
+      if (item.has("id")) {
+        String raw = item.get("id").asText();
+        try {
+          id = UUID.fromString(raw);
+        } catch (IllegalArgumentException ex) {
+          throw new PondValidationException("Mã thẻ phải là UUID.");
+        }
+        if (!id.toString().equalsIgnoreCase(raw) || !ids.add(id)) {
+          throw new PondValidationException("Mã thẻ sai định dạng hoặc bị trùng.");
+        }
+      }
+      WidgetCard card = new WidgetCard(id, type, target,
+          dimension(item, "x", 0), dimension(item, "y", 0),
+          dimension(item, "w", 1), dimension(item, "h", 1));
+      if (cards.stream().anyMatch(card::overlaps)) {
+        throw new PondValidationException("Các thẻ không được chồng lấn.");
+      }
+      cards.add(card);
+    }
+    return cards;
+  }
+
+  private int dimension(JsonNode item, String field, int minimum) {
+    JsonNode value = item.path(field);
+    if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < minimum) {
+      throw new PondValidationException("Vị trí hoặc kích thước thẻ không hợp lệ: " + field);
+    }
+    return value.intValue();
   }
 }
