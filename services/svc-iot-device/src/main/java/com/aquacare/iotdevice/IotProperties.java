@@ -3,6 +3,8 @@ package com.aquacare.iotdevice;
 import java.time.Duration;
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.util.Assert;
 
 /**
@@ -23,10 +25,44 @@ public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
     }
   }
 
-  public record Ws(List<String> allowedOriginPatterns) {
+  public record Ws(
+      List<String> allowedOriginPatterns,
+      @DefaultValue("25000") long keepaliveIntervalMs,
+      @DefaultValue("5000") long keepaliveCheckIntervalMs) {
+
+    public static final long DEFAULT_KEEPALIVE_INTERVAL_MS = 25_000L;
+    public static final long DEFAULT_KEEPALIVE_CHECK_INTERVAL_MS = 5_000L;
+    public static final long MAX_KEEPALIVE_INTERVAL_MS = 59_999L;
+
+    @ConstructorBinding
     public Ws {
       allowedOriginPatterns =
           allowedOriginPatterns == null ? List.of() : List.copyOf(allowedOriginPatterns);
+      Assert.isTrue(
+          keepaliveIntervalMs > 0L && keepaliveIntervalMs <= MAX_KEEPALIVE_INTERVAL_MS,
+          "aquacare.ws.keepalive-interval-ms must be > 0 and < 60000");
+      Assert.isTrue(
+          keepaliveCheckIntervalMs > 0L,
+          "aquacare.ws.keepalive-check-interval-ms must be > 0");
+    }
+
+    public Ws(List<String> allowedOriginPatterns) {
+      this(
+          allowedOriginPatterns,
+          DEFAULT_KEEPALIVE_INTERVAL_MS,
+          DEFAULT_KEEPALIVE_CHECK_INTERVAL_MS);
+    }
+
+    public Ws(List<String> allowedOriginPatterns, long keepaliveIntervalMs) {
+      this(allowedOriginPatterns, keepaliveIntervalMs, DEFAULT_KEEPALIVE_CHECK_INTERVAL_MS);
+    }
+
+    public Duration keepaliveInterval() {
+      return Duration.ofMillis(keepaliveIntervalMs);
+    }
+
+    public Duration keepaliveCheckInterval() {
+      return Duration.ofMillis(keepaliveCheckIntervalMs);
     }
   }
 
