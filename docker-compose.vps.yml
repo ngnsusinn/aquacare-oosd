@@ -19,7 +19,6 @@
 # =============================================================================
 
 x-vps-java-hardening: &vps-java-hardening
-  ports: !reset []
   healthcheck:
     start_period: 90s
     retries: 10
@@ -27,7 +26,6 @@ x-vps-java-hardening: &vps-java-hardening
     - ${VPS_SECRETS_DIR:-/etc/aquacare/secrets}/jwt/jwt-public.pem:/run/secrets/jwt-public.pem:ro
 
 x-vps-python-hardening: &vps-python-hardening
-  ports: !reset []
   environment:
     JWT_PUBLIC_KEY: ""
     JWT_PUBLIC_KEY_LOCATION: file:/run/secrets/jwt-public.pem
@@ -145,6 +143,7 @@ services:
   svc-pond-config:
     <<: *vps-java-hardening
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-svc-pond-config:${IMAGE_TAG:-latest}
+    ports: !reset []
     environment:
       FLYWAY_ENABLED: "false"
       FLYWAY_URL: !reset null
@@ -156,6 +155,7 @@ services:
   svc-iot-device:
     <<: *vps-java-hardening
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-svc-iot-device:${IMAGE_TAG:-latest}
+    ports: !reset []
     environment:
       FLYWAY_ENABLED: "false"
       FLYWAY_URL: !reset null
@@ -168,6 +168,7 @@ services:
   svc-commerce-ops:
     <<: *vps-java-hardening
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-svc-commerce-ops:${IMAGE_TAG:-latest}
+    ports: !reset []
     environment:
       FLYWAY_ENABLED: "false"
       FLYWAY_URL: !reset null
@@ -179,6 +180,7 @@ services:
   svc-notification:
     <<: *vps-java-hardening
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-svc-notification:${IMAGE_TAG:-latest}
+    ports: !reset []
     environment:
       FLYWAY_ENABLED: "false"
       FLYWAY_URL: !reset null
@@ -191,7 +193,9 @@ services:
   svc-feeding-vision:
     <<: *vps-python-hardening
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-svc-feeding-vision:${IMAGE_TAG:-latest}
+    ports: !reset []
 
   svc-ai-rag:
     <<: *vps-python-hardening
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-svc-ai-rag:${IMAGE_TAG:-latest}
+    ports: !reset []
