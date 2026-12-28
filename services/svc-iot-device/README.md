@@ -1,4 +1,4 @@
-# svc-iot-device (OOP-7, OOP-29)
+# svc-iot-device (OOP-7, OOP-29, OOP-38)
 
 Cửa ngõ duy nhất giữa hệ thống và bo mạch IoT (`iot_device_schema`).
 
@@ -18,9 +18,11 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
    - Không gọi trực tiếp CSDL của `svc-pond-config`; lưu bản sao trạng thái tại `iot_device_schema.device_runtime_states` và chống trùng lặp lũy đẳng theo `eventId` trên `iot_device_schema.processed_events`.
    - Đổi ao của một MAC có hiệu lực ngay với số đo mới mà không cần khởi động lại service; MAC chưa gắn ao sẽ bỏ qua telemetry và không tạo dòng `telemetry_logs`.
    - Khi `MacUnbound` mới hơn tới trước `MacBound` cũ hơn (do 2 queue chạy song song), dịch vụ ghi nhận mốc `binding_updated_at` kèm `logical_pond_id = NULL` để chặn `MacBound` cũ gắn lại MAC vào ao đã gỡ.
-2. **Thu nhận Telemetry (OOP-7):**
-   - Subscribe `aquacare/nodes/+/telemetry` (QoS 1), kiểm tra payload `MqttTelemetry`.
-   - Lưu từng kênh `PH`, `TDS`, `TEMP`, `LEVEL` vào `telemetry_logs` với khóa lũy đẳng `{mac}:{seq}:{channel_code}`, đẩy WebSocket `type: "telemetry"` và phát `TelemetryIngested`.
+2. **Thu nhận Telemetry & lịch sử số đo (OOP-7, OOP-38):**
+   - Subscribe `aquacare/nodes/+/telemetry` (QoS 1), kiểm tra payload `MqttTelemetry`. Kênh lạ ngoài `PH`, `TDS`, `TEMP`, `LEVEL` bị bỏ qua; `faults` chỉ nhận khóa thuộc 4 kênh với mã lỗi không rỗng, tối đa 64 ký tự.
+   - Nếu một kênh vừa có số đo vừa có mã lỗi, mã lỗi thắng: `measured_value = NULL`, `fault_code = <mã lỗi>` (FR-MON-001); `readings.<kênh> = null` cũng được chấp nhận khi kênh đó có mã lỗi trong `faults`. Gói chỉ có `faults` vẫn được lưu và đẩy WebSocket, nhưng không phát `TelemetryIngested`.
+   - Lưu từng kênh vào `telemetry_logs` với khóa lũy đẳng `{mac}:{seq}:{channel_code}`, đẩy WebSocket `type: "telemetry"` kèm `isOfflineSynced: false` và `faults` (nếu có). `TelemetryIngested` chỉ phát khi gói có ít nhất một kênh số đo hợp lệ.
+   - Cung cấp `GET /api/v1/ponds/{pondId}/telemetry` để đọc lịch sử số đo (xem mục riêng bên dưới).
 3. **Giám sát Heartbeat & Phát hiện Offline trong 90 giây (FR-DEV-002, NFR-REL-003):**
    - Subscribe `aquacare/nodes/+/heartbeat` (QoS 0), kiểm tra payload `MqttHeartbeat` (`uptimeSec`, `fwVersion`, `rssi`).
    - Lưu `last_heartbeat_at`, `current_fw_version`, `last_uptime_sec`, `last_rssi` và chuyển `is_online = true`.
@@ -29,11 +31,30 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
 4. **Cung cấp trạng thái kết nối cho Web (FR-MON-001):**
    - **WebSocket `/ws/v1/ponds/{pondId}/live`:** ngay sau bản tin `auth` hợp lệ, gửi ảnh chụp `type: "device_status"` (`ONLINE` / `OFFLINE` / `UNBOUND`), và tiếp tục đẩy mỗi khi nhận heartbeat, phát hiện Offline hoặc đổi liên kết MAC.
 
+## API lịch sử số đo (OOP-38 / LOI-02-02)
+
+`GET /api/v1/ponds/{pondId}/telemetry?channel={PH|TDS|TEMP|LEVEL}&from={ISO-8601}&to={ISO-8601}`
+
+- `from`, `to` bắt buộc, có múi giờ (`Z` hoặc `±HH:mm`), năm `1970..9999`; biên truy vấn đóng `[from, to]`.
+- `from >= to` trả `422 INVALID_TIME_RANGE`; khoảng `> 366 ngày` trả `422 TIME_RANGE_TOO_LARGE`; thiếu/sai `channel`, `from`, `to` trả `422 VALIDATION_ERROR`.
+- Không phải chủ ao, hoặc `pondId` không tồn tại/sai UUID, trả `403 FORBIDDEN` (fail-closed từ OOP-27). Ao hợp lệ chưa có mẫu trả `200 []`; kênh đã tắt vẫn trả lịch sử cũ (hoặc `[]`), không trả `409`.
+- Mỗi phần tử luôn có 4 khóa `recordedAt`, `value`, `isOfflineSynced`, `faultCode`; `value` là `null` khi mẫu chỉ báo lỗi đầu dò.
+- Chính sách gộp mẫu:
+  - `<= 1h`: thô nếu `<= 1000` mẫu, ngược lại bucket bội 60 giây (tối thiểu 60 giây).
+  - `1h..24h`: thô nếu `<= 1000` mẫu, ngược lại bucket 5 phút (tối đa 289 điểm).
+  - `24h..7d`: bucket 30 phút; `7d..30d`: bucket 2 giờ; `> 30d`: bucket bội 1 giờ để tối đa 360 điểm.
+  - Khi gộp: `value` là trung bình các mẫu không lỗi, `isOfflineSynced` là OR của bucket, `faultCode` là mã lỗi mới nhất.
+- Migration `V3__add_telemetry_fault_code.sql` cho phép `measured_value NULL`, thêm `fault_code VARCHAR(64)` và covering index `(logical_pond_id, channel_code, recorded_at DESC) INCLUDE (measured_value, is_offline_synced, fault_code)`.
+
+## Giữ kết nối WebSocket qua Kong (OOP-38 / TON-02-07)
+
+`WsKeepaliveScheduler` kiểm tra định kỳ (mặc định 5 giây); nếu hàng đợi gửi của một phiên rỗng và phiên đã im lặng ít nhất `WS_KEEPALIVE_INTERVAL_MS` (mặc định 25 giây), `LiveTelemetryHub` xếp RFC 6455 `PingMessage` vào đúng executor đơn luồng của phiên đó. Nhờ vậy kết nối vẫn có khung server → client dưới 30 giây, không bị Kong (`read_timeout: 60000`) cắt khi bo mạch Offline quá 60 giây.
+
 ## Chạy trên máy cá nhân
 
 Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
 Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
-Flyway quản lý migration `V1__create_telemetry_logs.sql` và `V2__create_device_runtime_states.sql`.
+Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql` và `V3__add_telemetry_fault_code.sql`.
 
 Từ thư mục gốc của repo, chạy:
 
@@ -50,6 +71,8 @@ Kiểm tra `http://localhost:8083/health/ready`.
 | `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` | `localhost`, `5672`, `guest`, `guest`, `/` |
 | `MQTT_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` | `tcp://localhost:1883`, `svc-iot-device`, bắt buộc, `svc-iot-device` |
 | `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:5173,http://127.0.0.1:5173` |
+| `WS_KEEPALIVE_INTERVAL_MS` | `25000` (phải `> 0` và `< 60000`) |
+| `WS_KEEPALIVE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`) |
 | `HEARTBEAT_OFFLINE_TIMEOUT_SECONDS` | `90` (phải `> 0`) |
 | `HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`) |
 | `HEARTBEAT_REBOOT_TOLERANCE_SECONDS` | `5` (phải `>= 0`) |
@@ -59,9 +82,24 @@ Kiểm tra `http://localhost:8083/health/ready`.
 
 ## Định dạng bản tin WebSocket `/ws/v1/ponds/{pondId}/live`
 
+Hợp đồng chính thức của kênh WebSocket (server `ws-gateway`, các bản tin `WsAuthRequest`, `WsTelemetry`, `WsDeviceStatus`, mã đóng và Ping keepalive) nằm tại [`contracts/asyncapi.yaml`](../../contracts/asyncapi.yaml), kênh `/ws/v1/ponds/{pondId}/live`. Phần dưới tóm tắt các điểm chính.
+
 Sau khi client gửi `{"type":"auth","token":"<JWT>"}`:
 
-- Bản tin số đo (`type: "telemetry"`): giữ nguyên định dạng OOP-7 (`deviceMac` 12 ký tự hex viết hoa để tương thích OOP-9).
+- Bản tin số đo (`type: "telemetry"`): giữ nguyên `deviceMac` 12 ký tự hex viết hoa để tương thích OOP-9, bổ sung `isOfflineSynced: false` và `faults` (chỉ có khi bản tin có mã lỗi; kênh bị lỗi bị bỏ khỏi `readings`):
+
+```json
+{
+  "type": "telemetry",
+  "pondId": "11111111-1111-4111-8111-111111111111",
+  "deviceMac": "A1B2C3D4E5F6",
+  "seq": 42,
+  "recordedAt": "2026-12-22T01:30:00Z",
+  "isOfflineSynced": false,
+  "readings": { "TDS": 210.0, "TEMP": 27.5, "LEVEL": 80.0 },
+  "faults": { "PH": "PROBE_OPEN" }
+}
+```
 - Bản tin trạng thái kết nối (`type: "device_status"`):
 
 ```json
@@ -109,6 +147,5 @@ Nếu bo mạch chưa gắn ao khi mất kết nối, trường `pondId` đượ
 ## Giới hạn hiện tại
 
 - WebSocket `/ws/v1/ponds/{pondId}/live` đã kiểm tra chữ ký RS256 JWT, `exp`, `iss`, vai trò `CUSTOMER` và quyền sở hữu ao qua `svc-pond-config` (OOP-27).
-- Không mở endpoint REST ngoài hợp đồng `contracts/openapi.yaml` (chỉ cung cấp trạng thái qua WebSocket `device_status` cho tới khi có hợp đồng OpenAPI tương ứng).
 - Sự kiện `DeviceOffline` đã đi qua Transactional Outbox (`iot_device_schema.outbox_events`); sự kiện `TelemetryIngested` vẫn phát trực tiếp trên luồng bất đồng bộ của OOP-7.
-- Định dạng bản tin WebSocket ở trên chưa có trong `contracts/`. Web (OOP-9) cần dùng đúng định dạng này.
+- API lịch sử chỉ đọc `telemetry_logs`; việc ghi nhận đồng bộ bù (`is_offline_synced = true`) và xử lý tắt/mở kênh (`SensorMaskChanged`/`SET_MASK`) thuộc các hạng mục tiếp theo (OOP-41), nên kênh đã tắt vẫn trả lịch sử cũ hoặc `[]`.
