@@ -235,21 +235,21 @@ sudo bash deploy/vps/scripts/deploy.sh --tag v0.3.0-s3-14
 ```
 
 Script tự động thực hiện:
-1. Chạy `validate-env.sh --check-certs` (dừng ngay và in tên biến nếu thiếu/sai/còn mật khẩu mặc định).
-2. Chạy `docker compose pull` kéo toàn bộ 9 image phiên bản `v0.3.0-s3-14` từ GHCR (không build trên VPS).
-3. Khởi động `aquacare-postgres` (mạng nội bộ, không mở `5432`) và đợi `healthy`.
-4. Chạy `migrate.sh` qua container tạm `flyway/flyway:10 --rm` bằng `/etc/aquacare/migration.env`.
+1. Chạy `validate-env.sh --check-certs` trên giá trị thực tế sau khi Docker Compose phân tích (dừng ngay và in tên biến nếu thiếu/sai, còn mật khẩu mặc định kể cả có inline comment, hoặc sai role DB `svc_*`).
+2. Đồng bộ đúng **cùng một Git revision** cho cấu hình Compose/Kong/Mosquitto, SQL Flyway và 9 Docker images (đối chiếu cả Git ref lẫn label OCI `org.opencontainers.image.revision` của image kéo từ GHCR, không build trên VPS).
+3. Đảm bảo `aquacare-postgres` (mạng nội bộ, không mở `5432`) ở trạng thái `healthy`.
+4. Chạy `migrate.sh --validate-only` (read-only) trên SQL của revision đích để **chặn rollback nếu schema CSDL không tương thích**, rồi mới chuyển revision và chạy Flyway migration qua container tạm `flyway/flyway:10 --rm` bằng `/etc/aquacare/migration.env`.
 5. Khởi chạy toàn bộ stack với `up -d --no-build` (Container `web` tự tiêm `https://api.<domain>` vào `/env-config.js`).
-6. Chờ toàn bộ container chuyển sang `(healthy)` và kiểm chứng tự động rằng **không container microservice nào giữ `FLYWAY_USER`/`FLYWAY_PASSWORD` hay `FLYWAY_ENABLED=true`**.
+6. Chờ toàn bộ container chuyển sang `(healthy)`, kiểm chứng không container microservice nào giữ `FLYWAY_USER`/`FLYWAY_PASSWORD` hay sai `DB_USER`, và **chỉ sau khi thành công mới lưu `IMAGE_TAG` mới vào `/etc/aquacare/vps.env`**.
 
-### Bước 5: Cập nhật phiên bản mới hoặc Rollback tức thì
+### Bước 5: Cập nhật phiên bản mới hoặc Rollback đồng bộ revision
 
 ```bash
 cd /opt/aquacare
-# Cập nhật cấu hình/migration từ Git và kéo phiên bản mới nhất từ GHCR
+# Fetch Git mới nhất và đồng bộ cấu hình + SQL + image đúng phiên bản v0.3.1
 sudo bash deploy/vps/scripts/deploy.sh --update --tag v0.3.1
 
-# Rollback tức thì về bản commit/tag trước đó mà không cần build lại
+# Rollback đồng bộ cấu hình, SQL và image về commit/tag trước đó (không dùng --skip-migrate để giữ bước chặn rollback khi schema không tương thích)
 sudo bash deploy/vps/scripts/deploy.sh --tag sha-<7-ky-tu-cu>
 ```
 
@@ -275,7 +275,8 @@ sudo bash deploy/vps/scripts/deploy.sh --tag sha-<7-ky-tu-cu>
    export MQTT_PASSWORD="<mật_khẩu_MAC_lấy_ở_bước_1>"
    python simulator.py --mac A1B2C3D4E5F6 --host mqtt.<domain> --port 8883 --tls
    ```
-4. Xác nhận log hiển thị `Đã kết nối MQTTS (TLS) mqtt.<domain>:8883` và số đo `PH`, `TDS`, `TEMP`, `LEVEL` cập nhật live trên web qua WSS `wss://api.<domain>/ws/v1/ponds/<pondId>/live`.
+4. **Xác nhận hiển thị pH trên trang ao:** kiểm tra log `simulator.py` hiển thị `Đã kết nối MQTTS (TLS) mqtt.<domain>:8883`; đồng thời mở trang ao trên web (`https://app.<domain>/farmer/ponds`), xác nhận bo chuyển trạng thái `Online` và thẻ **pH** (`PhCard`) cập nhật giá trị live (giao diện `Ponds.tsx` và `telemetry.ts` hiện mới hiển thị kênh `PH`).
+5. **Xác nhận đủ 4 kênh trong payload MQTT / WSS:** kiểm tra log phát telemetry của `simulator.py` (`telemetry seq=... {'PH': ..., 'TDS': ..., 'TEMP': ..., 'LEVEL': ...}`) hoặc mở **DevTools → Network → WS** của kết nối `wss://api.<domain>/ws/v1/ponds/<pondId>/live` để đối chiếu JSON frame (`"type": "telemetry"`, `"readings": {"PH": ..., "TDS": ..., "TEMP": ..., "LEVEL": ...}`).
 
 ### AC 3 — Khởi động lại VPS, hệ thống tự chạy lại không cần thao tác
 ```bash

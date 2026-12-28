@@ -66,19 +66,40 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d
   ```
 - Khai báo theo một trong hai cách trong `.env`:
   - **Cách 1 (PEM trên 1 dòng):** đặt `JWT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"`.
-  - **Cách 2 (Mount file chỉ đọc & dùng đường dẫn *trong container*):** không điền đường dẫn trên máy host vào `.env` (Kong sẽ báo không đọc được file). Hãy mount file PEM chỉ đọc qua `docker-compose.override.yml` rồi trỏ `JWT_PUBLIC_KEY_LOCATION` tới đường dẫn bên trong container:
+  - **Cách 2 (Mount file chỉ đọc & dùng đường dẫn *trong container*):** không điền đường dẫn trên máy host vào `.env` (Kong và các microservice sẽ báo `FileNotFoundError` / không đọc được file). Khi chạy đầy đủ từ thư mục gốc (`docker compose up -d`), cả `api-gateway`, 5 Java service và 2 Python service (`svc-feeding-vision`, `svc-ai-rag`) đều nhận biến `JWT_PUBLIC_KEY_LOCATION` từ `.env`, vì vậy hãy mount file PEM chỉ đọc cho toàn bộ các service này qua `docker-compose.override.yml` rồi trỏ `JWT_PUBLIC_KEY_LOCATION` tới đường dẫn bên trong container (dùng tiền tố `file:` để tương thích đồng thời Kong, Java Spring và Python):
     ```yaml
-    # docker-compose.override.yml (ví dụ local, không commit file khóa)
+    # docker-compose.override.yml (ví dụ local chạy tại thư mục gốc, không commit file khóa)
+    x-jwt-public-volume: &jwt-public-volume
+      volumes:
+        - ./secrets/jwt-public.pem:/run/secrets/jwt-public.pem:ro
+
     services:
       api-gateway:
+        <<: *jwt-public-volume
+      svc-identity:
         volumes:
           - ./secrets/jwt-public.pem:/run/secrets/jwt-public.pem:ro
+          # Bổ sung dòng dưới nếu cấu hình thêm JWT_PRIVATE_KEY_LOCATION=file:/run/secrets/jwt-private.pem
+          # - ./secrets/jwt-private.pem:/run/secrets/jwt-private.pem:ro
+      svc-pond-config:
+        <<: *jwt-public-volume
+      svc-iot-device:
+        <<: *jwt-public-volume
+      svc-commerce-ops:
+        <<: *jwt-public-volume
+      svc-notification:
+        <<: *jwt-public-volume
+      svc-feeding-vision:
+        <<: *jwt-public-volume
+      svc-ai-rag:
+        <<: *jwt-public-volume
     ```
     ```env
     # .env
     JWT_PUBLIC_KEY=
-    JWT_PUBLIC_KEY_LOCATION=/run/secrets/jwt-public.pem
+    JWT_PUBLIC_KEY_LOCATION=file:/run/secrets/jwt-public.pem
     ```
+    *(Nếu chỉ chạy riêng `infra/docker-compose.yml` bằng `-f infra/docker-compose.yml`, chỉ cần khối `api-gateway` ở trên.)*
 - **Phòng thủ nhiều lớp (`SRS NFR-SEC-001`, `NFR-SEC-002`):** Kong kiểm chữ ký RS256, hạn `exp`, `iss`, giới hạn tần suất (`rate-limiting`) và CORS chặt theo `KONG_CORS_ORIGINS`; đồng thời **mọi microservice Java & Python đều tự xác minh lại JWT, vai trò (6 roles) và quyền chủ ao (`owner_user_id == sub`)**.
 
 ---

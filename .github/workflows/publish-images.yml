@@ -61,10 +61,11 @@ jobs:
               | cut -c1-120
           }
 
+          INPUT_TAG_TRIMMED="$(printf '%s' "$INPUT_TAG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+
           PUSH_LATEST="false"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
-            PRIMARY_TAG="$(sanitize_tag "$INPUT_TAG")"
-            PUSH_LATEST="${INPUT_LATEST:-true}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG_TRIMMED" ]; then
+            PRIMARY_TAG="$(sanitize_tag "$INPUT_TAG_TRIMMED")"
           elif [[ "$REF_FULL" == refs/tags/v* ]]; then
             PRIMARY_TAG="$(sanitize_tag "$REF_NAME")"
             PUSH_LATEST="true"
@@ -73,13 +74,20 @@ jobs:
             PUSH_LATEST="true"
           else
             PRIMARY_TAG="$(sanitize_tag "$REF_NAME")"
-            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-              PUSH_LATEST="${INPUT_LATEST:-true}"
-            fi
           fi
 
           if [ -z "$PRIMARY_TAG" ]; then
             PRIMARY_TAG="$SHA_TAG"
+          fi
+
+          # Áp dụng lựa chọn thủ công also_tag_latest sau bước xác định primary_tag
+          # để tránh ghi đè tag latest ngoài ý muốn khi chạy workflow_dispatch trên main / refs/tags/v*
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "${INPUT_LATEST:-}" = "true" ]; then
+              PUSH_LATEST="true"
+            else
+              PUSH_LATEST="false"
+            fi
           fi
 
           echo "image_prefix=${IMAGE_PREFIX}" >> "$GITHUB_OUTPUT"
