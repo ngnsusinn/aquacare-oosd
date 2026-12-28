@@ -195,7 +195,7 @@ if [ "$DB_MODE" = "vps" ]; then
 fi
 
 for c in "${EXPECTED_CONTAINERS[@]}"; do
-  wait_container_healthy "$c" 180
+  wait_container_healthy "$c" 240
 done
 
 # Xác minh không container microservice nào giữ tài khoản migration

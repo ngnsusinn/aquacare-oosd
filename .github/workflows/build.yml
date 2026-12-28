@@ -365,5 +365,9 @@ jobs:
           SEED_USERS_ENABLED=false
           EOF
           bash deploy/vps/scripts/validate-env.sh --env-file /tmp/ci-vps.env --skip-file-checks
-          docker compose --env-file /tmp/ci-vps.env -f docker-compose.yml -f docker-compose.vps.yml --profile local-db config --quiet
+          RENDERED_COMPOSE="$(docker compose --env-file /tmp/ci-vps.env -f docker-compose.yml -f docker-compose.vps.yml --profile local-db config)"
+          printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "443"'
+          printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "8883"'
+          printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "80"'
+          printf '%s\n' "$RENDERED_COMPOSE" | grep -q '/etc/aquacare/certs/mosquitto'
           rm -f /tmp/ci-vps.env

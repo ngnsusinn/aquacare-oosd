@@ -76,7 +76,7 @@ services:
 
   # Kong Gateway: chấm dứt TLS 443 bằng chứng chỉ Let's Encrypt SAN (WEB_DOMAIN + API_DOMAIN)
   api-gateway:
-    ports: !reset
+    ports: !override
       - "443:8443"
     environment:
       KONG_PROXY_LISTEN: "0.0.0.0:8443 ssl"
@@ -98,12 +98,12 @@ services:
   # Mosquitto Broker: pull image sẵn từ GHCR, chỉ mở 8883/TLS bằng chứng chỉ Let's Encrypt
   mqtt-broker:
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-mqtt-broker:${IMAGE_TAG:-latest}
-    ports: !reset
+    ports: !override
       - "8883:8883"
     environment:
       MQTT_TLS_EXTRA_SAN: ""
       MQTT_TLS_HEALTHCHECK_HOST: ${MQTT_DOMAIN:?Missing MQTT_DOMAIN in vps.env}
-    volumes: !reset
+    volumes: !override
       - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./infra/mosquitto/healthcheck.sh:/usr/local/bin/healthcheck.sh:ro
       - mosquitto-data:/mosquitto/data
