@@ -63,24 +63,32 @@ Với cấu hình **VPS Ubuntu 2 vCPU, 8 GB RAM**, nhóm chọn **chạy Postgre
 
 ### 2.2 Đo RAM thực tế của toàn bộ container
 
-Sau khi chạy `deploy.sh` và hệ thống ổn định, đo RAM thực tế trực tiếp trên VPS bằng lệnh:
+Kết quả đo trực tiếp bằng `docker stats --no-stream` và `free -h` trên VPS thực tế của nhóm (**GCP Ubuntu 24.04 LTS, 2 vCPU, 8 GB RAM — `7.7 GiB` khả dụng, đủ 13/13 container `(healthy)`**):
+
+| Container | RAM thực tế đo được (`docker stats`) |
+|---|---|
+| `aquacare-svc-identity` | `307.2 MiB` |
+| `aquacare-svc-iot-device` | `285.6 MiB` |
+| `aquacare-svc-pond-config` | `284.0 MiB` |
+| `aquacare-svc-commerce-ops` | `249.8 MiB` |
+| `aquacare-svc-notification` | `215.8 MiB` |
+| `aquacare-api-gateway` (Kong 3.8) | `176.1 MiB` |
+| `aquacare-event-bus` (RabbitMQ 3.13) | `138.4 MiB` |
+| `aquacare-postgres` (PostgreSQL 15 + pgvector) | `44.13 MiB` |
+| `aquacare-svc-ai-rag` (Python FastAPI) | `41.29 MiB` |
+| `aquacare-svc-feeding-vision` (Python FastAPI) | `39.05 MiB` |
+| `aquacare-mqtt-broker` (Mosquitto 2) | `3.48 MiB` |
+| `aquacare-acme-http` (Nginx ACME) | `3.21 MiB` |
+| `aquacare-web` (Nginx SPA production) | `3.15 MiB` |
+| **Tổng 13 container** | **~1.79 GiB** |
+| **Toàn bộ VPS (`free -h`)** | **Used: `2.6 GiB` / Total: `7.7 GiB` — Còn dư `5.2 GiB` available** |
+
+Lệnh kiểm tra lại bất kỳ lúc nào trên VPS:
 
 ```bash
 docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}"
 free -h
 ```
-
-Ước tính mức tiêu thụ thực tế trên cấu hình hiện tại (toàn bộ 5 Java service đã giới hạn `-Xmx256m` trong Dockerfile):
-
-| Nhóm container | Số lượng | Mức RAM dự kiến (idle → tải demo) |
-|---|---|---|
-| 5 Java microservices (`svc-identity`, `svc-pond-config`, `svc-iot-device`, `svc-commerce-ops`, `svc-notification`) | 5 | ~1.2 – 1.7 GB (~240–340 MB/service) |
-| 2 Python FastAPI microservices (`svc-feeding-vision`, `svc-ai-rag`) | 2 | ~180 – 350 MB |
-| Hạ tầng (`kong:3.8`, `rabbitmq:3.13`, `mosquitto:2.0`, `postgres:15+pgvector`) | 4 | ~450 – 750 MB |
-| Web & ACME (`web` Nginx, `acme-http` Nginx) | 2 | ~25 – 50 MB |
-| **Tổng cộng toàn bộ stack (13 container)** | **13** | **~1.9 – 2.9 GB / 8 GB RAM** (còn dư > 5 GB cho build, OS cache và các sprint sau) |
-
-> **Khuyến nghị:** Ghi lại output thực tế của `docker stats --no-stream` trên VPS của nhóm vào báo cáo nghiệm thu S3-14.
 
 ---
 

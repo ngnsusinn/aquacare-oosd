@@ -78,6 +78,7 @@ done
 
 SYNC_HOOK="${SCRIPT_DIR}/sync-certs.sh"
 chmod +x "$SYNC_HOOK"
+DEPLOY_HOOK_CMD="bash ${SYNC_HOOK}"
 
 EXTRA_ARGS=()
 if [ "$STAGING" -eq 1 ]; then
@@ -95,7 +96,7 @@ certbot certonly --webroot \
   --agree-tos \
   --non-interactive \
   --keep-until-expiring \
-  --deploy-hook "$SYNC_HOOK" \
+  --deploy-hook "$DEPLOY_HOOK_CMD" \
   "${EXTRA_ARGS[@]}"
 
 echo "2/2: Cấp chứng chỉ Let's Encrypt cho Mosquitto (${MQTT_DOMAIN})..."
@@ -107,7 +108,7 @@ certbot certonly --webroot \
   --agree-tos \
   --non-interactive \
   --keep-until-expiring \
-  --deploy-hook "$SYNC_HOOK" \
+  --deploy-hook "$DEPLOY_HOOK_CMD" \
   "${EXTRA_ARGS[@]}"
 
 # Gọi đồng bộ ngay để tạo file cert cho Kong & Mosquitto kể cả khi cert đã tồn tại sẵn

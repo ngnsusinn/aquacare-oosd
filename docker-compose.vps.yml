@@ -20,6 +20,9 @@
 
 x-vps-java-hardening: &vps-java-hardening
   ports: !reset []
+  healthcheck:
+    start_period: 90s
+    retries: 10
   volumes:
     - ${VPS_SECRETS_DIR:-/etc/aquacare/secrets}/jwt/jwt-public.pem:/run/secrets/jwt-public.pem:ro
 
@@ -95,6 +98,13 @@ services:
       web:
         condition: service_healthy
 
+  # RabbitMQ: nới start_period & timeout cho máy 2 vCPU khi toàn bộ 13 container khởi động cùng lúc sau reboot
+  event-bus:
+    healthcheck:
+      timeout: 15s
+      retries: 10
+      start_period: 90s
+
   # Mosquitto Broker: pull image sẵn từ GHCR, chỉ mở 8883/TLS bằng chứng chỉ Let's Encrypt
   mqtt-broker:
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-mqtt-broker:${IMAGE_TAG:-latest}
@@ -113,6 +123,9 @@ services:
   svc-identity:
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-svc-identity:${IMAGE_TAG:-latest}
     ports: !reset []
+    healthcheck:
+      start_period: 90s
+      retries: 10
     environment:
       FLYWAY_ENABLED: "false"
       FLYWAY_URL: !reset null
