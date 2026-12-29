@@ -6,11 +6,9 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.EnumMap;
 import java.util.EnumSet;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Một bản tin MqttTelemetry (contracts/asyncapi.yaml) đã kiểm tra hợp lệ.
@@ -65,16 +63,12 @@ public record TelemetryRecord(
       throw new IllegalArgumentException("readings phải là object");
     }
     Map<SensorChannel, Double> values = new EnumMap<>(SensorChannel.class);
-    Set<String> nullReadings = new HashSet<>();
+    EnumSet<SensorChannel> nullReadings = EnumSet.noneOf(SensorChannel.class);
     int ignored = 0;
     for (Iterator<Map.Entry<String, JsonNode>> it = readings.fields(); it.hasNext(); ) {
       Map.Entry<String, JsonNode> entry = it.next();
       JsonNode value = entry.getValue();
-      if (value.isNull()) {
-        nullReadings.add(entry.getKey());
-        continue;
-      }
-      if (!value.isNumber() || !Double.isFinite(value.asDouble())) {
+      if (!value.isNull() && (!value.isNumber() || !Double.isFinite(value.asDouble()))) {
         throw new IllegalArgumentException("readings." + entry.getKey() + " phải là số hữu hạn");
       }
       SensorChannel channel;
@@ -82,6 +76,10 @@ public record TelemetryRecord(
         channel = SensorChannel.valueOf(entry.getKey());
       } catch (IllegalArgumentException e) {
         ignored++;
+        continue;
+      }
+      if (value.isNull()) {
+        nullReadings.add(channel);
         continue;
       }
       values.put(channel, value.asDouble());
@@ -122,12 +120,11 @@ public record TelemetryRecord(
     // Mã lỗi đầu dò thắng số đo: loại kênh bị lỗi khỏi readings để không lưu/vẽ giá trị nhiễu.
     faults.keySet().forEach(key -> values.remove(SensorChannel.valueOf(key)));
     // Chấp nhận readings.<kênh> = null khi chính kênh đó đã có mã lỗi; null đơn lẻ vẫn bị từ chối.
-    nullReadings.forEach(
-        key -> {
-          if (!faults.containsKey(key)) {
-            throw new IllegalArgumentException("readings." + key + " phải là số hữu hạn");
-          }
-        });
+    for (SensorChannel channel : nullReadings) {
+      if (!faults.containsKey(channel.name())) {
+        throw new IllegalArgumentException("readings." + channel.name() + " phải là số hữu hạn");
+      }
+    }
     if (values.isEmpty() && faults.isEmpty()) {
       throw new IllegalArgumentException(
           "readings/faults không có kênh nào trong PH, TDS, TEMP, LEVEL");
