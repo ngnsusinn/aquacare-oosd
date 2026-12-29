@@ -150,7 +150,7 @@ for svc_name in "${ALL_SERVICES[@]}"; do
   mig_dir="${SOURCE_DIR}/services/${svc_name}/src/main/resources/db/migration"
   history_table="flyway_history_$(printf '%s' "$svc_name" | tr '-' '_')"
 
-  if [ -d "$mig_dir" ] && find "$mig_dir" -maxdepth 1 -type f \( -name 'V*.sql' -o -name 'R__*.sql' \) | grep -q .; then
+  if [ -d "$mig_dir" ] && [ -n "$(find "$mig_dir" -maxdepth 1 -type f \( -name 'V*.sql' -o -name 'R__*.sql' \) -print -quit)" ]; then
     sql_mount="$mig_dir"
     SERVICES_WITH_SQL+=("$svc_name")
   else

@@ -6,9 +6,10 @@ set -euo pipefail
 # Mặc định PULL toàn bộ image dựng sẵn từ GHCR (GitHub Actions), KHÔNG build trên VPS.
 #
 # Bảo đảm tính nhất quán & an toàn rollback:
-#   - Cấu hình Compose/Kong/Mosquitto, SQL Flyway và Docker images LUÔN dùng
-#     cùng một Git revision (đối chiếu Git ref và đủ 9/9 label OCI
-#     org.opencontainers.image.revision cho ảnh kéo từ registry).
+#   - Cấu hình Compose/Kong/Mosquitto, PostgreSQL bootstrap SQL (đóng gói sẵn trong
+#     image aquacare-postgres), SQL Flyway và Docker images LUÔN dùng cùng một Git
+#     revision (đối chiếu Git ref và đủ 10/10 label OCI org.opencontainers.image.revision
+#     khi DB_MODE=vps, hoặc 9/9 khi DB_MODE=external).
 #   - Mọi lệnh Docker Compose (`config`, `pull`, `build`, `up`, `ps`) đều dùng
 #     CÙNG một môi trường đã lọc sạch biến shell, chỉ nhận cấu hình từ vps.env.
 #   - Cả bước Flyway validate (read-only) lẫn migrate đều gắn CÙNG bản SQL sạch
@@ -25,6 +26,7 @@ TMP_ROOT=""
 STAGE_DIR=""
 STAGED_COMMIT=""
 REPO_SWITCHED=0
+SWITCHED_COMMIT=""
 FF_MERGED=0
 STACK_TOUCHED=0
 
@@ -123,15 +125,56 @@ EOF
       STAGE_DIR=""
       STAGED_COMMIT=""
     fi
-    # Nếu lỗi xảy ra sau khi chuyển REPO_ROOT nhưng trước khi chạy `compose up`, khôi phục lại revision cũ
+    # Nếu lỗi xảy ra sau khi chuyển REPO_ROOT nhưng trước khi chạy `compose up`,
+    # CHỈ tự động khôi phục khi HEAD vẫn đúng commit do script chuyển tới và cả index lẫn working tree còn sạch.
+    # Tuyệt đối không dùng `reset --hard` để tránh xóa mất thay đổi cục bộ của tiến trình khác.
     if [ "$rc" -ne 0 ] && [ "${REPO_SWITCHED:-0}" -eq 1 ] && [ "${STACK_TOUCHED:-0}" -eq 0 ]; then
-      echo "Đang khôi phục thư mục Git về revision trước đó..." >&2
-      if [ "${FF_MERGED:-0}" -eq 1 ] && [ -n "${ORIG_BRANCH:-}" ]; then
-        git -C "${REPO_ROOT}" reset -q --hard "${ORIG_HEAD}" >/dev/null 2>&1 || true
-      elif [ -n "${ORIG_BRANCH:-}" ]; then
-        git -C "${REPO_ROOT}" checkout -q "${ORIG_BRANCH}" >/dev/null 2>&1 || git -C "${REPO_ROOT}" checkout -q --detach "${ORIG_HEAD}" >/dev/null 2>&1 || true
-      else
-        git -C "${REPO_ROOT}" checkout -q --detach "${ORIG_HEAD}" >/dev/null 2>&1 || true
+      local cur_head="" cur_branch="" head_matches=0 worktree_clean=0 restored=0
+      cur_head="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || true)"
+      cur_branch="$(git -C "${REPO_ROOT}" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+
+      if [ -n "${SWITCHED_COMMIT:-}" ] && [ "$cur_head" = "${SWITCHED_COMMIT}" ]; then
+        if [ "${FF_MERGED:-0}" -eq 1 ]; then
+          [ -n "${ORIG_BRANCH:-}" ] && [ "$cur_branch" = "${ORIG_BRANCH}" ] && head_matches=1
+        else
+          head_matches=1
+        fi
+      fi
+
+      if git -C "${REPO_ROOT}" diff --quiet 2>/dev/null \
+         && git -C "${REPO_ROOT}" diff --cached --quiet 2>/dev/null \
+         && [ -z "$(git -C "${REPO_ROOT}" status --porcelain --untracked-files=no 2>/dev/null || printf 'ERR')" ]; then
+        worktree_clean=1
+      fi
+
+      if [ "$head_matches" -eq 1 ] && [ "$worktree_clean" -eq 1 ]; then
+        echo "Đang khôi phục an toàn thư mục Git về revision trước đó (${ORIG_HEAD:0:7})..." >&2
+        if [ "${FF_MERGED:-0}" -eq 1 ] && [ -n "${ORIG_BRANCH:-}" ]; then
+          if git -C "${REPO_ROOT}" reset -q --merge "${ORIG_HEAD}" 2>/dev/null; then
+            restored=1
+          fi
+        elif [ -n "${ORIG_BRANCH:-}" ] \
+             && [ "$(git -C "${REPO_ROOT}" rev-parse --verify --quiet "refs/heads/${ORIG_BRANCH}^{commit}" 2>/dev/null || true)" = "${ORIG_HEAD}" ]; then
+          if git -C "${REPO_ROOT}" checkout -q "${ORIG_BRANCH}" 2>/dev/null; then
+            restored=1
+          fi
+        else
+          if git -C "${REPO_ROOT}" checkout -q --detach "${ORIG_HEAD}" 2>/dev/null; then
+            restored=1
+          fi
+        fi
+      fi
+
+      if [ "$restored" -ne 1 ]; then
+        echo "CẢNH BÁO: Không tự động khôi phục thư mục Git ${REPO_ROOT} vì phát hiện thay đổi cục bộ hoặc HEAD đã đổi ngoài ý muốn." >&2
+        echo "  - Revision trước khi triển khai : ${ORIG_HEAD:0:7} (full: ${ORIG_HEAD}${ORIG_BRANCH:+, branch: ${ORIG_BRANCH}})" >&2
+        echo "  - Revision script đã chuyển tới : ${SWITCHED_COMMIT:0:7} (full: ${SWITCHED_COMMIT})" >&2
+        if [ -n "$cur_head" ]; then
+          echo "  - HEAD hiện tại                 : ${cur_head:0:7} (full: ${cur_head})" >&2
+        else
+          echo "  - HEAD hiện tại                 : không xác định" >&2
+        fi
+        echo "Đã giữ nguyên toàn bộ thay đổi cục bộ. Hãy kiểm tra 'git -C ${REPO_ROOT} status' và xử lý thủ công an toàn." >&2
       fi
     fi
     if [ -n "${TMP_ROOT:-}" ] && [ -d "${TMP_ROOT}" ]; then
@@ -281,9 +324,31 @@ EOF
     bash "$VALIDATOR_SCRIPT" "${validate_args[@]}"
   }
 
-  # Bắt buộc kiểm tra đủ 9/9 image kéo từ registry có cùng label OCI org.opencontainers.image.revision
-  # hợp lệ; không bỏ qua lỗi docker image inspect hay image thiếu label.
+  # Kiểm tra xem compose tại thư mục chỉ định có dùng image aquacare-postgres tự dựng không
+  compose_uses_managed_postgres_image() {
+    local check_dir="$1"
+    [ "$DB_MODE" = "vps" ] || return 1
+    local images_out expected_img
+    expected_img="${IMAGE_REGISTRY_VAL}/aquacare-postgres:${IMAGE_TAG_VAL}"
+    images_out="$(run_compose_in "$check_dir" config --images 2>/dev/null | tr -d '\r')" || return 1
+    grep -Fx -- "$expected_img" <<< "$images_out" >/dev/null
+  }
+
+  # Kiểm tra xem compose tại thư mục chỉ định có bind-mount host db/init vào /docker-entrypoint-initdb.d không
+  compose_mounts_host_db_init() {
+    local check_dir="$1"
+    [ "$DB_MODE" = "vps" ] || return 1
+    local rendered_cfg
+    rendered_cfg="$(run_compose_in "$check_dir" config 2>/dev/null)" || return 1
+    [[ "$rendered_cfg" == *"/docker-entrypoint-initdb.d"* ]]
+  }
+
+  # Bắt buộc kiểm tra đủ toàn bộ image kéo từ registry (10/10 khi DB_MODE=vps dùng
+  # aquacare-postgres, hoặc 9/9 khi DB_MODE=external / rollback về commit cũ dùng
+  # pgvector/pgvector:pg15) có cùng label OCI org.opencontainers.image.revision hợp lệ;
+  # không bỏ qua lỗi docker image inspect hay image thiếu label.
   inspect_images_revision() {
+    local check_dir="${1:-$ACTIVE_DIR}"
     local img_names=(
       aquacare-web
       aquacare-mqtt-broker
@@ -295,6 +360,9 @@ EOF
       aquacare-svc-feeding-vision
       aquacare-svc-ai-rag
     )
+    if compose_uses_managed_postgres_image "$check_dir"; then
+      img_names=(aquacare-postgres "${img_names[@]}")
+    fi
     local found_rev="" img full_ref rev err_out rc=0 checked=0
     local inspect_err_file="${TMP_ROOT}/private/inspect.err"
     for img in "${img_names[@]}"; do
@@ -437,7 +505,7 @@ EOF
   echo "=== [3/7] Kiểm tra cấu hình môi trường & chứng chỉ TLS ==="
   run_validation "$ACTIVE_DIR"
 
-  # 4. Kéo toàn bộ image dựng sẵn từ GHCR (không build trên VPS) và đối chiếu đủ 9/9 label revision
+  # 4. Kéo toàn bộ image dựng sẵn từ GHCR (không build trên VPS) và đối chiếu đủ label revision (10/10 khi DB_MODE=vps, 9/9 khi DB_MODE=external)
   if [ "$LOCAL_BUILD" -eq 1 ]; then
     echo "=== [4/7] Chế độ dự phòng --local-build: build image cục bộ từ revision ${TARGET_COMMIT:0:7} (tag: ${IMAGE_TAG_VAL}) ==="
     run_compose_in "$ACTIVE_DIR" build
@@ -458,7 +526,7 @@ EOF
 
   if [ "$LOCAL_BUILD" -eq 0 ]; then
     local IMG_REV="" inspect_rc=0
-    IMG_REV="$(inspect_images_revision)" || inspect_rc=$?
+    IMG_REV="$(inspect_images_revision "$ACTIVE_DIR")" || inspect_rc=$?
     if [ "$inspect_rc" -ne 0 ] || [ -z "$IMG_REV" ]; then
       exit 1
     fi
@@ -483,8 +551,18 @@ EOF
       TARGET_COMMIT="$IMG_COMMIT"
       stage_revision_dir "$TARGET_COMMIT"
       if [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
-        echo "Đã nhận diện revision ${TARGET_COMMIT:0:7} từ label OCI của đủ 9 image; kiểm tra lại cấu hình ở revision này..."
+        echo "Đã nhận diện revision ${TARGET_COMMIT:0:7} từ label OCI của toàn bộ image; kiểm tra lại cấu hình ở revision này..."
         run_validation "$ACTIVE_DIR"
+        if compose_uses_managed_postgres_image "$ACTIVE_DIR" && ! compose_uses_managed_postgres_image "$REPO_ROOT"; then
+          if [ "$SKIP_PULL" -eq 0 ]; then
+            run_compose_in "$ACTIVE_DIR" pull postgres
+          fi
+          IMG_REV="$(inspect_images_revision "$ACTIVE_DIR")" || exit 1
+          if [ "$(git rev-parse --verify --quiet "${IMG_REV}^{commit}" 2>/dev/null || true)" != "$TARGET_COMMIT" ]; then
+            echo "ERROR: Image aquacare-postgres:${IMAGE_TAG_VAL} không khớp revision ${TARGET_COMMIT}." >&2
+            exit 1
+          fi
+        fi
       fi
     fi
   fi
@@ -511,11 +589,27 @@ EOF
   # Kiểm tra lại lần nữa worktree sạch trước khi tác động tới PostgreSQL hoặc Flyway
   ensure_clean_worktree
 
-  # 5. Khởi động DB nội bộ (nếu DB_MODE=vps). Không tạo container postgres từ worktree tạm để tránh bind-mount đường dẫn tạm.
+  # 5. Khởi động DB nội bộ (nếu DB_MODE=vps).
+  # Trên bản mới, `postgres` dùng image `aquacare-postgres` đã đóng gói sẵn db/init và chỉ gắn named volume
+  # `postgres-data` (không bind-mount host `db/init`), nên khởi chạy trực tiếp từ cấu hình của TARGET_COMMIT
+  # mà không lo đường dẫn tạm hay tệp chưa track như `db/init/99-scratch.sql` lọt vào volume mới.
+  # Khi rollback về commit cũ còn bind-mount `db/init`, chặn ngay nếu `REPO_ROOT/db/init` khác bản đích hoặc có tệp ngoài Git.
   if [ "$DB_MODE" = "vps" ]; then
     echo "=== [5/7] Đảm bảo PostgreSQL 15 nội bộ trên VPS đang sẵn sàng ==="
     if [ "$(docker inspect -f '{{.State.Running}}' aquacare-postgres 2>/dev/null | tr -d '\r' || echo false)" != "true" ]; then
-      run_compose_in "$REPO_ROOT" up -d --no-build postgres
+      if compose_mounts_host_db_init "$STAGE_DIR"; then
+        if [ -n "$(git -C "$REPO_ROOT" status --porcelain --ignored -- db/init)" ] \
+           || ! diff -rq "${REPO_ROOT}/db/init" "${STAGE_DIR}/db/init" >/dev/null 2>&1; then
+          echo "ERROR: Revision đích (${TARGET_COMMIT:0:7}) vẫn mount db/init từ host nhưng thư mục ${REPO_ROOT}/db/init khác bản đã commit hoặc có tệp ngoài Git (vd. db/init/99-scratch.sql)." >&2
+          echo "Đã dừng trước khi khởi tạo PostgreSQL/volume để tránh chạy SQL ngoài phiên bản." >&2
+          exit 1
+        fi
+        run_compose_in "$REPO_ROOT" up -d --no-build postgres
+      elif [ "$TARGET_COMMIT" = "$ORIG_HEAD" ]; then
+        run_compose_in "$REPO_ROOT" up -d --no-build postgres
+      else
+        run_compose_in "$STAGE_DIR" up -d --no-build postgres
+      fi
     fi
     wait_container_healthy "aquacare-postgres" 90
     echo "OK: aquacare-postgres đã sẵn sàng."
@@ -526,10 +620,23 @@ EOF
   # 6. Kiểm tra tương thích schema (CHẶN rollback nếu không tương thích) trên bản SQL sạch của TARGET_COMMIT
   if [ "$SKIP_MIGRATE" -eq 0 ]; then
     echo "=== [6/7] Kiểm tra tương thích schema & chạy Flyway migration ở đúng revision ${TARGET_COMMIT:0:7} ==="
+    local CURRENT_SVC_SCAN_DIR="$STAGE_DIR"
+    if [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
+      CURRENT_SVC_SCAN_DIR="${TMP_ROOT}/orig-services"
+      mkdir -p "${CURRENT_SVC_SCAN_DIR}/services"
+      local orig_svc_path orig_svc_name
+      while IFS= read -r orig_svc_path; do
+        orig_svc_path="${orig_svc_path%$'\r'}"
+        orig_svc_name="${orig_svc_path#services/}"
+        case "$orig_svc_name" in
+          svc-*) mkdir -p "${CURRENT_SVC_SCAN_DIR}/services/${orig_svc_name}" ;;
+        esac
+      done < <(git -C "$REPO_ROOT" ls-tree -d --name-only "$ORIG_HEAD" services/ 2>/dev/null || true)
+    fi
     bash "$MIGRATE_SCRIPT" \
       --migration-env "$MIGRATION_ENV_FILE" \
       --source-dir "$STAGE_DIR" \
-      --current-dir "$REPO_ROOT" \
+      --current-dir "$CURRENT_SVC_SCAN_DIR" \
       --validate-only
   else
     echo "=== [6/7] Bỏ qua bước migration (--skip-migrate) ==="
@@ -549,6 +656,7 @@ EOF
     else
       git checkout --detach "$TARGET_COMMIT"
     fi
+    SWITCHED_COMMIT="$TARGET_COMMIT"
     REPO_SWITCHED=1
   fi
 
@@ -667,23 +775,23 @@ EOF
   for spec in "${RUNTIME_SPECS[@]}"; do
     IFS=':' read -r svc expected_role <<< "$spec"
     env_dump="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$svc" | tr -d '\r')"
-    if printf '%s\n' "$env_dump" | grep -Eq '^(FLYWAY_USER|FLYWAY_PASSWORD|FLYWAY_URL)=.+'; then
+    if grep -Eq '^(FLYWAY_USER|FLYWAY_PASSWORD|FLYWAY_URL)=.+' <<< "$env_dump"; then
       echo "ERROR: Phát hiện biến migration trong container runtime ${svc}!" >&2
       exit 1
     fi
-    if printf '%s\n' "$env_dump" | grep -Eiq '^FLYWAY_ENABLED=true$'; then
+    if grep -Eiq '^FLYWAY_ENABLED=true$' <<< "$env_dump"; then
       echo "ERROR: FLYWAY_ENABLED vẫn đang bật trong container runtime ${svc}!" >&2
       exit 1
     fi
-    if printf '%s\n' "$env_dump" | grep -Eiq '^JWT_ALLOW_EPHEMERAL_KEY=true$'; then
+    if grep -Eiq '^JWT_ALLOW_EPHEMERAL_KEY=true$' <<< "$env_dump"; then
       echo "ERROR: JWT_ALLOW_EPHEMERAL_KEY vẫn đang bật trong container runtime ${svc}!" >&2
       exit 1
     fi
-    if printf '%s\n' "$env_dump" | grep -Eiq '^SEED_USERS_ENABLED=true$'; then
+    if grep -Eiq '^SEED_USERS_ENABLED=true$' <<< "$env_dump"; then
       echo "ERROR: SEED_USERS_ENABLED vẫn đang bật trong container runtime ${svc}!" >&2
       exit 1
     fi
-    if printf '%s\n' "$env_dump" | grep -Eq '^SEED_USER_PASSWORD=.+'; then
+    if grep -Eq '^SEED_USER_PASSWORD=.+' <<< "$env_dump"; then
       echo "ERROR: Phát hiện SEED_USER_PASSWORD trong container runtime ${svc}!" >&2
       exit 1
     fi

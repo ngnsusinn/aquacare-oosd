@@ -141,6 +141,10 @@ jobs:
             type: infra
             context: ./infra/mosquitto
             dockerfile: ./infra/mosquitto/Dockerfile
+          - image: aquacare-postgres
+            type: db
+            context: ./db/init
+            dockerfile: ./db/init/Dockerfile
           - image: aquacare-web
             type: web
             context: ./web
@@ -253,7 +257,7 @@ jobs:
           cat <<EOF >> "$GITHUB_STEP_SUMMARY"
           ## AquaCare GHCR Release: \`${PRIMARY_TAG}\`
 
-          Đã build và đẩy thành công toàn bộ **9 Docker images** (\`linux/amd64\`) lên **GitHub Container Registry**:
+          Đã build và đẩy thành công toàn bộ **10 Docker images** (\`linux/amd64\`) lên **GitHub Container Registry**:
 
           - Registry: \`${IMAGE_PREFIX}\`
           - Primary tag: \`${PRIMARY_TAG}\`

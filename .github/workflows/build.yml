@@ -307,6 +307,28 @@ jobs:
           cache-from: type=gha,scope=infra-mosquitto
           cache-to: type=gha,mode=max,scope=infra-mosquitto
 
+  build-postgres:
+    name: Build Postgres Init Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build Postgres Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./db/init
+          file: ./db/init/Dockerfile
+          push: false
+          load: false
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=db-postgres
+          cache-to: type=gha,mode=max,scope=db-postgres
+
   validate-vps-deploy:
     name: Validate VPS Compose & Scripts
     runs-on: ubuntu-latest
@@ -322,6 +344,7 @@ jobs:
           done
           sh -n infra/kong/docker-entrypoint.sh
           sh -n web/docker-entrypoint.d/40-env-config.sh
+          sh -n db/init/01-init-schemas-roles.sh
 
       - name: Syntax-check node-simulator TLS script
         run: python3 -m py_compile tools/node-simulator/simulator.py
@@ -370,4 +393,9 @@ jobs:
           printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "8883"'
           printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "80"'
           printf '%s\n' "$RENDERED_COMPOSE" | grep -q '/etc/aquacare/certs/mosquitto'
+          printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'aquacare-postgres:'
+          if printf '%s\n' "$RENDERED_COMPOSE" | grep -q '/docker-entrypoint-initdb.d'; then
+            echo "ERROR: VPS compose must not bind-mount host db/init into /docker-entrypoint-initdb.d" >&2
+            exit 1
+          fi
           rm -f /tmp/ci-vps.env

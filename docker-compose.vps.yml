@@ -2,7 +2,7 @@
 # AquaCare VPS Production Override Compose (S3-14)
 #
 # Kết hợp với docker-compose.yml gốc:
-#   - Pull toàn bộ 9 image dựng sẵn từ GHCR (GitHub Actions), KHÔNG build trên VPS.
+#   - Pull toàn bộ 10 image dựng sẵn từ GHCR (GitHub Actions, gồm cả aquacare-postgres đóng gói sẵn db/init), KHÔNG build trên VPS.
 #   - Chỉ mở công khai các cổng: 80 (ACME HTTP-01 + redirect), 443 (Kong HTTPS/WSS), 8883 (Mosquitto TLS).
 #   - Tách 2 tên miền cho Web (WEB_DOMAIN) và API/WS (API_DOMAIN), cộng MQTT_DOMAIN.
 #   - Kong và Mosquitto dùng chứng chỉ Let's Encrypt gắn ngoài (read-only).
@@ -108,6 +108,15 @@ services:
       timeout: 15s
       retries: 10
       start_period: 90s
+
+  # PostgreSQL 15 + pgvector dựng riêng theo từng commit (đóng gói sẵn db/init trong image GHCR, KHÔNG bind-mount db/init từ host)
+  postgres:
+    build:
+      context: ./db/init
+      dockerfile: Dockerfile
+    image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-postgres:${IMAGE_TAG:-latest}
+    volumes: !override
+      - postgres-data:/var/lib/postgresql/data
 
   # Mosquitto Broker: pull image sẵn từ GHCR, chỉ mở 8883/TLS bằng chứng chỉ Let's Encrypt
   mqtt-broker:

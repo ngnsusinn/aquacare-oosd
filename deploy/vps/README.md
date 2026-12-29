@@ -208,10 +208,11 @@ Script sẽ:
 
 ### Bước 3: Build & phát hành phiên bản Docker images bằng GitHub Actions (GHCR)
 
-Thay vì build trực tiếp trên VPS (tốn CPU/RAM và thời gian biên dịch Maven/Node), workflow [`.github/workflows/publish-images.yml`](../../.github/workflows/publish-images.yml) tự động build toàn bộ **9 Docker images** (`linux/amd64`) và đẩy lên **GitHub Container Registry (`ghcr.io/<owner>/aquacare-*`)** kèm tag phiên bản + tag commit bất biến (`sha-<7 ký tự>`):
+Thay vì build trực tiếp trên VPS (tốn CPU/RAM và thời gian biên dịch Maven/Node), workflow [`.github/workflows/publish-images.yml`](../../.github/workflows/publish-images.yml) tự động build toàn bộ **10 Docker images** (`linux/amd64`, gồm 7 microservice, `aquacare-web`, `aquacare-mqtt-broker` và `aquacare-postgres` đóng gói sẵn SQL khởi tạo `db/init` theo từng commit) và đẩy lên **GitHub Container Registry (`ghcr.io/<owner>/aquacare-*`)** kèm tag phiên bản + tag commit bất biến (`sha-<7 ký tự>`):
 
 - Tự động chạy khi push vào `main`, `sprint-*`, khi gắn tag phiên bản `v*` (ví dụ `v0.3.0`), hoặc chạy tay qua `workflow_dispatch`.
 - Riêng `web` dùng cơ chế tiêm cấu hình lúc khởi động (`/env-config.js` qua `VITE_KONG_BASE_URL`), nên **1 ảnh build sẵn duy nhất** trên GHCR chạy được trên bất kỳ tên miền VPS nào mà không cần build lại trên server.
+- Riêng `aquacare-postgres` đóng gói sẵn đúng hai tệp đã commit (`db/init/01-init-schemas-roles.sh` và `db/init/sql/init-schemas-roles.sql`), không bind-mount thư mục `db/init` từ host VPS nên tệp SQL chưa track không thể lọt vào volume mới.
 
 Gắn tag phiên bản từ máy local để kích hoạt GitHub Actions phát hành ngay:
 
@@ -220,9 +221,9 @@ git tag v0.3.0-s3-14
 git push origin v0.3.0-s3-14
 ```
 
-Đợi workflow **Publish Docker Images (GHCR)** trên tab **Actions** của GitHub xanh cả 9 image.
+Đợi workflow **Publish Docker Images (GHCR)** trên tab **Actions** của GitHub xanh cả 10 image.
 
-*(Nếu các package trên GHCR đang để Private, đăng nhập GHCR 1 lần duy nhất trên VPS bằng Personal Access Token có quyền `read:packages` — hoặc chuyển 9 package sang Public trên GitHub UI):*
+*(Nếu các package trên GHCR đang để Private, đăng nhập GHCR 1 lần duy nhất trên VPS bằng Personal Access Token có quyền `read:packages` — hoặc chuyển 10 package sang Public trên GitHub UI):*
 
 ```bash
 echo "<GITHUB_PAT_read_packages>" | sudo docker login ghcr.io -u <github-username> --password-stdin
@@ -236,7 +237,7 @@ sudo bash deploy/vps/scripts/deploy.sh --tag v0.3.0-s3-14
 
 Script tự động thực hiện:
 1. Chạy `validate-env.sh --check-certs` trên giá trị thực tế sau khi Docker Compose phân tích (dừng ngay và in tên biến nếu thiếu/sai, còn mật khẩu mặc định kể cả có inline comment, hoặc sai role DB `svc_*`).
-2. Đồng bộ đúng **cùng một Git revision** cho cấu hình Compose/Kong/Mosquitto, SQL Flyway và 9 Docker images (đối chiếu cả Git ref lẫn label OCI `org.opencontainers.image.revision` của image kéo từ GHCR, không build trên VPS).
+2. Đồng bộ đúng **cùng một Git revision** cho cấu hình Compose/Kong/Mosquitto, SQL bootstrap (`aquacare-postgres`), SQL Flyway và toàn bộ Docker images (đối chiếu cả Git ref lẫn đủ 10/10 label OCI `org.opencontainers.image.revision` khi `DB_MODE=vps`, hoặc 9/9 khi `DB_MODE=external`, không build trên VPS).
 3. Đảm bảo `aquacare-postgres` (mạng nội bộ, không mở `5432`) ở trạng thái `healthy`.
 4. Chạy `migrate.sh --validate-only` (read-only) trên SQL của revision đích để **chặn rollback nếu schema CSDL không tương thích**, rồi mới chuyển revision và chạy Flyway migration qua container tạm `flyway/flyway:10 --rm` bằng `/etc/aquacare/migration.env`.
 5. Khởi chạy toàn bộ stack với `up -d --no-build` (Container `web` tự tiêm `https://api.<domain>` vào `/env-config.js`).
