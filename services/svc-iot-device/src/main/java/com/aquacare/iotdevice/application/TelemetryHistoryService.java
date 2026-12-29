@@ -70,7 +70,7 @@ public class TelemetryHistoryService {
       if (countSamples(pondId, channel, from, to) <= RAW_THRESHOLD) {
         return 0L;
       }
-      return Math.max(60L, ceilToMultiple(spanSeconds(span), MAX_POINTS, 60L));
+      return Math.max(60L, bucketSecondsForMaxPoints(from, to, span, MAX_POINTS, 60L));
     }
     if (span.compareTo(ONE_DAY) <= 0L) {
       if (countSamples(pondId, channel, from, to) <= RAW_THRESHOLD) {
@@ -84,7 +84,7 @@ public class TelemetryHistoryService {
     if (span.compareTo(THIRTY_DAYS) <= 0L) {
       return 7200L;
     }
-    return ceilToMultiple(spanSeconds(span), MAX_POINTS, 3600L);
+    return bucketSecondsForMaxPoints(from, to, span, MAX_POINTS, 3600L);
   }
 
   private long countSamples(UUID pondId, SensorChannel channel, Instant from, Instant to) {
@@ -97,12 +97,23 @@ public class TelemetryHistoryService {
   }
 
   /**
-   * Làm tròn lên bội số của {@code unitSeconds} sao cho số bucket không vượt quá {@code
-   * maxPoints}.
+   * Làm tròn lên bội số của {@code unitSeconds} sao cho tổng số bucket SQL trong khoảng đóng
+   * {@code [from, to]} (tính cả hai đầu mút sau {@code floor(epoch / bucket)}) không vượt quá
+   * {@code maxPoints}.
    */
-  private static long ceilToMultiple(long seconds, long maxPoints, long unitSeconds) {
-    long needed = Math.ceilDiv(seconds, maxPoints);
-    long units = Math.ceilDiv(needed, unitSeconds);
-    return units * unitSeconds;
+  private static long bucketSecondsForMaxPoints(
+      Instant from, Instant to, Duration span, long maxPoints, long unitSeconds) {
+    long needed = Math.ceilDiv(spanSeconds(span), maxPoints);
+    long bucketSeconds = Math.ceilDiv(needed, unitSeconds) * unitSeconds;
+    while (bucketCount(from, to, bucketSeconds) > maxPoints) {
+      bucketSeconds += unitSeconds;
+    }
+    return bucketSeconds;
+  }
+
+  private static long bucketCount(Instant from, Instant to, long bucketSeconds) {
+    return Math.floorDiv(to.getEpochSecond(), bucketSeconds)
+        - Math.floorDiv(from.getEpochSecond(), bucketSeconds)
+        + 1L;
   }
 }
