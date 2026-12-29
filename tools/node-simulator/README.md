@@ -4,8 +4,13 @@ Gửi telemetry và heartbeat lên Mosquitto đúng hợp đồng [`contracts/as
 
 | Topic | QoS | Payload |
 |---|---|---|
-| `aquacare/nodes/{mac}/telemetry` | 1 | `MqttTelemetry`: `seq` tăng dần, `recordedAt` (UTC), `readings` đủ `PH`, `TDS`, `TEMP`, `LEVEL` |
+| `aquacare/nodes/{mac}/telemetry` | 1 | `MqttTelemetry`: `seq` tăng dần, `recordedAt` (UTC), `readings` theo mặt nạ `PH`, `TDS`, `TEMP`, `LEVEL` |
 | `aquacare/nodes/{mac}/heartbeat` | 0 | `MqttHeartbeat`: `uptimeSec`, `fwVersion`, `rssi` |
+| `aquacare/nodes/{mac}/commands` | 1 | Nhận `RELAY`, `SET_MASK` |
+| `aquacare/nodes/{mac}/ack` | 1 | `commandId`, `status` |
+| `aquacare/nodes/{mac}/offline-sync` | 1 | `batchId`, `records` từ cũ đến mới |
+
+**Khi dùng trong báo cáo, ghi rõ “Dữ liệu giả lập AquaCare”.** Heartbeat có phiên bản firmware bắt đầu bằng `sim-`.
 
 ## 1. Chạy Mosquitto
 
@@ -52,10 +57,10 @@ python simulator.py --mac A1B2C3D4E5F6
 | `--interval 5` | Chu kỳ gửi telemetry (giây) |
 | `--heartbeat 20` | Chu kỳ heartbeat, 15–30 giây |
 | `--ph 5.5`, `--tds`, `--temp`, `--level` | Ép một kênh luôn bằng giá trị đã cho, ví dụ để thử cảnh báo vượt ngưỡng. Không nhận `nan`, `inf` |
-| `--drop 60 --drop-after 30` | Sau 30 giây chạy, giả mất mạng 60 giây: ngắt kết nối, ngừng gửi cả telemetry lẫn heartbeat, rồi tự kết nối lại. Bản tin trong lúc mất mạng bị bỏ, không gửi bù (offline-sync làm ở Sprint 4) |
-| `--count 100` | Gửi 100 telemetry rồi dừng. Bản tin bị bỏ khi giả mất mạng không tính. Chờ tối đa 10 giây để broker xác nhận (QoS 1, MQTT 5). Bản tin broker từ chối (ví dụ ACL) không tính. Thiếu xác nhận thì thoát mã `2` và ghi số thực tế |
+| `--drop 60 --drop-after 30` | Sau 30 giây chạy, giả mất mạng 60 giây: ngắt kết nối, ngừng gửi cả telemetry lẫn heartbeat, rồi tự kết nối lại. Vẫn lưu mẫu để gửi bù sau khi nối lại |
+| `--count 100` | Tạo 100 mẫu gồm cả mẫu ngoại tuyến rồi dừng sau khi gửi hết. Chờ tối đa 10 giây để broker xác nhận (QoS 1, MQTT 5). Bản tin broker từ chối (ví dụ ACL) không tính. Thiếu xác nhận thì thoát mã `2` và ghi số thực tế |
 | `--host`, `--port`, `--username`, `--password` | Mặc định `localhost`, `1883`, username là MAC, mật khẩu lấy từ `MQTT_PASSWORD` |
-| `--seq-start` | `seq` đầu tiên. Mặc định chạy tiếp `seq` của MAC đó, lưu ở `tools/node-simulator/.state/<MAC>.seq` trước mỗi lần gửi (lần đầu lấy Unix time). Nhờ vậy chạy lại, kể cả sau khi bị dừng đột ngột, cũng không bị `svc-iot-device` coi là bản tin trùng |
+| `--seq-start` | `seq` đầu tiên. Mặc định chạy tiếp `seq` của MAC đó, lưu ở `tools/node-simulator/.state/<MAC>.json` trước mỗi lần gửi (lần đầu lấy Unix time). Nhờ vậy chạy lại, kể cả sau khi bị dừng đột ngột, cũng không bị `svc-iot-device` coi là bản tin trùng |
 
 Hành vi khi lỗi:
 
@@ -64,3 +69,36 @@ Hành vi khi lỗi:
 - Broker tắt hoặc mất kết nối: giả lập tự kết nối lại khi broker lên, chờ giữa các lần thử từ 1 đến 30 giây.
 
 Giới hạn của `seq`: chỉ không trùng khi các lần chạy cùng MAC diễn ra tuần tự trên cùng một máy. Hai giả lập cùng MAC chạy song song, chạy từ máy khác, hoặc xóa thư mục `.state` thì có thể trùng. Khi đó tự đặt `--seq-start` lớn hơn các `seq` đã gửi.
+
+## 3. Chạy hai bo và thử lệnh
+
+Mở hai terminal tại `tools/node-simulator`, mỗi terminal chạy một dòng. Dùng tài khoản dev của `deploy` ở trên.
+
+```bash
+python simulator.py --mac A1B2C3D4E5F6 --password sim-dev-pass
+python simulator.py --mac B1B2C3D4E5F6 --password sim-dev-pass --drop-after 30 --drop 1800
+```
+
+Từ terminal thứ ba dùng Mosquitto CLI để nghe cả hai bo. Chạy các lệnh publish ở terminal khác (Bash).
+
+```bash
+mosquitto_sub -u svc-iot-device -P iot-dev-pass -t 'aquacare/nodes/+/#' -v
+mosquitto_pub -u svc-iot-device -P iot-dev-pass -q 1 -t aquacare/nodes/A1B2C3D4E5F6/commands -m '{"cmd":"RELAY","relay":"PUMP","on":true,"commandId":"r1"}'
+mosquitto_pub -u svc-iot-device -P iot-dev-pass -q 1 -t aquacare/nodes/A1B2C3D4E5F6/commands -m '{"cmd":"SET_MASK","adcMask":5,"commandId":"m1"}'
+```
+
+`RELAY` nhận `PUMP` hoặc `AERATOR` và giá trị boolean. `adcMask` từ 0 đến 15, các bit 0–3 lần lượt bật PH, TDS, TEMP, LEVEL. Giá trị 5 chỉ giữ PH và TEMP. Mẫu cũ giữ nguyên kênh tại thời điểm đo.
+
+ACK thành công là `APPLIED`. Sai lệnh có ID hợp lệ trả `REJECTED_LOCAL`. Dùng lại ID đã xử lý trả `DUPLICATE`, kể cả sau restart. JSON hỏng hoặc thiếu ID hợp lệ chỉ ghi cảnh báo. Dùng ID mới cho mỗi thao tác mới.
+
+## 4. Thử lỗi và khôi phục
+
+- `--no-ack` vẫn xử lý lệnh nhưng bỏ ACK. `--ack-delay 3` trì hoãn ACK 3 giây mà vẫn đo bình thường.
+- `--batch-size 50` giới hạn số mẫu mỗi lô mới. `--repeat-batch` phát mỗi lô hai lần với cùng nội dung và ID.
+- `--drop-after 0 --drop 1800 --interval 5 --count 360` tạo 360 mẫu trong 30 phút rồi gửi bù. Dùng MAC không có mẫu tồn khi đối chiếu số lượng.
+- File JSON riêng từng MAC lưu trạng thái rơ-le, mặt nạ, ID lệnh, seq kế tiếp và mẫu chờ gửi. Lần đầu nâng cấp đọc tiếp file `.seq` cũ. Chỉ xóa mẫu sau PUBACK thành công. Nếu bị dừng giữa chừng, chạy lại cùng MAC để gửi tiếp. QoS 1 có thể phát lại khi mất xác nhận. Bên nhận cần lọc trùng theo `batchId` và MAC/seq/kênh. PUBACK chỉ xác nhận broker đã nhận.
+- Dữ liệu chờ gửi và lịch sử ID không tự giới hạn dung lượng. Chỉ dùng cho thử nghiệm Sprint 3.
+
+## 5. Kiểm thử
+
+Chạy `python -m unittest -v` tại thư mục này. Các bài MQTT tự mở Mosquitto trên cổng loopback tạm với ACL và tài khoản dev của repo. Cần có `mosquitto` trong PATH hoặc đặt biến `MOSQUITTO` trỏ tới executable, nếu thiếu thì các bài MQTT sẽ bị bỏ qua. Bài 30 phút tạo 360 mốc đo cách nhau 5 giây mà không chờ thời gian thực.

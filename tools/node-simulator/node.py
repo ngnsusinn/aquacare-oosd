@@ -1,0 +1,99 @@
+import json
+import logging
+import os
+import time
+from uuid import uuid4
+
+log = logging.getLogger("node-simulator")
+CHANNEL_BITS = {"PH": 1, "TDS": 2, "TEMP": 4, "LEVEL": 8}
+
+
+class Node:
+    """Một luồng ghi trạng thái, bao gồm cả lô đang chờ PUBACK."""
+
+    def __init__(self, directory, mac, seq_start=None):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.path = directory / f"{mac}.json"
+        if self.path.exists():
+            self.data = json.loads(self.path.read_text(encoding="utf8"))
+        else:
+            legacy = directory / f"{mac}.seq"
+            seq = int(legacy.read_text()) if legacy.exists() else int(time.time())
+            self.data = {
+                "seq": seq,
+                "mask": 15,
+                "relays": {"PUMP": False, "AERATOR": False},
+                "commands": [],
+                "records": [],
+                "batch": None,
+            }
+        if seq_start is not None:
+            if self.data["records"] and seq_start < self.data["seq"]:
+                raise ValueError("Không thể lùi seq khi còn số đo chờ gửi")
+            self.data["seq"] = seq_start
+
+    def save(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, allow_nan=False), encoding="utf8")
+        # Windows có thể tạm khóa file đích khi tiến trình khác đang đọc.
+        for attempt in range(6):
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.01 * 2**attempt)
+
+    def command(self, raw):
+        try:
+            cmd = json.loads(raw)
+        except (ValueError, RecursionError):
+            log.warning("Lệnh không phải JSON hợp lệ")
+            return
+        cid = cmd.get("commandId") if isinstance(cmd, dict) else None
+        if not isinstance(cid, str) or not cid.strip():
+            log.warning("Thiếu commandId hợp lệ")
+            return
+        mask, relay, on = cmd.get("adcMask"), cmd.get("relay"), cmd.get("on")
+        if cid in self.data["commands"]:
+            return {"commandId": cid, "status": "DUPLICATE"}
+        status = "APPLIED"
+        if cmd.get("cmd") == "SET_MASK" and type(mask) is int and 0 <= mask <= 15:
+            self.data["mask"] = mask
+        elif (
+            cmd.get("cmd") == "RELAY"
+            and relay in ("PUMP", "AERATOR")
+            and isinstance(on, bool)
+        ):
+            self.data["relays"][relay] = on
+        else:
+            status = "REJECTED_LOCAL"
+        self.data["commands"].append(cid)
+        self.save()
+        return {"commandId": cid, "status": status}
+
+    def sample(self, readings, timestamp):
+        active = {
+            k: v for k, v in readings.items() if self.data["mask"] & CHANNEL_BITS[k]
+        }
+        record = {"seq": self.data["seq"], "recordedAt": timestamp, "readings": active}
+        self.data["seq"] += 1
+        self.data["records"].append(record)
+        self.save()
+        return record
+
+    def batch(self, size):
+        if not self.data["batch"]:
+            self.data["batch"] = {
+                "batchId": str(uuid4()),
+                "records": self.data["records"][:size],
+            }
+            self.save()
+        return self.data["batch"]
+
+    def confirm(self):
+        batch = self.data["batch"]
+        del self.data["records"][: len(batch["records"]) if batch else 1]
+        self.data["batch"] = None
+        self.save()
