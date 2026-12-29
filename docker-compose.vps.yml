@@ -40,6 +40,8 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    labels:
+      aquacare.config.sha256: "${ACME_HTTP_CONFIG_SHA256:-}"
     environment:
       WEB_DOMAIN: ${WEB_DOMAIN:?Missing WEB_DOMAIN in vps.env}
       API_DOMAIN: ${API_DOMAIN:?Missing API_DOMAIN in vps.env}
@@ -79,6 +81,8 @@ services:
   api-gateway:
     ports: !override
       - "443:8443"
+    labels:
+      aquacare.config.sha256: "${KONG_CONFIG_SHA256:-}"
     environment:
       KONG_PROXY_LISTEN: "0.0.0.0:8443 ssl"
       KONG_SSL_CERT: /etc/kong/certs/fullchain.pem
@@ -98,6 +102,8 @@ services:
 
   # RabbitMQ: nới start_period & timeout cho máy 2 vCPU khi toàn bộ 13 container khởi động cùng lúc sau reboot
   event-bus:
+    labels:
+      aquacare.config.sha256: "${RABBITMQ_CONFIG_SHA256:-}"
     healthcheck:
       timeout: 15s
       retries: 10
@@ -108,6 +114,8 @@ services:
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-mqtt-broker:${IMAGE_TAG:-latest}
     ports: !override
       - "8883:8883"
+    labels:
+      aquacare.config.sha256: "${MQTT_CONFIG_SHA256:-}"
     environment:
       MQTT_TLS_EXTRA_SAN: ""
       MQTT_TLS_HEALTHCHECK_HOST: ${MQTT_DOMAIN:?Missing MQTT_DOMAIN in vps.env}

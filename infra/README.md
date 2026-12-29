@@ -45,7 +45,11 @@ docker compose --profile local-db ps
   ```
 - **Nếu chỉ chạy riêng 3 container hạ tầng trong `infra/`** (Kong, RabbitMQ, Mosquitto — không chạy 7 microservice):
   ```bash
+  # Nếu khai báo JWT_PUBLIC_KEY trực tiếp trong .env (Cách 1 ở Mục 2):
   docker compose --env-file .env -f infra/docker-compose.yml up -d
+
+  # Nếu mount file khóa công khai qua JWT_PUBLIC_KEY_LOCATION (Cách 2 ở Mục 2 — truyền thêm -f vì cờ -f không tự đọc docker-compose.override.yml):
+  docker compose --env-file .env -f infra/docker-compose.yml -f infra/compose.jwt.yml up -d
   ```
 
 ---
@@ -122,7 +126,18 @@ docker compose --profile local-db ps
     # Hoặc nếu đã cấu hình DB ngoài / Supabase (DB_HOST != postgres, DB_SSLMODE=require, FLYWAY_ENABLED=false):
     docker compose up -d
     ```
-    *(Nếu chỉ chạy riêng `infra/docker-compose.yml` bằng `docker compose --env-file .env -f infra/docker-compose.yml up -d`, chỉ cần khối `api-gateway` và `JWT_PUBLIC_KEY_LOCATION`.)*
+  - **Khi chỉ chạy riêng 3 container hạ tầng (`-f infra/docker-compose.yml`) với Cách 2:** khi truyền cờ `-f`, Docker Compose **không** tự đọc `docker-compose.override.yml` ở thư mục gốc (nên `api-gateway` sẽ nhận `JWT_PUBLIC_KEY_LOCATION` mà thiếu mount `/run/secrets/jwt-public.pem` và dừng ngay). Hãy đặt riêng khối `api-gateway` trong file `infra/compose.jwt.yml` (không commit; đường dẫn tương đối tính từ `infra/` là `../secrets/jwt-public.pem`) và truyền rõ cả hai cờ `-f`:
+    ```yaml
+    # infra/compose.jwt.yml (ví dụ local khi chạy riêng infra/, không commit)
+    services:
+      api-gateway:
+        volumes:
+          - ../secrets/jwt-public.pem:/run/secrets/jwt-public.pem:ro
+    ```
+    ```bash
+    # Chạy tại thư mục gốc của repo (chỉ cần JWT_PUBLIC_KEY_LOCATION trong .env):
+    docker compose --env-file .env -f infra/docker-compose.yml -f infra/compose.jwt.yml up -d
+    ```
 - **Phòng thủ nhiều lớp (`SRS NFR-SEC-001`, `NFR-SEC-002`):** Kong kiểm chữ ký RS256, hạn `exp`, `iss`, giới hạn tần suất (`rate-limiting`) và CORS chặt theo `KONG_CORS_ORIGINS`; đồng thời **mọi microservice Java & Python đều tự xác minh lại JWT, vai trò (6 roles) và quyền chủ ao (`owner_user_id == sub`)**.
 
 ---
@@ -193,6 +208,9 @@ docker compose --profile local-db down
 
 # Dừng container khi chạy với DB ngoài (không có profile local-db)
 docker compose down
+
+# Dừng khi chỉ chạy riêng 3 container hạ tầng trong infra/
+docker compose --env-file .env -f infra/docker-compose.yml down
 
 # Dừng và xóa toàn bộ volume (reset sạch như máy mới)
 docker compose --profile local-db down -v

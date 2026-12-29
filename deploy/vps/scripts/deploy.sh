@@ -152,8 +152,10 @@ EOF
   IMAGE_TAG_VAL="${IMAGE_TAG_VAL:-latest}"
 
   ensure_clean_worktree() {
-    if ! git diff --quiet || ! git diff --cached --quiet; then
-      echo "ERROR: Thư mục Git ${REPO_ROOT} đang có thay đổi chưa commit. Hãy commit/stash/dọn sạch trước khi chuyển revision." >&2
+    if ! git -C "$REPO_ROOT" diff --quiet \
+       || ! git -C "$REPO_ROOT" diff --cached --quiet \
+       || [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" ]; then
+      echo "ERROR: Thư mục Git ${REPO_ROOT} đang có thay đổi chưa commit ở tệp đã được Git theo dõi. Hãy commit/stash/dọn sạch trước khi triển khai." >&2
       exit 1
     fi
   }
@@ -221,12 +223,10 @@ EOF
   # tuyệt đối không dính tệp chưa track như V3__scratch.sql trong thư mục làm việc.
   stage_revision_dir() {
     local target_commit="$1"
+    ensure_clean_worktree
     if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ] && [ "$STAGED_COMMIT" = "$target_commit" ]; then
       ACTIVE_DIR="$STAGE_DIR"
       return 0
-    fi
-    if [ "$target_commit" != "$ORIG_HEAD" ]; then
-      ensure_clean_worktree
     fi
     if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then
       git -C "$REPO_ROOT" worktree remove --force "$STAGE_DIR" >/dev/null 2>&1 || rm -rf "$STAGE_DIR"
@@ -249,6 +249,7 @@ EOF
     collect_compose_unset_args unset_args "$VPS_ENV_FILE" "$work_dir"
 
     local -a extra_env=("IMAGE_TAG=${IMAGE_TAG_VAL}")
+    collect_vps_config_hash_env extra_env "$work_dir"
     if [ "$DB_MODE" = "external" ]; then
       extra_env+=("POSTGRES_PASSWORD=unused_when_external_db")
     fi
@@ -384,6 +385,10 @@ EOF
     echo "Đã lưu IMAGE_TAG=${new_tag} vào ${VPS_ENV_FILE} sau khi triển khai thành công."
   }
 
+  # Kiểm tra ngay thay đổi chưa commit ở tệp đã track (kể cả khi tag trùng HEAD),
+  # trước khi tác động tới Git refs, image, PostgreSQL hay Flyway.
+  ensure_clean_worktree
+
   # 1. Cập nhật refs/tags từ Git nếu bật --update (CHƯA đổi working tree)
   if [ "$DO_UPDATE" -eq 1 ]; then
     echo "=== [1/7] Tải danh sách nhánh & tag mới nhất từ Git (git fetch --tags --prune origin) ==="
@@ -487,7 +492,24 @@ EOF
   # Đảm bảo luôn có worktree sạch STAGE_DIR cho TARGET_COMMIT trước bước validate & migrate
   stage_revision_dir "$TARGET_COMMIT"
 
+  # Lưu hàm băm nội dung các tệp cấu hình/entrypoint gắn ngoài ở revision gốc và revision đích
+  # để chủ động tạo lại container (kể cả khi nâng cấp/rollback qua commit cũ chưa có nhãn hash).
+  local -A ORIG_CFG_SHA=()
+  local -A TARGET_CFG_SHA=()
+  ORIG_CFG_SHA["acme-http"]="$(compute_files_sha256 "$REPO_ROOT" deploy/vps/nginx/acme-http.conf.template)"
+  ORIG_CFG_SHA["api-gateway"]="$(compute_files_sha256 "$REPO_ROOT" infra/kong/docker-entrypoint.sh infra/kong/kong.yml.template)"
+  ORIG_CFG_SHA["event-bus"]="$(compute_files_sha256 "$REPO_ROOT" infra/rabbitmq/docker-entrypoint.sh infra/rabbitmq/rabbitmq.conf infra/rabbitmq/definitions.json)"
+  ORIG_CFG_SHA["mqtt-broker"]="$(compute_files_sha256 "$REPO_ROOT" infra/mosquitto/mosquitto.conf infra/mosquitto/healthcheck.sh)"
+
+  TARGET_CFG_SHA["acme-http"]="$(compute_files_sha256 "$STAGE_DIR" deploy/vps/nginx/acme-http.conf.template)"
+  TARGET_CFG_SHA["api-gateway"]="$(compute_files_sha256 "$STAGE_DIR" infra/kong/docker-entrypoint.sh infra/kong/kong.yml.template)"
+  TARGET_CFG_SHA["event-bus"]="$(compute_files_sha256 "$STAGE_DIR" infra/rabbitmq/docker-entrypoint.sh infra/rabbitmq/rabbitmq.conf infra/rabbitmq/definitions.json)"
+  TARGET_CFG_SHA["mqtt-broker"]="$(compute_files_sha256 "$STAGE_DIR" infra/mosquitto/mosquitto.conf infra/mosquitto/healthcheck.sh)"
+
   echo "Revision đồng bộ (config + SQL + image): ${TARGET_COMMIT:0:7} (full: ${TARGET_COMMIT}, tag: ${IMAGE_TAG_VAL})"
+
+  # Kiểm tra lại lần nữa worktree sạch trước khi tác động tới PostgreSQL hoặc Flyway
+  ensure_clean_worktree
 
   # 5. Khởi động DB nội bộ (nếu DB_MODE=vps). Không tạo container postgres từ worktree tạm để tránh bind-mount đường dẫn tạm.
   if [ "$DB_MODE" = "vps" ]; then
@@ -518,8 +540,8 @@ EOF
 
   # Đồng bộ REPO_ROOT sang đúng TARGET_COMMIT để các bind-mount của Kong, Mosquitto, Nginx
   # trỏ cố định về đúng revision đã kiểm chứng (GIỮ NGUYÊN STAGE_DIR cho bước migrate ngay sau đó).
+  ensure_clean_worktree
   if [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
-    ensure_clean_worktree
     echo "Đang chuyển thư mục triển khai ${REPO_ROOT} sang revision ${TARGET_COMMIT:0:7}..."
     if [ -n "$ORIG_BRANCH" ] && [ "$DO_UPDATE" -eq 1 ] && git merge-base --is-ancestor "$ORIG_HEAD" "$TARGET_COMMIT"; then
       git merge --ff-only "$TARGET_COMMIT"
@@ -528,6 +550,11 @@ EOF
       git checkout --detach "$TARGET_COMMIT"
     fi
     REPO_SWITCHED=1
+  fi
+
+  if [ "$(git -C "$REPO_ROOT" rev-parse HEAD)" != "$TARGET_COMMIT" ]; then
+    echo "ERROR: HEAD của ${REPO_ROOT} không khớp revision đích ${TARGET_COMMIT}." >&2
+    exit 1
   fi
 
   # Dùng CÙNG bản SQL sạch của commit đích (STAGE_DIR) cho cả validate lẫn migrate
@@ -545,10 +572,63 @@ EOF
     STAGED_COMMIT=""
   fi
 
+  # Bảo đảm tuyệt đối thư mục REPO_ROOT dùng ở bước `up` sạch, đúng revision đích và khớp bản đã kiểm tra
+  ensure_clean_worktree
+  if [ "$(git -C "$REPO_ROOT" rev-parse HEAD)" != "$TARGET_COMMIT" ]; then
+    echo "ERROR: HEAD của ${REPO_ROOT} đã bị thay đổi trước bước khởi chạy stack." >&2
+    exit 1
+  fi
+  run_validation "$REPO_ROOT"
+
   # 7. Khởi chạy toàn bộ stack từ ảnh đã pull/build (--no-build) bằng cùng môi trường đã lọc
   echo "=== [7/7] Khởi chạy stack production (--no-build) & kiểm tra trạng thái ==="
+  local -A CONFIG_MOUNTED_CONTAINERS=(
+    ["acme-http"]="aquacare-acme-http"
+    ["api-gateway"]="aquacare-api-gateway"
+    ["event-bus"]="aquacare-event-bus"
+    ["mqtt-broker"]="aquacare-mqtt-broker"
+  )
+  local -A PRE_UP_CONTAINER_ID=()
+  local -A PRE_UP_CONFIG_LABEL=()
+  local cfg_svc cfg_cname pre_label
+  for cfg_svc in acme-http api-gateway event-bus mqtt-broker; do
+    cfg_cname="${CONFIG_MOUNTED_CONTAINERS[$cfg_svc]}"
+    PRE_UP_CONTAINER_ID["$cfg_svc"]="$(docker inspect -f '{{.Id}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
+    pre_label="$(docker inspect -f '{{if and .Config .Config.Labels}}{{index .Config.Labels "aquacare.config.sha256"}}{{end}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
+    [ "$pre_label" = "<no value>" ] && pre_label=""
+    PRE_UP_CONFIG_LABEL["$cfg_svc"]="$pre_label"
+  done
+
   STACK_TOUCHED=1
   run_compose_in "$REPO_ROOT" up -d --no-build --remove-orphans
+
+  # Với các container có gắn script/template ngoài (Kong, ACME Nginx, RabbitMQ, Mosquitto):
+  # nhãn `aquacare.config.sha256` đã làm đổi Compose config-hash trên các bản mới;
+  # nhánh dự phòng dưới đây đảm bảo kể cả khi nâng cấp/rollback qua commit cũ chưa có nhãn này,
+  # container vẫn được tạo lại nếu nội dung script/template thực sự đã thay đổi.
+  local post_id post_label need_recreate
+  for cfg_svc in acme-http api-gateway event-bus mqtt-broker; do
+    cfg_cname="${CONFIG_MOUNTED_CONTAINERS[$cfg_svc]}"
+    [ -n "${PRE_UP_CONTAINER_ID[$cfg_svc]}" ] || continue
+    post_id="$(docker inspect -f '{{.Id}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
+    if [ -n "$post_id" ] && [ "$post_id" != "${PRE_UP_CONTAINER_ID[$cfg_svc]}" ]; then
+      continue
+    fi
+    post_label="$(docker inspect -f '{{if and .Config .Config.Labels}}{{index .Config.Labels "aquacare.config.sha256"}}{{end}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
+    [ "$post_label" = "<no value>" ] && post_label=""
+    need_recreate=0
+    if [ "${ORIG_CFG_SHA[$cfg_svc]}" != "${TARGET_CFG_SHA[$cfg_svc]}" ]; then
+      need_recreate=1
+    elif [ -n "${PRE_UP_CONFIG_LABEL[$cfg_svc]}" ] && [ "${PRE_UP_CONFIG_LABEL[$cfg_svc]}" != "${TARGET_CFG_SHA[$cfg_svc]}" ]; then
+      need_recreate=1
+    elif [ -n "$post_label" ] && [ "$post_label" != "${TARGET_CFG_SHA[$cfg_svc]}" ]; then
+      need_recreate=1
+    fi
+    if [ "$need_recreate" -eq 1 ]; then
+      echo "Tệp cấu hình/entrypoint gắn ngoài của ${cfg_svc} đã thay đổi; tạo lại container ${cfg_cname} để áp dụng bản mới..."
+      run_compose_in "$REPO_ROOT" up -d --no-build --no-deps --force-recreate "$cfg_svc"
+    fi
+  done
 
   local EXPECTED_CONTAINERS=(
     aquacare-acme-http

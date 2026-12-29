@@ -36,6 +36,7 @@ EXTRA_COMPOSE_ENV_KEYS=(
   JWT_JWK_SET_URI POND_CONFIG_BASE_URL
   KONG_HTTP_PORT KONG_HTTPS_PORT KONG_WEB_DOMAIN KONG_API_DOMAIN KONG_WEB_UPSTREAM_URL
   KONG_SSL_CERT KONG_SSL_CERT_KEY KONG_PROXY_LISTEN
+  ACME_HTTP_CONFIG_SHA256 KONG_CONFIG_SHA256 RABBITMQ_CONFIG_SHA256 MQTT_CONFIG_SHA256
   MQTT_TLS_EXTRA_SAN MQTT_URL MQTT_CLIENT_ID
   RABBITMQ_HOST RABBITMQ_PORT RABBITMQ_VHOST
   SVC_IDENTITY_PORT SVC_POND_CONFIG_PORT SVC_IOT_DEVICE_PORT
@@ -151,4 +152,64 @@ collect_compose_unset_args() {
   for k in "${!_seen[@]}"; do
     _out_args+=(-u "$k")
   done
+}
+
+hash_stream_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 -r | awk '{print $1}'
+  else
+    echo "ERROR: Không tìm thấy sha256sum, shasum hoặc openssl để tính hàm băm SHA-256." >&2
+    return 1
+  fi
+}
+
+# Tính SHA-256 đại diện cho tập tệp cấu hình/entrypoint gắn ngoài trong một thư mục repo.
+# Nếu bất kỳ tệp nào đổi nội dung (kể cả nâng cấp hay rollback), hàm băm đổi theo.
+compute_files_sha256() {
+  local base_dir="$1"
+  shift
+  local rel_path full_path file_hash
+  {
+    for rel_path in "$@"; do
+      full_path="${base_dir}/${rel_path}"
+      if [ -f "$full_path" ]; then
+        file_hash="$(hash_stream_sha256 < "$full_path")"
+        printf '%s=%s\n' "$rel_path" "$file_hash"
+      else
+        printf '%s=MISSING\n' "$rel_path"
+      fi
+    done
+  } | hash_stream_sha256
+}
+
+# Tiêm biến băm nội dung cấu hình/entrypoint vào nhãn của các service dùng image tĩnh
+# (Kong, Nginx ACME, RabbitMQ, Mosquitto) để Docker Compose tự tạo lại container khi tệp đổi.
+collect_vps_config_hash_env() {
+  local -n _out_env="$1"
+  local work_dir="$2"
+  local acme_sha kong_sha rmq_sha mqtt_sha
+
+  acme_sha="$(compute_files_sha256 "$work_dir" \
+    deploy/vps/nginx/acme-http.conf.template)"
+  kong_sha="$(compute_files_sha256 "$work_dir" \
+    infra/kong/docker-entrypoint.sh \
+    infra/kong/kong.yml.template)"
+  rmq_sha="$(compute_files_sha256 "$work_dir" \
+    infra/rabbitmq/docker-entrypoint.sh \
+    infra/rabbitmq/rabbitmq.conf \
+    infra/rabbitmq/definitions.json)"
+  mqtt_sha="$(compute_files_sha256 "$work_dir" \
+    infra/mosquitto/mosquitto.conf \
+    infra/mosquitto/healthcheck.sh)"
+
+  _out_env+=(
+    "ACME_HTTP_CONFIG_SHA256=${acme_sha}"
+    "KONG_CONFIG_SHA256=${kong_sha}"
+    "RABBITMQ_CONFIG_SHA256=${rmq_sha}"
+    "MQTT_CONFIG_SHA256=${mqtt_sha}"
+  )
 }

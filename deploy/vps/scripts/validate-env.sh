@@ -604,6 +604,7 @@ if [ "$ERROR_COUNT" -eq 0 ] && [ "$HAS_DOCKER_COMPOSE" -eq 1 ] && [ -n "$PYTHON_
   UNSET_ENV_ARGS=()
   collect_compose_unset_args UNSET_ENV_ARGS "$VPS_ENV_FILE" "$COMPOSE_DIR"
   EXTRA_COMPOSE_ENV=()
+  collect_vps_config_hash_env EXTRA_COMPOSE_ENV "$COMPOSE_DIR"
   if [ -n "$IMAGE_TAG_OVERRIDE" ]; then
     EXTRA_COMPOSE_ENV+=("IMAGE_TAG=${IMAGE_TAG_OVERRIDE}")
   fi

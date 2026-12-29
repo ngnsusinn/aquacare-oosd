@@ -69,6 +69,7 @@ cd "$REPO_ROOT"
 UNSET_ENV_ARGS=()
 collect_compose_unset_args UNSET_ENV_ARGS "$VPS_ENV_FILE" "$REPO_ROOT"
 EXTRA_ENV=()
+collect_vps_config_hash_env EXTRA_ENV "$REPO_ROOT"
 if [ "$DB_MODE" = "external" ]; then
   EXTRA_ENV+=("POSTGRES_PASSWORD=unused_when_external_db")
 fi
