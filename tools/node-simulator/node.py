@@ -83,24 +83,34 @@ class Node:
         self.save()
         return {"commandId": cid, "status": status}
 
-    def sample(self, readings, timestamp):
-        if len(self.data["records"]) >= self.max_records:
-            log.warning("Bộ đệm đầy, tạm ngừng lấy mẫu đến khi gửi bù được")
-            return None
+    def sample(self, readings, timestamp, *, online=False):
         active = {
             k: v for k, v in readings.items() if self.data["mask"] & CHANNEL_BITS[k]
         }
+        if not active:
+            return None
+        if len(self.data["records"]) >= self.max_records:
+            log.warning("Bộ đệm đầy, tạm ngừng lấy mẫu đến khi gửi bù được")
+            return None
         record = {"seq": self.data["seq"], "recordedAt": timestamp, "readings": active}
         self.data["seq"] += 1
-        self.data["records"].append(record)
+        # Giữ topic qua restart. Mẫu cũ chưa có nhãn vẫn được gửi bù.
+        self.data["records"].append({"telemetry": record} if online else record)
         self.save()
         return record
 
     def batch(self, size):
         if not self.data["batch"]:
+            records = []
+            for record in self.data["records"][:size]:
+                if "telemetry" in record:
+                    break
+                records.append(record)
+            if not records:
+                raise ValueError("Không có mẫu ngoại tuyến ở đầu hàng đợi")
             self.data["batch"] = {
                 "batchId": str(uuid4()),
-                "records": self.data["records"][:size],
+                "records": records,
             }
             self.save()
         return self.data["batch"]

@@ -65,7 +65,7 @@ python simulator.py --mac A1B2C3D4E5F6
 Hành vi khi lỗi:
 
 - Sai mật khẩu: broker từ chối, giả lập thoát với mã `1`.
-- `--count N` mà broker không xác nhận đủ N bản tin (ví dụ broker không chạy): thoát với mã `2`.
+- Nếu broker không xác nhận đủ số mẫu hoặc người chạy nhấn Ctrl+C trước khi hoàn tất `--count N`, tiến trình thoát mã `2`. Khi chạy liên tục, Ctrl+C trả mã `0`.
 - Broker tắt hoặc mất kết nối: giả lập tự kết nối lại khi broker lên, chờ giữa các lần thử từ 1 đến 30 giây.
 
 Giới hạn của `seq`: chỉ không trùng khi các lần chạy cùng MAC diễn ra tuần tự trên cùng một máy. Hai giả lập cùng MAC chạy song song, chạy từ máy khác, hoặc xóa thư mục `.state` thì có thể trùng. Khi đó tự đặt `--seq-start` lớn hơn các `seq` đã gửi.
@@ -89,9 +89,13 @@ mosquitto_pub -u svc-iot-device -P iot-dev-pass -q 1 -t aquacare/nodes/A1B2C3D4E
 
 `RELAY` nhận `PUMP` hoặc `AERATOR` và giá trị boolean. `adcMask` từ 0 đến 15, các bit 0–3 lần lượt bật PH, TDS, TEMP, LEVEL. Giá trị 5 chỉ giữ PH và TEMP. Mẫu cũ giữ nguyên kênh tại thời điểm đo.
 
+Khi `adcMask = 0`, bo ngừng lấy mẫu, không cấp seq và không tăng bộ đếm `--count`. Bo vẫn gửi heartbeat, nhận lệnh và gửi các mẫu đã lưu. Bật lại ít nhất một kênh để tiếp tục đo.
+
 ACK thành công là `APPLIED`. Sai lệnh có ID hợp lệ trả `REJECTED_LOCAL`. Dùng lại ID đã xử lý trả `DUPLICATE`, kể cả sau restart. JSON hỏng hoặc thiếu ID hợp lệ chỉ ghi cảnh báo. Dùng ID mới cho mỗi thao tác mới.
 
 ## 4. Thử lỗi và khôi phục
+
+Bo chọn topic theo kết nối lúc đo. Mẫu đo khi có mạng đi qua `telemetry` dù đang chờ gửi bù. Chỉ các mẫu ngoại tuyến liên tiếp mới được gom lô `offline-sync`. Hàng đợi giữ thứ tự và topic qua lần khởi động lại. Mẫu tồn từ phiên bản cũ chưa có nhãn được coi là ngoại tuyến.
 
 - `--no-ack` vẫn xử lý lệnh nhưng bỏ ACK. `--ack-delay 3` trì hoãn ACK 3 giây mà vẫn đo bình thường.
 - `--batch-size 50` giới hạn số mẫu mỗi lô mới. `--repeat-batch` phát mỗi lô hai lần với cùng nội dung và ID.
@@ -103,4 +107,12 @@ ACK thành công là `APPLIED`. Sai lệnh có ID hợp lệ trả `REJECTED_LOC
 
 ## 5. Kiểm thử
 
-Chạy `python -m unittest -v` tại thư mục này. Các bài MQTT tự mở Mosquitto trên cổng loopback tạm với ACL và tài khoản dev của repo. Cần có `mosquitto` trong PATH hoặc đặt biến `MOSQUITTO` trỏ tới executable, nếu thiếu thì các bài MQTT sẽ bị bỏ qua. Bài 30 phút tạo 360 mốc đo cách nhau 5 giây mà không chờ thời gian thực.
+Bộ test nằm ở `tests/sprint-3/oop-36` trong [Aquacare-Test](https://github.com/ThaiDevv/Aquacare-Test). Trước khi PR kiểm thử được merge, dùng nhánh `test/OOP-36-node-simulator`. Chạy từ thư mục gốc repo kiểm chứng, thay đường dẫn bên dưới bằng checkout OOSD chứa OOP-36.
+
+```bash
+export AQUACARE_OOSD=/path/to/aquacare-oosd
+# PowerShell: $env:AQUACARE_OOSD = 'C:\path\to\aquacare-oosd'
+python -m unittest discover -s tests/sprint-3/oop-36 -v
+```
+
+Sau khi repo kiểm chứng đồng bộ mã OOP-36, có thể bỏ biến `AQUACARE_OOSD`. Các bài MQTT tự mở Mosquitto trên cổng loopback tạm với ACL và tài khoản dev của repo. Cần có `mosquitto` trong PATH hoặc đặt biến `MOSQUITTO` trỏ tới executable, nếu thiếu thì các bài MQTT sẽ bị bỏ qua. Bài 30 phút tạo 360 mốc đo cách nhau 5 giây mà không chờ thời gian thực.

@@ -13,9 +13,9 @@ from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty, Queue
+from threading import Event
 
 import paho.mqtt.client as mqtt
-
 from node import Node
 
 FW_VERSION = "sim-0.2.0"
@@ -215,6 +215,7 @@ def run(args):
         }
     )
     events = Queue()
+    connected = Event()
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2,
         client_id=f"sim-{args.mac}",
@@ -224,6 +225,7 @@ def run(args):
     client.reconnect_delay_set(min_delay=1, max_delay=30)
 
     def on_connect(c, userdata, flags, reason, properties):
+        connected.set()
         if reason.is_failure:
             log.error("Broker từ chối kết nối: %s", reason)
             if reason.value in AUTH_FAILURES:
@@ -244,17 +246,19 @@ def run(args):
     client.on_connect = on_connect
     client.on_publish = on_publish
     client.on_message = lambda c, u, msg: events.put(("command", msg.payload))
-    start = time.monotonic()
-    next_sample = next_heartbeat = start
-    drop_at = start + args.drop_after if args.drop else None
-    resume = deadline = pending = live = None
-    full_since = None
-    delayed = deque()
-    generated = 0
-    repeat = False
-    if drop_at != start:
-        connect()
     try:
+        if not args.drop or args.drop_after > 0:
+            connect()
+            # Cho phép hoàn tất bắt tay trước mẫu đầu, vẫn đo khi broker vắng mặt.
+            connected.wait(timeout=1)
+        start = time.monotonic()
+        next_sample = next_heartbeat = start
+        drop_at = start + args.drop_after if args.drop else None
+        resume = deadline = pending = None
+        full_since = None
+        delayed = deque()
+        generated = 0
+        repeat = False
         while True:
             now = time.monotonic()
             if drop_at is not None and now >= drop_at:
@@ -268,18 +272,17 @@ def run(args):
 
             online = resume is None and client.is_connected()
             if now >= next_sample and (not args.count or generated < args.count):
-                # Mẫu đầu khi khởi động vẫn là telemetry nếu chưa có dữ liệu tồn.
-                if (
-                    not node.data["records"]
-                    and resume is None
-                    and (online or not generated)
-                ):
-                    live = node.data["seq"]
-                record = node.sample(sensors.read(), now_iso())
+                record = (
+                    node.sample(sensors.read(), now_iso(), online=online)
+                    if node.data["mask"]
+                    else None
+                )
                 if record is not None:
                     full_since = None
                     log.info("Giả lập seq=%s %s", record["seq"], record["readings"])
                     generated += 1
+                elif not node.data["mask"]:
+                    full_since = None
                 elif args.count and full_since is None:
                     full_since = max(now, resume or now)
                 next_sample += args.interval
@@ -298,8 +301,8 @@ def run(args):
                 # Paho tự gửi lại QoS 1 chưa được xác nhận khi kết nối lại.
                 if pending is None and node.data["records"]:
                     first = node.data["records"][0]
-                    if first["seq"] == live:
-                        topic, payload = "telemetry", first
+                    if "telemetry" in first:
+                        topic, payload = "telemetry", first["telemetry"]
                     else:
                         topic, payload = "offline-sync", node.batch(args.batch_size)
                     pending = client.publish(prefix + topic, encode(payload), qos=1).mid
@@ -342,9 +345,8 @@ def run(args):
                     node.confirm()
                     full_since = None
                     repeat = False
-                    live = None
     except KeyboardInterrupt:
-        return 0
+        return 2 if args.count else 0
     finally:
         client.disconnect()
         client.loop_stop()
