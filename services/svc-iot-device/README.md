@@ -71,8 +71,8 @@ Kiểm tra `http://localhost:8083/health/ready`.
 | `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` | `localhost`, `5672`, `guest`, `guest`, `/` |
 | `MQTT_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` | `tcp://localhost:1883`, `svc-iot-device`, bắt buộc, `svc-iot-device` |
 | `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:5173,http://127.0.0.1:5173` |
-| `WS_KEEPALIVE_INTERVAL_MS` | `25000` (phải `> 0` và `< 60000`) |
-| `WS_KEEPALIVE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`) |
+| `WS_KEEPALIVE_INTERVAL_MS` | `25000` (phải `> 0`; tổng với `WS_KEEPALIVE_CHECK_INTERVAL_MS` phải `<= 55000` để chừa dự phòng dưới Kong `read_timeout: 60000`) |
+| `WS_KEEPALIVE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`; tổng với `WS_KEEPALIVE_INTERVAL_MS` phải `<= 55000`) |
 | `HEARTBEAT_OFFLINE_TIMEOUT_SECONDS` | `90` (phải `> 0`) |
 | `HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`) |
 | `HEARTBEAT_REBOOT_TOLERANCE_SECONDS` | `5` (phải `>= 0`) |

@@ -31,7 +31,7 @@ Mỗi thao tác liệt kê mã lỗi áp dụng. `401` biểu thị xác thực 
 
 ## Sự kiện, WebSocket và lệnh xuống bo
 
-`asyncapi.yaml` bản **0.2.1** là nguồn chân lý cho kênh WebSocket `/ws/v1/ponds/{pondId}/live` qua server `ws-gateway`: client gửi `WsAuthRequest` (`{"type":"auth","token":"<JWT>"}`) và nhận `oneOf` gồm `WsTelemetry` (đủ 4 kênh `PH`, `TDS`, `TEMP`, `LEVEL`, kèm `faults` khi có lỗi và `isOfflineSynced`) hoặc `WsDeviceStatus`. Kênh này ghi rõ mã đóng `1007`/`1008`, HTTP `403` khi sai `Origin` và RFC 6455 Ping giữ kết nối mặc định mỗi 25 giây.
+`asyncapi.yaml` bản **0.2.1** là nguồn chân lý cho kênh WebSocket `/ws/v1/ponds/{pondId}/live` qua server `ws-gateway`: client gửi `WsAuthRequest` (`{"type":"auth","token":"<JWT>"}`) và nhận `oneOf` gồm `WsTelemetry` (đủ 4 kênh `PH`, `TDS`, `TEMP`, `LEVEL`, kèm `faults` khi có lỗi và `isOfflineSynced`) hoặc `WsDeviceStatus`. Kênh này ghi rõ mã đóng `1007`/`1008`, HTTP `403` khi sai `Origin` và RFC 6455 Ping giữ kết nối mặc định mỗi 25 giây (kiểm tra mỗi 5 giây, bắt buộc tổng hai chu kỳ `<= 55000` ms).
 
 Tên channel RabbitMQ chính là routing key. Mỗi sự kiện có bốn trường của `EventEnvelope` ở cấp ngoài cùng cùng với dữ liệu nghiệp vụ. Service phát ghi Outbox trong giao dịch nghiệp vụ. Consumer xử lý lũy đẳng theo `eventId` và chuyển sự kiện lỗi vào `<service>.<event>.dlq`.
 

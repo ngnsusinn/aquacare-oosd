@@ -32,18 +32,29 @@ public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
 
     public static final long DEFAULT_KEEPALIVE_INTERVAL_MS = 25_000L;
     public static final long DEFAULT_KEEPALIVE_CHECK_INTERVAL_MS = 5_000L;
-    public static final long MAX_KEEPALIVE_INTERVAL_MS = 59_999L;
+    public static final long KONG_READ_TIMEOUT_MS = 60_000L;
+    public static final long KEEPALIVE_SAFETY_MARGIN_MS = 5_000L;
+    public static final long MAX_KEEPALIVE_WINDOW_MS =
+        KONG_READ_TIMEOUT_MS - KEEPALIVE_SAFETY_MARGIN_MS;
 
     @ConstructorBinding
     public Ws {
       allowedOriginPatterns =
           allowedOriginPatterns == null ? List.of() : List.copyOf(allowedOriginPatterns);
       Assert.isTrue(
-          keepaliveIntervalMs > 0L && keepaliveIntervalMs <= MAX_KEEPALIVE_INTERVAL_MS,
-          "aquacare.ws.keepalive-interval-ms must be > 0 and < 60000");
+          keepaliveIntervalMs > 0L,
+          "aquacare.ws.keepalive-interval-ms must be > 0");
       Assert.isTrue(
           keepaliveCheckIntervalMs > 0L,
           "aquacare.ws.keepalive-check-interval-ms must be > 0");
+      Assert.isTrue(
+          keepaliveCheckIntervalMs < MAX_KEEPALIVE_WINDOW_MS
+              && keepaliveIntervalMs <= MAX_KEEPALIVE_WINDOW_MS - keepaliveCheckIntervalMs,
+          "aquacare.ws.keepalive-interval-ms + aquacare.ws.keepalive-check-interval-ms must be <= "
+              + MAX_KEEPALIVE_WINDOW_MS
+              + " to keep headroom below Kong read_timeout ("
+              + KONG_READ_TIMEOUT_MS
+              + " ms)");
     }
 
     public Ws(List<String> allowedOriginPatterns) {

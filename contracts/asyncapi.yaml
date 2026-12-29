@@ -256,8 +256,9 @@ channels:
       - Sau khi xác thực, server gửi ảnh chụp `WsDeviceStatus` hiện tại rồi đẩy
         `WsTelemetry`/`WsDeviceStatus` mỗi khi có số đo mới hoặc trạng thái thiết bị thay đổi.
       - Khi phiên im lặng, server gửi khung điều khiển RFC 6455 Ping định kỳ (mặc định mỗi 25 giây,
-        cấu hình qua `WS_KEEPALIVE_INTERVAL_MS`) để giữ kết nối qua Kong (`read_timeout: 60000`);
-        client trả Pong theo chuẩn WebSocket.
+        kiểm tra mỗi 5 giây; cấu hình qua `WS_KEEPALIVE_INTERVAL_MS` và
+        `WS_KEEPALIVE_CHECK_INTERVAL_MS`, bắt buộc tổng `<= 55000` ms) để chừa khoảng dự phòng
+        dưới `read_timeout: 60000` của Kong; client trả Pong theo chuẩn WebSocket.
       - Đóng kết nối: mã `1007` khi `pondId` không phải UUID; mã `1008` khi quá 10 giây không gửi
         `auth`, bản tin đầu không phải `auth`, token thiếu/hết hạn/sai chữ ký/sai `iss`/sai vai trò
         hoặc không phải chủ ao. Header `Origin` không nằm trong `WS_ALLOWED_ORIGIN_PATTERNS` bị từ
@@ -545,7 +546,7 @@ components:
             description: >-
               Có thể rỗng khi faults có ít nhất một kênh hợp lệ. Kênh trùng với faults bị loại khỏi
               readings để ưu tiên mã lỗi; giá trị null chỉ hợp lệ cho kênh có trong faults; kênh lạ
-              ngoài PH, TDS, TEMP, LEVEL bị bỏ qua.
+              ngoài PH, TDS, TEMP, LEVEL bị bỏ qua (kể cả khi giá trị là null).
             additionalProperties: { type: [number, 'null'] }
           faults:
             type: object
