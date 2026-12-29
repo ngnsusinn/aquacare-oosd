@@ -7,9 +7,12 @@ set -euo pipefail
 #
 # Bảo đảm tính nhất quán & an toàn rollback:
 #   - Cấu hình Compose/Kong/Mosquitto, SQL Flyway và Docker images LUÔN dùng
-#     cùng một Git revision (đối chiếu cả Git ref và label OCI org.opencontainers.image.revision).
-#   - Trước khi chuyển revision hoặc áp migration, chạy Flyway validate (read-only)
-#     trên SQL của revision đích để CHẶN rollback nếu schema CSDL không tương thích.
+#     cùng một Git revision (đối chiếu Git ref và đủ 9/9 label OCI
+#     org.opencontainers.image.revision cho ảnh kéo từ registry).
+#   - Mọi lệnh Docker Compose (`config`, `pull`, `build`, `up`, `ps`) đều dùng
+#     CÙNG một môi trường đã lọc sạch biến shell, chỉ nhận cấu hình từ vps.env.
+#   - Cả bước Flyway validate (read-only) lẫn migrate đều gắn CÙNG bản SQL sạch
+#     của commit đích từ worktree tạm (không bị ảnh hưởng bởi file chưa track).
 #   - Chỉ ghi IMAGE_TAG mới vào vps.env SAU KHI toàn bộ bước kiểm tra, khởi chạy
 #     và xác minh healthy thành công.
 # =============================================================================
@@ -20,6 +23,7 @@ ORIG_HEAD=""
 ORIG_BRANCH=""
 TMP_ROOT=""
 STAGE_DIR=""
+STAGED_COMMIT=""
 REPO_SWITCHED=0
 FF_MERGED=0
 STACK_TOUCHED=0
@@ -28,6 +32,10 @@ main() {
   local SCRIPT_DIR
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+
+  # Nạp thư viện lọc môi trường Compose & đọc dotenv dùng chung
+  # shellcheck source=deploy/vps/scripts/lib-compose-env.sh
+  source "${SCRIPT_DIR}/lib-compose-env.sh"
 
   local VPS_ENV_FILE="${VPS_ENV_FILE:-/etc/aquacare/vps.env}"
   local MIGRATION_ENV_FILE="${MIGRATION_ENV_FILE:-/etc/aquacare/migration.env}"
@@ -38,13 +46,22 @@ main() {
   local TAG_OVERRIDE=""
   local REVISION_OVERRIDE=""
 
+  require_opt_arg() {
+    local opt="$1"
+    local argc="$2"
+    if [ "$argc" -lt 2 ]; then
+      echo "ERROR: Thiếu giá trị cho tham số ${opt}." >&2
+      exit 1
+    fi
+  }
+
   while [ $# -gt 0 ]; do
     case "$1" in
       --update) DO_UPDATE=1; shift ;;
-      --tag) TAG_OVERRIDE="$2"; shift 2 ;;
-      --revision) REVISION_OVERRIDE="$2"; shift 2 ;;
-      --env-file) VPS_ENV_FILE="$2"; shift 2 ;;
-      --migration-env) MIGRATION_ENV_FILE="$2"; shift 2 ;;
+      --tag) require_opt_arg "$1" "$#"; TAG_OVERRIDE="$2"; shift 2 ;;
+      --revision) require_opt_arg "$1" "$#"; REVISION_OVERRIDE="$2"; shift 2 ;;
+      --env-file) require_opt_arg "$1" "$#"; VPS_ENV_FILE="$2"; shift 2 ;;
+      --migration-env) require_opt_arg "$1" "$#"; MIGRATION_ENV_FILE="$2"; shift 2 ;;
       --skip-migrate) SKIP_MIGRATE=1; shift ;;
       --skip-pull) SKIP_PULL=1; shift ;;
       --local-build) LOCAL_BUILD=1; shift ;;
@@ -88,10 +105,12 @@ EOF
   ORIG_BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
 
   TMP_ROOT="$(mktemp -d)"
+  mkdir -p "${TMP_ROOT}/private" "${TMP_ROOT}/scripts"
+  chmod 0700 "${TMP_ROOT}/private"
 
-  # Lưu bản sao validator & migrate.sh hiện tại vào TMP_ROOT để kể cả khi rollback về
+  # Lưu bản sao thư viện, validator & migrate.sh hiện tại vào TMP_ROOT để kể cả khi rollback về
   # commit cũ hơn, các cơ chế kiểm tra tương thích schema và bảo mật vẫn hoạt động đầy đủ.
-  mkdir -p "${TMP_ROOT}/scripts"
+  cp "${SCRIPT_DIR}/lib-compose-env.sh" "${TMP_ROOT}/scripts/lib-compose-env.sh"
   cp "${SCRIPT_DIR}/validate-env.sh" "${TMP_ROOT}/scripts/validate-env.sh"
   cp "${SCRIPT_DIR}/migrate.sh" "${TMP_ROOT}/scripts/migrate.sh"
   local VALIDATOR_SCRIPT="${TMP_ROOT}/scripts/validate-env.sh"
@@ -102,6 +121,7 @@ EOF
     if [ -n "${STAGE_DIR:-}" ] && [ -d "${STAGE_DIR}" ]; then
       git -C "${REPO_ROOT}" worktree remove --force "${STAGE_DIR}" >/dev/null 2>&1 || rm -rf "${STAGE_DIR}"
       STAGE_DIR=""
+      STAGED_COMMIT=""
     fi
     # Nếu lỗi xảy ra sau khi chuyển REPO_ROOT nhưng trước khi chạy `compose up`, khôi phục lại revision cũ
     if [ "$rc" -ne 0 ] && [ "${REPO_SWITCHED:-0}" -eq 1 ] && [ "${STACK_TOUCHED:-0}" -eq 0 ]; then
@@ -123,51 +143,11 @@ EOF
   }
   trap cleanup EXIT
 
-  to_tool_path() {
-    local p="$1"
-    if command -v cygpath >/dev/null 2>&1; then
-      cygpath -m "$p"
-    else
-      printf '%s' "$p"
-    fi
-  }
-
-  read_env_val() {
-    local key="$1"
-    local line k val found=""
-    while IFS= read -r line || [ -n "$line" ]; do
-      line="${line%$'\r'}"
-      if [[ "$line" =~ ^[[:space:]]*$ ]] || [[ "$line" =~ ^[[:space:]]*# ]]; then
-        continue
-      fi
-      if [[ "$line" != *"="* ]]; then
-        continue
-      fi
-      k="${line%%=*}"
-      val="${line#*=}"
-      k="${k#export }"
-      k="$(printf '%s' "$k" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-      if [ "$k" != "$key" ]; then
-        continue
-      fi
-      val="${val#"${val%%[![:space:]]*}"}"
-      if [[ "$val" =~ ^\"(([^\"\\]|\\.)*)\"([[:space:]]*(#.*)?)?$ ]]; then
-        val="${BASH_REMATCH[1]}"
-      elif [[ "$val" =~ ^\'([^\']*)\'([[:space:]]*(#.*)?)?$ ]]; then
-        val="${BASH_REMATCH[1]}"
-      else
-        val="$(printf '%s' "$val" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')"
-      fi
-      found="$val"
-    done < "$VPS_ENV_FILE"
-    printf '%s' "$found"
-  }
-
   local DB_MODE IMAGE_REGISTRY_VAL ENV_IMAGE_TAG IMAGE_TAG_VAL
-  DB_MODE="$(read_env_val DB_MODE)"
-  IMAGE_REGISTRY_VAL="$(read_env_val IMAGE_REGISTRY)"
+  DB_MODE="$(read_dotenv_var "$VPS_ENV_FILE" DB_MODE)"
+  IMAGE_REGISTRY_VAL="$(read_dotenv_var "$VPS_ENV_FILE" IMAGE_REGISTRY)"
   IMAGE_REGISTRY_VAL="${IMAGE_REGISTRY_VAL:-ghcr.io/ngnsusinn}"
-  ENV_IMAGE_TAG="$(read_env_val IMAGE_TAG)"
+  ENV_IMAGE_TAG="$(read_dotenv_var "$VPS_ENV_FILE" IMAGE_TAG)"
   IMAGE_TAG_VAL="${TAG_OVERRIDE:-$ENV_IMAGE_TAG}"
   IMAGE_TAG_VAL="${IMAGE_TAG_VAL:-latest}"
 
@@ -198,7 +178,10 @@ EOF
   resolve_commit_from_tag() {
     local tag="$1"
     local sha_part resolved
-    if [[ "$tag" =~ ^sha-([0-9a-fA-F]{7,40})$ ]]; then
+    if [[ "$tag" == sha-* ]]; then
+      if [[ ! "$tag" =~ ^sha-([0-9a-fA-F]{7,64})$ ]]; then
+        return 3
+      fi
       sha_part="${BASH_REMATCH[1]}"
       if resolved="$(git rev-parse --verify --quiet "${sha_part}^{commit}" 2>/dev/null)"; then
         printf '%s' "$resolved"
@@ -233,25 +216,43 @@ EOF
     return 1
   }
 
+  # Luôn tạo worktree sạch tách biệt cho commit đích (kể cả khi trùng ORIG_HEAD)
+  # để cả bước validate, local-build và Flyway migrate chỉ đọc đúng mã nguồn/SQL đã commit,
+  # tuyệt đối không dính tệp chưa track như V3__scratch.sql trong thư mục làm việc.
   stage_revision_dir() {
     local target_commit="$1"
-    if [ "$target_commit" = "$ORIG_HEAD" ]; then
-      ACTIVE_DIR="$REPO_ROOT"
+    if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ] && [ "$STAGED_COMMIT" = "$target_commit" ]; then
+      ACTIVE_DIR="$STAGE_DIR"
       return 0
     fi
-    ensure_clean_worktree
+    if [ "$target_commit" != "$ORIG_HEAD" ]; then
+      ensure_clean_worktree
+    fi
     if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then
       git -C "$REPO_ROOT" worktree remove --force "$STAGE_DIR" >/dev/null 2>&1 || rm -rf "$STAGE_DIR"
       STAGE_DIR=""
+      STAGED_COMMIT=""
     fi
     STAGE_DIR="${TMP_ROOT}/stage-${target_commit:0:12}"
     git -C "$REPO_ROOT" worktree add --quiet --detach "$STAGE_DIR" "$target_commit"
+    if [ -d "${STAGE_DIR}/services" ]; then
+      chmod -R a+rX "${STAGE_DIR}/services"
+    fi
+    STAGED_COMMIT="$target_commit"
     ACTIVE_DIR="$STAGE_DIR"
   }
 
   run_compose_in() {
     local work_dir="$1"
     shift
+    local -a unset_args=()
+    collect_compose_unset_args unset_args "$VPS_ENV_FILE" "$work_dir"
+
+    local -a extra_env=("IMAGE_TAG=${IMAGE_TAG_VAL}")
+    if [ "$DB_MODE" = "external" ]; then
+      extra_env+=("POSTGRES_PASSWORD=unused_when_external_db")
+    fi
+
     local -a cmd=(
       docker compose
       --project-directory "$(to_tool_path "$work_dir")"
@@ -262,11 +263,7 @@ EOF
     if [ "$DB_MODE" = "vps" ]; then
       cmd+=(--profile local-db)
     fi
-    if [ "$DB_MODE" = "external" ]; then
-      IMAGE_TAG="$IMAGE_TAG_VAL" POSTGRES_PASSWORD="unused_when_external_db" "${cmd[@]}" "$@"
-    else
-      IMAGE_TAG="$IMAGE_TAG_VAL" "${cmd[@]}" "$@"
-    fi
+    env "${unset_args[@]}" "${extra_env[@]}" "${cmd[@]}" "$@"
   }
 
   run_validation() {
@@ -283,6 +280,8 @@ EOF
     bash "$VALIDATOR_SCRIPT" "${validate_args[@]}"
   }
 
+  # Bắt buộc kiểm tra đủ 9/9 image kéo từ registry có cùng label OCI org.opencontainers.image.revision
+  # hợp lệ; không bỏ qua lỗi docker image inspect hay image thiếu label.
   inspect_images_revision() {
     local img_names=(
       aquacare-web
@@ -295,18 +294,41 @@ EOF
       aquacare-svc-feeding-vision
       aquacare-svc-ai-rag
     )
-    local found_rev="" img full_ref rev
+    local found_rev="" img full_ref rev err_out rc=0 checked=0
+    local inspect_err_file="${TMP_ROOT}/private/inspect.err"
     for img in "${img_names[@]}"; do
       full_ref="${IMAGE_REGISTRY_VAL}/${img}:${IMAGE_TAG_VAL}"
-      rev="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$full_ref" 2>/dev/null | tr -d '\r' || true)"
-      [ -z "$rev" ] && continue
+      if ! rev="$(docker image inspect -f '{{if and .Config .Config.Labels}}{{index .Config.Labels "org.opencontainers.image.revision"}}{{end}}' "$full_ref" 2>"$inspect_err_file")"; then
+        err_out="$(tr '\n' ' ' < "$inspect_err_file" | tr -d '\r')"
+        echo "ERROR: Không thể inspect Docker image '${full_ref}': ${err_out:-docker image inspect thất bại}." >&2
+        rc=2
+        continue
+      fi
+      rev="$(printf '%s' "$rev" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      if [ -z "$rev" ] || [ "$rev" = "<no value>" ]; then
+        echo "ERROR: Image '${full_ref}' thiếu label bắt buộc 'org.opencontainers.image.revision'." >&2
+        rc=2
+        continue
+      fi
+      if ! printf '%s' "$rev" | grep -Eq '^[0-9a-fA-F]{7,64}$'; then
+        echo "ERROR: Image '${full_ref}' có label 'org.opencontainers.image.revision' không hợp lệ ('${rev}')." >&2
+        rc=2
+        continue
+      fi
+      rev="$(printf '%s' "$rev" | tr '[:upper:]' '[:lower:]')"
+      checked=$((checked + 1))
       if [ -z "$found_rev" ]; then
         found_rev="$rev"
       elif [ "$found_rev" != "$rev" ]; then
         echo "ERROR: Các image của tag '${IMAGE_TAG_VAL}' không cùng Git revision (${found_rev} vs ${rev} ở ${img})." >&2
-        return 2
+        rc=2
       fi
     done
+
+    if [ "$rc" -ne 0 ] || [ "$checked" -ne "${#img_names[@]}" ] || [ -z "$found_rev" ]; then
+      echo "ERROR: Yêu cầu kiểm tra đủ ${#img_names[@]}/${#img_names[@]} image có cùng label 'org.opencontainers.image.revision' hợp lệ trước khi chuyển phiên bản (hợp lệ: ${checked}/${#img_names[@]})." >&2
+      return 2
+    fi
     printf '%s' "$found_rev"
     return 0
   }
@@ -338,13 +360,15 @@ EOF
       echo "Cảnh báo: Không có quyền ghi ${VPS_ENV_FILE}; bỏ qua lưu IMAGE_TAG=${new_tag}." >&2
       return 0
     fi
-    local updated_tmp="${TMP_ROOT}/vps.env.updated"
-    if grep -q '^[[:space:]]*IMAGE_TAG=' "$VPS_ENV_FILE"; then
+    local updated_tmp="${TMP_ROOT}/private/vps.env.updated"
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?IMAGE_TAG=' "$VPS_ENV_FILE"; then
       awk -v tag="$new_tag" '
         BEGIN { updated = 0 }
-        /^[[:space:]]*IMAGE_TAG=/ && !updated {
-          print "IMAGE_TAG=" tag
-          updated = 1
+        /^[[:space:]]*(export[[:space:]]+)?IMAGE_TAG=/ {
+          if (!updated) {
+            print "IMAGE_TAG=" tag
+            updated = 1
+          }
           next
         }
         { print }
@@ -353,8 +377,10 @@ EOF
       cat "$VPS_ENV_FILE" > "$updated_tmp"
       printf '\nIMAGE_TAG=%s\n' "$new_tag" >> "$updated_tmp"
     fi
+    chmod 0600 "$updated_tmp"
     # Ghi đè nội dung trực tiếp để giữ nguyên inode, owner và quyền 0600 của vps.env
     cat "$updated_tmp" > "$VPS_ENV_FILE"
+    rm -f "$updated_tmp"
     echo "Đã lưu IMAGE_TAG=${new_tag} vào ${VPS_ENV_FILE} sau khi triển khai thành công."
   }
 
@@ -364,41 +390,51 @@ EOF
     git fetch --tags --prune origin
   fi
 
-  # 2. Xác định Git revision tương ứng cho cấu hình, SQL và image (CHƯA ghi vps.env)
+  # 2. Phân giải Git revision đồng bộ cho cấu hình, SQL và image TRƯỚC khi build/pull (CHƯA ghi vps.env)
   echo "=== [2/7] Xác định revision đồng bộ cho cấu hình, SQL và image (tag: ${IMAGE_TAG_VAL}) ==="
   local TARGET_COMMIT=""
+  local TAG_COMMIT=""
+  local tag_rc=0
+  TAG_COMMIT="$(resolve_commit_from_tag "$IMAGE_TAG_VAL")" || tag_rc=$?
+  if [ "$tag_rc" -eq 3 ]; then
+    echo "ERROR: Tag SHA '${IMAGE_TAG_VAL}' không hợp lệ (bắt buộc dạng sha-<7..64 ký tự hex>)." >&2
+    exit 1
+  elif [ "$tag_rc" -eq 2 ]; then
+    echo "ERROR: Không tìm thấy commit tương ứng với tag '${IMAGE_TAG_VAL}' trong repo Git. Hãy chạy kèm --update." >&2
+    exit 1
+  fi
+
   if [ -n "$REVISION_OVERRIDE" ]; then
     if ! TARGET_COMMIT="$(resolve_git_ref_commit "$REVISION_OVERRIDE")"; then
       echo "ERROR: Không tìm thấy Git revision '${REVISION_OVERRIDE}' trong repo cục bộ. Hãy chạy kèm --update." >&2
       exit 1
     fi
+    if [ -n "$TAG_COMMIT" ] && [ "$TAG_COMMIT" != "$TARGET_COMMIT" ]; then
+      echo "ERROR: Tag '${IMAGE_TAG_VAL}' (commit ${TAG_COMMIT:0:7}) không khớp với --revision '${REVISION_OVERRIDE}' (commit ${TARGET_COMMIT:0:7})." >&2
+      exit 1
+    fi
+  elif [ -n "$TAG_COMMIT" ]; then
+    TARGET_COMMIT="$TAG_COMMIT"
   elif [ "$LOCAL_BUILD" -eq 1 ]; then
     if [ "$DO_UPDATE" -eq 1 ] && [ -n "$ORIG_BRANCH" ] && git rev-parse --verify --quiet "refs/remotes/origin/${ORIG_BRANCH}^{commit}" >/dev/null 2>&1; then
       TARGET_COMMIT="$(git rev-parse "refs/remotes/origin/${ORIG_BRANCH}^{commit}")"
     else
       TARGET_COMMIT="$ORIG_HEAD"
     fi
-  else
-    local tag_rc=0
-    TARGET_COMMIT="$(resolve_commit_from_tag "$IMAGE_TAG_VAL")" || tag_rc=$?
-    if [ "$tag_rc" -eq 2 ]; then
-      echo "ERROR: Không tìm thấy commit tương ứng với tag '${IMAGE_TAG_VAL}' trong repo Git. Hãy chạy kèm --update." >&2
-      exit 1
-    fi
   fi
 
   local ACTIVE_DIR="$REPO_ROOT"
-  if [ -n "$TARGET_COMMIT" ] && [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
+  if [ -n "$TARGET_COMMIT" ]; then
     stage_revision_dir "$TARGET_COMMIT"
   fi
 
-  # 3. Kiểm tra chặt cấu hình env, 7 role DB, khóa JWT và chứng chỉ TLS trước khi kéo image / đụng repo
+  # 3. Kiểm tra chặt cấu hình env, 7 role DB, khóa JWT và chứng chỉ TLS trước khi kéo/build image
   echo "=== [3/7] Kiểm tra cấu hình môi trường & chứng chỉ TLS ==="
   run_validation "$ACTIVE_DIR"
 
-  # 4. Kéo toàn bộ image dựng sẵn từ GHCR (không build trên VPS) và đối chiếu label revision
+  # 4. Kéo toàn bộ image dựng sẵn từ GHCR (không build trên VPS) và đối chiếu đủ 9/9 label revision
   if [ "$LOCAL_BUILD" -eq 1 ]; then
-    echo "=== [4/7] Chế độ dự phòng --local-build: build image cục bộ ==="
+    echo "=== [4/7] Chế độ dự phòng --local-build: build image cục bộ từ revision ${TARGET_COMMIT:0:7} (tag: ${IMAGE_TAG_VAL}) ==="
     run_compose_in "$ACTIVE_DIR" build
   elif [ "$SKIP_PULL" -eq 0 ]; then
     echo "=== [4/7] Kéo Docker images từ ${IMAGE_REGISTRY_VAL} (tag: ${IMAGE_TAG_VAL}) ==="
@@ -418,52 +454,38 @@ EOF
   if [ "$LOCAL_BUILD" -eq 0 ]; then
     local IMG_REV="" inspect_rc=0
     IMG_REV="$(inspect_images_revision)" || inspect_rc=$?
-    if [ "$inspect_rc" -ne 0 ]; then
+    if [ "$inspect_rc" -ne 0 ] || [ -z "$IMG_REV" ]; then
       exit 1
     fi
 
-    if [ -n "$IMG_REV" ]; then
-      local IMG_COMMIT=""
+    local IMG_COMMIT=""
+    if ! IMG_COMMIT="$(git rev-parse --verify --quiet "${IMG_REV}^{commit}" 2>/dev/null)"; then
+      git fetch --quiet --tags origin >/dev/null 2>&1 || true
+      git fetch --quiet origin "$IMG_REV" >/dev/null 2>&1 || true
       if ! IMG_COMMIT="$(git rev-parse --verify --quiet "${IMG_REV}^{commit}" 2>/dev/null)"; then
-        git fetch --quiet --tags origin >/dev/null 2>&1 || true
-        git fetch --quiet origin "$IMG_REV" >/dev/null 2>&1 || true
-        if ! IMG_COMMIT="$(git rev-parse --verify --quiet "${IMG_REV}^{commit}" 2>/dev/null)"; then
-          echo "ERROR: Image tag '${IMAGE_TAG_VAL}' mang revision ${IMG_REV} nhưng không tìm thấy commit này trong Git. Hãy chạy kèm --update." >&2
-          exit 1
-        fi
-      fi
-
-      if [ -n "$TARGET_COMMIT" ] && [ "$TARGET_COMMIT" != "$IMG_COMMIT" ]; then
-        echo "ERROR: Lệch revision giữa Git và Docker image! Tag '${IMAGE_TAG_VAL}' trên registry là commit ${IMG_COMMIT}, nhưng Git ref trỏ tới ${TARGET_COMMIT}." >&2
-        echo "Hãy chạy kèm --update để đồng bộ Git với image mới nhất, hoặc dùng tag bất biến sha-<commit> / v*." >&2
+        echo "ERROR: Image tag '${IMAGE_TAG_VAL}' mang revision ${IMG_REV} nhưng không tìm thấy commit này trong Git. Hãy chạy kèm --update." >&2
         exit 1
       fi
+    fi
 
-      if [ -z "$TARGET_COMMIT" ]; then
-        TARGET_COMMIT="$IMG_COMMIT"
-        if [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
-          stage_revision_dir "$TARGET_COMMIT"
-          echo "Đã nhận diện revision ${TARGET_COMMIT:0:7} từ label OCI của image; kiểm tra lại cấu hình ở revision này..."
-          run_validation "$ACTIVE_DIR"
-        fi
-      fi
-    else
-      if [ -z "$TARGET_COMMIT" ]; then
-        if [ -n "$TAG_OVERRIDE" ]; then
-          echo "ERROR: Không xác định được Git revision khớp với --tag '${IMAGE_TAG_VAL}' (không có trong Git và image không có label org.opencontainers.image.revision). Hãy chạy kèm --update hoặc truyền --revision <commit/tag>." >&2
-          exit 1
-        elif [ "$DO_UPDATE" -eq 1 ] && [ -n "$ORIG_BRANCH" ] && git rev-parse --verify --quiet "refs/remotes/origin/${ORIG_BRANCH}^{commit}" >/dev/null 2>&1; then
-          TARGET_COMMIT="$(git rev-parse "refs/remotes/origin/${ORIG_BRANCH}^{commit}")"
-          if [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
-            stage_revision_dir "$TARGET_COMMIT"
-            run_validation "$ACTIVE_DIR"
-          fi
-        else
-          TARGET_COMMIT="$ORIG_HEAD"
-        fi
+    if [ -n "$TARGET_COMMIT" ] && [ "$TARGET_COMMIT" != "$IMG_COMMIT" ]; then
+      echo "ERROR: Lệch revision giữa Git và Docker image! Tag '${IMAGE_TAG_VAL}' trên registry là commit ${IMG_COMMIT}, nhưng Git ref trỏ tới ${TARGET_COMMIT}." >&2
+      echo "Hãy chạy kèm --update để đồng bộ Git với image mới nhất, hoặc dùng tag bất biến sha-<commit> / v*." >&2
+      exit 1
+    fi
+
+    if [ -z "$TARGET_COMMIT" ]; then
+      TARGET_COMMIT="$IMG_COMMIT"
+      stage_revision_dir "$TARGET_COMMIT"
+      if [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
+        echo "Đã nhận diện revision ${TARGET_COMMIT:0:7} từ label OCI của đủ 9 image; kiểm tra lại cấu hình ở revision này..."
+        run_validation "$ACTIVE_DIR"
       fi
     fi
   fi
+
+  # Đảm bảo luôn có worktree sạch STAGE_DIR cho TARGET_COMMIT trước bước validate & migrate
+  stage_revision_dir "$TARGET_COMMIT"
 
   echo "Revision đồng bộ (config + SQL + image): ${TARGET_COMMIT:0:7} (full: ${TARGET_COMMIT}, tag: ${IMAGE_TAG_VAL})"
 
@@ -477,15 +499,14 @@ EOF
     echo "OK: aquacare-postgres đã sẵn sàng."
   else
     echo "=== [5/7] DB_MODE=external: bỏ qua container PostgreSQL cục bộ ==="
-    docker network inspect aquacare-net >/dev/null 2>&1 || docker network create aquacare-net >/dev/null
   fi
 
-  # 6. Kiểm tra tương thích schema (CHẶN rollback nếu không tương thích) trước khi chuyển REPO_ROOT & chạy migration
+  # 6. Kiểm tra tương thích schema (CHẶN rollback nếu không tương thích) trên bản SQL sạch của TARGET_COMMIT
   if [ "$SKIP_MIGRATE" -eq 0 ]; then
     echo "=== [6/7] Kiểm tra tương thích schema & chạy Flyway migration ở đúng revision ${TARGET_COMMIT:0:7} ==="
     bash "$MIGRATE_SCRIPT" \
       --migration-env "$MIGRATION_ENV_FILE" \
-      --source-dir "$ACTIVE_DIR" \
+      --source-dir "$STAGE_DIR" \
       --current-dir "$REPO_ROOT" \
       --validate-only
   else
@@ -495,13 +516,8 @@ EOF
     fi
   fi
 
-  # Giải phóng worktree tạm và đồng bộ REPO_ROOT sang đúng TARGET_COMMIT để toàn bộ bind-mount
-  # của Kong, Mosquitto, Nginx và SQL migration đều trỏ cố định về đúng revision đã kiểm chứng.
-  if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then
-    git -C "$REPO_ROOT" worktree remove --force "$STAGE_DIR" >/dev/null 2>&1 || rm -rf "$STAGE_DIR"
-    STAGE_DIR=""
-  fi
-
+  # Đồng bộ REPO_ROOT sang đúng TARGET_COMMIT để các bind-mount của Kong, Mosquitto, Nginx
+  # trỏ cố định về đúng revision đã kiểm chứng (GIỮ NGUYÊN STAGE_DIR cho bước migrate ngay sau đó).
   if [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
     ensure_clean_worktree
     echo "Đang chuyển thư mục triển khai ${REPO_ROOT} sang revision ${TARGET_COMMIT:0:7}..."
@@ -514,21 +530,25 @@ EOF
     REPO_SWITCHED=1
   fi
 
+  # Dùng CÙNG bản SQL sạch của commit đích (STAGE_DIR) cho cả validate lẫn migrate
   if [ "$SKIP_MIGRATE" -eq 0 ]; then
     bash "$MIGRATE_SCRIPT" \
       --migration-env "$MIGRATION_ENV_FILE" \
-      --source-dir "$REPO_ROOT" \
-      --current-dir "$REPO_ROOT"
+      --source-dir "$STAGE_DIR" \
+      --current-dir "$STAGE_DIR"
   fi
 
-  # 7. Khởi chạy toàn bộ stack từ ảnh đã pull (--no-build) và kiểm chứng bảo mật
+  # Giải phóng worktree tạm sau khi hoàn tất cả validate lẫn migrate
+  if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then
+    git -C "$REPO_ROOT" worktree remove --force "$STAGE_DIR" >/dev/null 2>&1 || rm -rf "$STAGE_DIR"
+    STAGE_DIR=""
+    STAGED_COMMIT=""
+  fi
+
+  # 7. Khởi chạy toàn bộ stack từ ảnh đã pull/build (--no-build) bằng cùng môi trường đã lọc
   echo "=== [7/7] Khởi chạy stack production (--no-build) & kiểm tra trạng thái ==="
   STACK_TOUCHED=1
-  if [ "$LOCAL_BUILD" -eq 1 ]; then
-    run_compose_in "$REPO_ROOT" up -d --remove-orphans
-  else
-    run_compose_in "$REPO_ROOT" up -d --no-build --remove-orphans
-  fi
+  run_compose_in "$REPO_ROOT" up -d --no-build --remove-orphans
 
   local EXPECTED_CONTAINERS=(
     aquacare-acme-http
@@ -553,7 +573,7 @@ EOF
     wait_container_healthy "$c" 240
   done
 
-  # Xác minh không container microservice nào giữ tài khoản migration hoặc dùng sai DB role
+  # Xác minh không container microservice nào giữ tài khoản migration, bật cờ dev hoặc dùng sai DB role
   local RUNTIME_SPECS=(
     "aquacare-svc-identity:svc_identity"
     "aquacare-svc-pond-config:svc_pond_config"
@@ -571,8 +591,20 @@ EOF
       echo "ERROR: Phát hiện biến migration trong container runtime ${svc}!" >&2
       exit 1
     fi
-    if printf '%s\n' "$env_dump" | grep -Eq '^FLYWAY_ENABLED=true$'; then
+    if printf '%s\n' "$env_dump" | grep -Eiq '^FLYWAY_ENABLED=true$'; then
       echo "ERROR: FLYWAY_ENABLED vẫn đang bật trong container runtime ${svc}!" >&2
+      exit 1
+    fi
+    if printf '%s\n' "$env_dump" | grep -Eiq '^JWT_ALLOW_EPHEMERAL_KEY=true$'; then
+      echo "ERROR: JWT_ALLOW_EPHEMERAL_KEY vẫn đang bật trong container runtime ${svc}!" >&2
+      exit 1
+    fi
+    if printf '%s\n' "$env_dump" | grep -Eiq '^SEED_USERS_ENABLED=true$'; then
+      echo "ERROR: SEED_USERS_ENABLED vẫn đang bật trong container runtime ${svc}!" >&2
+      exit 1
+    fi
+    if printf '%s\n' "$env_dump" | grep -Eq '^SEED_USER_PASSWORD=.+'; then
+      echo "ERROR: Phát hiện SEED_USER_PASSWORD trong container runtime ${svc}!" >&2
       exit 1
     fi
     actual_db_user="$(printf '%s\n' "$env_dump" | awk -F= '$1 == "DB_USER" {sub(/^[^=]*=/, ""); print; exit}')"
@@ -596,9 +628,9 @@ EOF
   run_compose_in "$REPO_ROOT" ps
   echo ""
   echo "OK: Triển khai AquaCare trên VPS thành công (version: ${IMAGE_TAG_VAL}, revision: ${TARGET_COMMIT:0:7})!"
-  echo "  - Web : https://$(read_env_val WEB_DOMAIN)"
-  echo "  - API : https://$(read_env_val API_DOMAIN)"
-  echo "  - MQTT: tls://$(read_env_val MQTT_DOMAIN):8883"
+  echo "  - Web : https://$(read_dotenv_var "$VPS_ENV_FILE" WEB_DOMAIN)"
+  echo "  - API : https://$(read_dotenv_var "$VPS_ENV_FILE" API_DOMAIN)"
+  echo "  - MQTT: tls://$(read_dotenv_var "$VPS_ENV_FILE" MQTT_DOMAIN):8883"
 }
 
 main "$@"

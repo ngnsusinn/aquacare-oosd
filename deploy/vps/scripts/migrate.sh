@@ -13,17 +13,30 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+
+# shellcheck source=deploy/vps/scripts/lib-compose-env.sh
+source "${SCRIPT_DIR}/lib-compose-env.sh"
+
 MIGRATION_ENV_FILE="${MIGRATION_ENV_FILE:-/etc/aquacare/migration.env}"
 FLYWAY_IMAGE="${FLYWAY_IMAGE:-flyway/flyway:10}"
 SOURCE_DIR="$REPO_ROOT"
 CURRENT_DIR="$REPO_ROOT"
 VALIDATE_ONLY=0
 
+require_opt_arg() {
+  local opt="$1"
+  local argc="$2"
+  if [ "$argc" -lt 2 ]; then
+    echo "ERROR: Thiếu giá trị cho tham số ${opt}." >&2
+    exit 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --migration-env) MIGRATION_ENV_FILE="$2"; shift 2 ;;
-    --source-dir) SOURCE_DIR="$2"; shift 2 ;;
-    --current-dir) CURRENT_DIR="$2"; shift 2 ;;
+    --migration-env) require_opt_arg "$1" "$#"; MIGRATION_ENV_FILE="$2"; shift 2 ;;
+    --source-dir) require_opt_arg "$1" "$#"; SOURCE_DIR="$2"; shift 2 ;;
+    --current-dir) require_opt_arg "$1" "$#"; CURRENT_DIR="$2"; shift 2 ;;
     --validate-only) VALIDATE_ONLY=1; shift ;;
     -h|--help)
       echo "Cách dùng: sudo $0 [--migration-env /etc/aquacare/migration.env] [--source-dir <dir>] [--current-dir <dir>] [--validate-only]"
@@ -46,50 +59,10 @@ if [ ! -d "$SOURCE_DIR" ]; then
   exit 1
 fi
 
-to_tool_path() {
-  local p="$1"
-  if command -v cygpath >/dev/null 2>&1; then
-    cygpath -m "$p"
-  else
-    printf '%s' "$p"
-  fi
-}
-
-read_mig_val() {
-  local key="$1"
-  local line k val found=""
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%$'\r'}"
-    if [[ "$line" =~ ^[[:space:]]*$ ]] || [[ "$line" =~ ^[[:space:]]*# ]]; then
-      continue
-    fi
-    if [[ "$line" != *"="* ]]; then
-      continue
-    fi
-    k="${line%%=*}"
-    val="${line#*=}"
-    k="${k#export }"
-    k="$(printf '%s' "$k" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    if [ "$k" != "$key" ]; then
-      continue
-    fi
-    val="${val#"${val%%[![:space:]]*}"}"
-    if [[ "$val" =~ ^\"(([^\"\\]|\\.)*)\"([[:space:]]*(#.*)?)?$ ]]; then
-      val="${BASH_REMATCH[1]}"
-    elif [[ "$val" =~ ^\'([^\']*)\'([[:space:]]*(#.*)?)?$ ]]; then
-      val="${BASH_REMATCH[1]}"
-    else
-      val="$(printf '%s' "$val" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')"
-    fi
-    found="$val"
-  done < "$MIGRATION_ENV_FILE"
-  printf '%s' "$found"
-}
-
-FLYWAY_URL_VAL="$(read_mig_val FLYWAY_URL)"
-FLYWAY_USER_VAL="$(read_mig_val FLYWAY_USER)"
-FLYWAY_PASS_VAL="$(read_mig_val FLYWAY_PASSWORD)"
-HISTORY_SCHEMA="$(read_mig_val FLYWAY_HISTORY_SCHEMA)"
+FLYWAY_URL_VAL="$(read_dotenv_var "$MIGRATION_ENV_FILE" FLYWAY_URL)"
+FLYWAY_USER_VAL="$(read_dotenv_var "$MIGRATION_ENV_FILE" FLYWAY_USER)"
+FLYWAY_PASS_VAL="$(read_dotenv_var "$MIGRATION_ENV_FILE" FLYWAY_PASSWORD)"
+HISTORY_SCHEMA="$(read_dotenv_var "$MIGRATION_ENV_FILE" FLYWAY_HISTORY_SCHEMA)"
 HISTORY_SCHEMA="${HISTORY_SCHEMA:-flyway_admin}"
 
 for req in FLYWAY_URL_VAL FLYWAY_USER_VAL FLYWAY_PASS_VAL; do
@@ -99,8 +72,11 @@ for req in FLYWAY_URL_VAL FLYWAY_USER_VAL FLYWAY_PASS_VAL; do
   fi
 done
 
-if ! docker network inspect aquacare-net >/dev/null 2>&1; then
-  echo "ERROR: Chưa có mạng Docker 'aquacare-net'. Hãy chạy qua deploy.sh hoặc khởi động postgres trước." >&2
+DOCKER_NET_ARGS=()
+if docker network inspect aquacare-net >/dev/null 2>&1; then
+  DOCKER_NET_ARGS=(--network aquacare-net)
+elif printf '%s' "$FLYWAY_URL_VAL" | grep -Eq '^jdbc:postgresql://(postgres|aquacare-postgres)([:/?]|$)'; then
+  echo "ERROR: Chưa có mạng Docker 'aquacare-net' cho PostgreSQL nội bộ. Hãy chạy qua deploy.sh hoặc khởi động postgres trước." >&2
   exit 1
 fi
 
@@ -114,6 +90,7 @@ trap cleanup EXIT
 CLEAN_MIG_ENV="${TMP_DIR}/migration.clean.env"
 EMPTY_SQL_DIR="${TMP_DIR}/empty-sql"
 mkdir -p "$EMPTY_SQL_DIR"
+chmod 0755 "$EMPTY_SQL_DIR"
 umask 077
 cat > "$CLEAN_MIG_ENV" <<EOF
 FLYWAY_URL=${FLYWAY_URL_VAL}
@@ -155,7 +132,7 @@ run_flyway() {
   local history_table="$2"
   shift 2
   docker run --rm \
-    --network aquacare-net \
+    "${DOCKER_NET_ARGS[@]}" \
     --env-file "$(to_tool_path "$CLEAN_MIG_ENV")" \
     -v "$(to_tool_path "$sql_dir"):/flyway/sql:ro" \
     "$FLYWAY_IMAGE" \
@@ -173,7 +150,7 @@ for svc_name in "${ALL_SERVICES[@]}"; do
   mig_dir="${SOURCE_DIR}/services/${svc_name}/src/main/resources/db/migration"
   history_table="flyway_history_$(printf '%s' "$svc_name" | tr '-' '_')"
 
-  if [ -d "$mig_dir" ] && find "$mig_dir" -maxdepth 1 -type f -name 'V*.sql' | grep -q .; then
+  if [ -d "$mig_dir" ] && find "$mig_dir" -maxdepth 1 -type f \( -name 'V*.sql' -o -name 'R__*.sql' \) | grep -q .; then
     sql_mount="$mig_dir"
     SERVICES_WITH_SQL+=("$svc_name")
   else

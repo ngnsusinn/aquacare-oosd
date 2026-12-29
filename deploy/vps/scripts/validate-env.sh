@@ -16,28 +16,47 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 
+# Nạp thư viện lọc môi trường Compose & chuẩn hóa đường dẫn dùng chung
+# shellcheck source=deploy/vps/scripts/lib-compose-env.sh
+source "${SCRIPT_DIR}/lib-compose-env.sh"
+
 VPS_ENV_FILE="${VPS_ENV_FILE:-/etc/aquacare/vps.env}"
 MIGRATION_ENV_FILE=""
 COMPOSE_DIR="$DEFAULT_REPO_ROOT"
+COMPOSE_DIR_EXPLICIT=0
 IMAGE_TAG_OVERRIDE=""
 SKIP_FILE_CHECKS=0
 CHECK_CERTS=0
 
+require_opt_arg() {
+  local opt="$1"
+  local argc="$2"
+  if [ "$argc" -lt 2 ]; then
+    echo "ERROR: Thiếu giá trị cho tham số ${opt}." >&2
+    exit 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --env-file)
+      require_opt_arg "$1" "$#"
       VPS_ENV_FILE="$2"
       shift 2
       ;;
     --migration-env)
+      require_opt_arg "$1" "$#"
       MIGRATION_ENV_FILE="$2"
       shift 2
       ;;
     --compose-dir)
+      require_opt_arg "$1" "$#"
       COMPOSE_DIR="$2"
+      COMPOSE_DIR_EXPLICIT=1
       shift 2
       ;;
     --image-tag)
+      require_opt_arg "$1" "$#"
       IMAGE_TAG_OVERRIDE="$2"
       shift 2
       ;;
@@ -72,15 +91,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-to_tool_path() {
-  local p="$1"
-  if command -v cygpath >/dev/null 2>&1; then
-    cygpath -m "$p"
-  else
-    printf '%s' "$p"
-  fi
-}
-
 PYTHON_BIN=""
 for candidate in python3 python; do
   if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import json, sys' >/dev/null 2>&1; then
@@ -97,27 +107,6 @@ fi
 declare -A ENV_MAP=()
 declare -A MIG_MAP=()
 ERROR_COUNT=0
-
-ALL_VPS_ENV_KEYS=(
-  WEB_DOMAIN API_DOMAIN MQTT_DOMAIN CERTBOT_EMAIL
-  IMAGE_REGISTRY IMAGE_TAG
-  VPS_SECRETS_DIR VPS_CERTS_DIR VPS_CERTBOT_WEBROOT
-  VITE_KONG_BASE_URL KONG_CORS_ORIGINS WS_ALLOWED_ORIGIN_PATTERNS
-  KONG_LOG_LEVEL KONG_RATE_LIMIT_MINUTE KONG_AUTH_RATE_LIMIT_MINUTE
-  RABBITMQ_DEFAULT_USER RABBITMQ_DEFAULT_PASS RABBITMQ_DEFAULT_VHOST
-  RABBITMQ_USERNAME RABBITMQ_PASSWORD
-  MOSQUITTO_TLS_PORT MQTT_USERNAME MQTT_PASSWORD MQTT_TLS_HEALTHCHECK_HOST MQTT_NODE_ACCOUNTS
-  DB_MODE POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD
-  DB_HOST DB_PORT DB_NAME DB_SSLMODE
-  DB_USER_IDENTITY DB_USER_POND_CONFIG DB_USER_IOT_DEVICE
-  DB_USER_FEEDING_VISION DB_USER_AI_RAG DB_USER_COMMERCE_OPS DB_USER_NOTIFICATION
-  DB_PASSWORD_IDENTITY DB_PASSWORD_POND_CONFIG DB_PASSWORD_IOT_DEVICE
-  DB_PASSWORD_FEEDING_VISION DB_PASSWORD_AI_RAG DB_PASSWORD_COMMERCE_OPS DB_PASSWORD_NOTIFICATION
-  FLYWAY_ENABLED FLYWAY_HISTORY_SCHEMA FLYWAY_URL FLYWAY_USER FLYWAY_PASSWORD
-  JWT_ISSUER JWT_KEY_ID JWT_ALLOW_EPHEMERAL_KEY
-  JWT_PUBLIC_KEY JWT_PUBLIC_KEY_LOCATION JWT_PRIVATE_KEY JWT_PRIVATE_KEY_LOCATION
-  SEED_USERS_ENABLED SEED_USER_PASSWORD
-)
 
 ALL_MIG_ENV_KEYS=(
   FLYWAY_URL FLYWAY_USER FLYWAY_PASSWORD FLYWAY_HISTORY_SCHEMA
@@ -146,8 +135,7 @@ parse_env_file_fallback() {
     fi
     key="${line%%=*}"
     val="${line#*=}"
-    key="${key#export }"
-    key="$(printf '%s' "$key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    key="$(printf '%s' "$key" | sed -E 's/^[[:space:]]+//; s/^export[[:space:]]+//; s/^[[:space:]]+//; s/[[:space:]]+$//')"
     if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
       continue
     fi
@@ -179,6 +167,8 @@ parse_env_file_with_compose() {
   local err_out="${TMP_DIR}/probe-${target_map_name}.err"
   local -a unset_args=()
 
+  collect_compose_unset_args unset_args "$file_path" "" "${keys[@]}"
+
   {
     echo "services:"
     echo "  probe:"
@@ -186,7 +176,6 @@ parse_env_file_with_compose() {
     echo "    environment:"
     for k in "${keys[@]}"; do
       printf '      %s: "${%s-}"\n' "$k" "$k"
-      unset_args+=(-u "$k")
     done
   } > "$probe_file"
 
@@ -421,8 +410,8 @@ fi
 
 # 1b. Registry & version tag cho ảnh dựng sẵn từ GHCR (nếu khai báo)
 IMG_REG="$(get_env IMAGE_REGISTRY)"
-if [ -n "$IMG_REG" ] && ! printf '%s' "$IMG_REG" | grep -Eq '^[a-z0-9._/-]+$'; then
-  add_error "IMAGE_REGISTRY" "định dạng registry không hợp lệ ('${IMG_REG}', chỉ chấp nhận chữ thường, số và . _ / -)"
+if [ -n "$IMG_REG" ] && ! printf '%s' "$IMG_REG" | grep -Eq '^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$'; then
+  add_error "IMAGE_REGISTRY" "định dạng registry không hợp lệ ('${IMG_REG}', ví dụ ghcr.io/ngnsusinn, không chứa '//' hay '/' ở đầu/cuối)"
 fi
 IMG_TAG="$(get_env IMAGE_TAG)"
 if [ -n "$IMG_TAG" ] && ! printf '%s' "$IMG_TAG" | grep -Eq '^[A-Za-z0-9._-]+$'; then
@@ -503,7 +492,12 @@ fi
 require_var "DB_MODE" || true
 DB_MODE="$(get_env DB_MODE)"
 require_var "DB_HOST" || true
-require_var "DB_PORT" || true
+if require_var "DB_PORT"; then
+  DB_PORT_VAL="$(get_env DB_PORT)"
+  if ! printf '%s' "$DB_PORT_VAL" | grep -Eq '^[0-9]+$' || [ "$DB_PORT_VAL" -lt 1 ] || [ "$DB_PORT_VAL" -gt 65535 ]; then
+    add_error "DB_PORT" "cổng cơ sở dữ liệu không hợp lệ ('${DB_PORT_VAL}', phải trong khoảng 1..65535)"
+  fi
+fi
 require_var "DB_NAME" || true
 require_var "DB_SSLMODE" || true
 
@@ -589,11 +583,16 @@ if [ -n "$(get_env SEED_USER_PASSWORD)" ]; then
 fi
 
 # 6. Kiểm tra cấu hình thực tế sau khi Docker Compose phân tích docker-compose.yml + docker-compose.vps.yml
+if [ "$COMPOSE_DIR_EXPLICIT" -eq 1 ] && { [ ! -f "${COMPOSE_DIR}/docker-compose.yml" ] || [ ! -f "${COMPOSE_DIR}/docker-compose.vps.yml" ]; }; then
+  add_error "COMPOSE_DIR" "không tìm thấy docker-compose.yml hoặc docker-compose.vps.yml tại ${COMPOSE_DIR}"
+fi
+
 if [ "$ERROR_COUNT" -eq 0 ] && [ "$HAS_DOCKER_COMPOSE" -eq 1 ] && [ -n "$PYTHON_BIN" ] \
    && [ -f "${COMPOSE_DIR}/docker-compose.yml" ] && [ -f "${COMPOSE_DIR}/docker-compose.vps.yml" ]; then
   RENDERED_JSON="${TMP_DIR}/rendered-compose.json"
   RENDERED_ERR="${TMP_DIR}/rendered-compose.err"
   COMPOSE_ARGS=(
+    --project-directory "$(to_tool_path "$COMPOSE_DIR")"
     --env-file "$(to_tool_path "$VPS_ENV_FILE")"
     -f "$(to_tool_path "${COMPOSE_DIR}/docker-compose.yml")"
     -f "$(to_tool_path "${COMPOSE_DIR}/docker-compose.vps.yml")"
@@ -603,9 +602,7 @@ if [ "$ERROR_COUNT" -eq 0 ] && [ "$HAS_DOCKER_COMPOSE" -eq 1 ] && [ -n "$PYTHON_
   fi
 
   UNSET_ENV_ARGS=()
-  for k in "${ALL_VPS_ENV_KEYS[@]}"; do
-    UNSET_ENV_ARGS+=(-u "$k")
-  done
+  collect_compose_unset_args UNSET_ENV_ARGS "$VPS_ENV_FILE" "$COMPOSE_DIR"
   EXTRA_COMPOSE_ENV=()
   if [ -n "$IMAGE_TAG_OVERRIDE" ]; then
     EXTRA_COMPOSE_ENV+=("IMAGE_TAG=${IMAGE_TAG_OVERRIDE}")
@@ -738,6 +735,21 @@ if is_weak(mqtt_env.get("MQTT_PASSWORD", "")):
     emit("MQTT_PASSWORD", "Compose đang truyền MQTT_PASSWORD yếu/mặc định cho mqtt-broker")
 if mqtt_env.get("MQTT_USERNAME", "").lower() == "guest":
     emit("MQTT_USERNAME", "Compose đang truyền MQTT_USERNAME=guest cho mqtt-broker")
+rendered_nodes = mqtt_env.get("MQTT_NODE_ACCOUNTS", "").strip()
+if not rendered_nodes:
+    emit("MQTT_NODE_ACCOUNTS", "Compose đang truyền MQTT_NODE_ACCOUNTS trống cho mqtt-broker")
+else:
+    for item in rendered_nodes.split(","):
+        if not item:
+            continue
+        if ":" not in item:
+            emit("MQTT_NODE_ACCOUNTS", f"Compose đang truyền mục MQTT_NODE_ACCOUNTS sai định dạng cho mqtt-broker: '{item}'")
+            continue
+        nmac, npass = item.split(":", 1)
+        if not re.fullmatch(r"[0-9A-F]{12}", nmac) or not npass:
+            emit("MQTT_NODE_ACCOUNTS", f"Compose đang truyền mục '{nmac}' sai định dạng cho mqtt-broker")
+        elif is_weak(npass):
+            emit("MQTT_NODE_ACCOUNTS", f"Compose đang truyền mật khẩu yếu/mặc định cho bo mạch '{nmac}' trên mqtt-broker")
 
 iot_env = svc_env("svc-iot-device")
 if is_weak(iot_env.get("MQTT_PASSWORD", "")):
@@ -772,13 +784,13 @@ web_env = svc_env("web")
 if web_env.get("VITE_KONG_BASE_URL", "") != expected_api_url:
     emit("VITE_KONG_BASE_URL", f"Compose đang truyền VITE_KONG_BASE_URL='{web_env.get('VITE_KONG_BASE_URL', '')}' cho web (phải là '{expected_api_url}')")
 
-# 3. Kiểm tra chỉ mở đúng các cổng công khai 80, 443, 8883
+# 3. Kiểm tra chỉ mở đúng các cổng công khai 80, 443, 8883 (từ chối cả cổng ngẫu nhiên không ghi published)
 allowed_ports = {"80", "443", "8883"}
 for svc_name, svc_def in services.items():
     for port in (svc_def or {}).get("ports") or []:
-        pub = str(port.get("published", "")) if isinstance(port, dict) else str(port)
-        if pub and pub not in allowed_ports:
-            emit("COMPOSE_PORTS", f"service '{svc_name}' đang publish cổng không được phép ra host: {pub}")
+        pub = str(port.get("published", "") or "") if isinstance(port, dict) else str(port)
+        if pub not in allowed_ports:
+            emit("COMPOSE_PORTS", f"service '{svc_name}' đang publish cổng không được phép ra host: {pub or '(ephemeral)'}")
 PY
     then
       add_error "COMPOSE_CONFIG" "Không phân tích được kết quả JSON từ Docker Compose."

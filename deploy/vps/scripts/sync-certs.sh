@@ -13,6 +13,12 @@ set -euo pipefail
 #     infra/mosquitto/healthcheck.sh xác minh chuỗi chứng chỉ bằng openssl -verify_return_error.
 # =============================================================================
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "${SCRIPT_DIR}/lib-compose-env.sh" ]; then
+  # shellcheck source=deploy/vps/scripts/lib-compose-env.sh
+  source "${SCRIPT_DIR}/lib-compose-env.sh"
+fi
+
 VPS_ENV_FILE="${VPS_ENV_FILE:-/etc/aquacare/vps.env}"
 VPS_CERTS_DIR="${VPS_CERTS_DIR:-/etc/aquacare/certs}"
 SYSTEM_CA_BUNDLE="${SYSTEM_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}"
@@ -22,7 +28,11 @@ KONG_CERT_NAME="${KONG_CERT_NAME:-aquacare-web-api}"
 MQTT_CERT_NAME="${MQTT_CERT_NAME:-aquacare-mqtt}"
 
 if [ -f "$VPS_ENV_FILE" ]; then
-  ENV_CERTS_DIR="$(awk -F= '$1 == "VPS_CERTS_DIR" {sub(/^[^=]*=/, ""); gsub(/\r$/, ""); gsub(/^["\047]|["\047]$/, ""); print; exit}' "$VPS_ENV_FILE")"
+  if declare -F read_dotenv_var >/dev/null 2>&1; then
+    ENV_CERTS_DIR="$(read_dotenv_var "$VPS_ENV_FILE" VPS_CERTS_DIR)"
+  else
+    ENV_CERTS_DIR="$(awk -F= '$1 == "VPS_CERTS_DIR" {sub(/^[^=]*=/, ""); gsub(/\r$/, ""); gsub(/^["\047]|["\047]$/, ""); val=$0} END {print val}' "$VPS_ENV_FILE")"
+  fi
   if [ -n "$ENV_CERTS_DIR" ]; then
     VPS_CERTS_DIR="$ENV_CERTS_DIR"
   fi
@@ -53,19 +63,23 @@ verify_keypair() {
 container_running() {
   local name="$1"
   command -v docker >/dev/null 2>&1 \
-    && [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)" = "true" ]
+    && [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null | tr -d '\r' || echo false)" = "true" ]
 }
 
 wait_healthy() {
   local name="$1"
   local timeout="${2:-60}"
   local elapsed=0
-  local status
+  local status=""
   while [ "$elapsed" -lt "$timeout" ]; do
-    status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' "$name" 2>/dev/null || echo unknown)"
+    status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else if .State.Running}}running{{else}}stopped{{end}}' "$name" 2>/dev/null | tr -d '\r' || echo missing)"
     if [ "$status" = "healthy" ] || [ "$status" = "running" ]; then
       echo "OK: ${name} ở trạng thái ${status}."
       return 0
+    fi
+    if [ "$status" = "stopped" ] || [ "$status" = "missing" ]; then
+      echo "ERROR: ${name} đã dừng sau khi tải lại chứng chỉ (trạng thái: ${status})." >&2
+      return 1
     fi
     sleep 2
     elapsed=$((elapsed + 2))

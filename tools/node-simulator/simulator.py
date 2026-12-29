@@ -184,7 +184,7 @@ def run(args):
     if args.use_tls:
         try:
             ssl_ctx = build_ssl_context(args.ca_cert)
-        except ssl.SSLError as exc:
+        except (ssl.SSLError, OSError) as exc:
             log.error("Không thể nạp cấu hình TLS/CA (%s): %s", args.ca_cert or "CA hệ thống", exc)
             return 3
         client.tls_set_context(ssl_ctx)

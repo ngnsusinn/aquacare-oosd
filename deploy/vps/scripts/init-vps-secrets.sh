@@ -22,16 +22,25 @@ IMAGE_REGISTRY="ghcr.io/ngnsusinn"
 IMAGE_TAG="latest"
 FORCE=0
 
+require_opt_arg() {
+  local opt="$1"
+  local argc="$2"
+  if [ "$argc" -lt 2 ]; then
+    echo "ERROR: Thiếu giá trị cho tham số ${opt}." >&2
+    exit 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --web-domain) WEB_DOMAIN="$2"; shift 2 ;;
-    --api-domain) API_DOMAIN="$2"; shift 2 ;;
-    --mqtt-domain) MQTT_DOMAIN="$2"; shift 2 ;;
-    --email) CERTBOT_EMAIL="$2"; shift 2 ;;
-    --node-macs) NODE_MACS="$2"; shift 2 ;;
-    --registry) IMAGE_REGISTRY="$2"; shift 2 ;;
-    --image-tag) IMAGE_TAG="$2"; shift 2 ;;
-    --state-dir) STATE_DIR="$2"; shift 2 ;;
+    --web-domain) require_opt_arg "$1" "$#"; WEB_DOMAIN="$2"; shift 2 ;;
+    --api-domain) require_opt_arg "$1" "$#"; API_DOMAIN="$2"; shift 2 ;;
+    --mqtt-domain) require_opt_arg "$1" "$#"; MQTT_DOMAIN="$2"; shift 2 ;;
+    --email) require_opt_arg "$1" "$#"; CERTBOT_EMAIL="$2"; shift 2 ;;
+    --node-macs) require_opt_arg "$1" "$#"; NODE_MACS="$2"; shift 2 ;;
+    --registry) require_opt_arg "$1" "$#"; IMAGE_REGISTRY="$2"; shift 2 ;;
+    --image-tag) require_opt_arg "$1" "$#"; IMAGE_TAG="$2"; shift 2 ;;
+    --state-dir) require_opt_arg "$1" "$#"; STATE_DIR="$2"; shift 2 ;;
     --force) FORCE=1; shift ;;
     -h|--help)
       cat <<EOF
@@ -133,6 +142,10 @@ for raw_mac in "${MAC_LIST[@]}"; do
     NODE_ACCOUNTS_STR="${clean_mac}:${node_pass}"
   fi
 done
+if [ -z "$NODE_ACCOUNTS_STR" ]; then
+  echo "ERROR: --node-macs không được để trống (yêu cầu ít nhất 1 địa chỉ MAC 12 ký tự hex)." >&2
+  exit 1
+fi
 
 # 3. Ghi file cấu hình runtime (/etc/aquacare/vps.env) — KHÔNG chứa tài khoản migration
 cat > "$VPS_ENV_FILE" <<EOF

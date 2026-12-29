@@ -8,12 +8,25 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+
+# shellcheck source=deploy/vps/scripts/lib-compose-env.sh
+source "${SCRIPT_DIR}/lib-compose-env.sh"
+
 VPS_ENV_FILE="${VPS_ENV_FILE:-/etc/aquacare/vps.env}"
 STAGING=0
 
+require_opt_arg() {
+  local opt="$1"
+  local argc="$2"
+  if [ "$argc" -lt 2 ]; then
+    echo "ERROR: Thiếu giá trị cho tham số ${opt}." >&2
+    exit 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --env-file) VPS_ENV_FILE="$2"; shift 2 ;;
+    --env-file) require_opt_arg "$1" "$#"; VPS_ENV_FILE="$2"; shift 2 ;;
     --staging) STAGING=1; shift ;;
     -h|--help)
       echo "Cách dùng: sudo $0 [--env-file /etc/aquacare/vps.env] [--staging]"
@@ -39,46 +52,54 @@ fi
 # Kiểm tra env hợp lệ trước (chưa yêu cầu có sẵn file cert)
 bash "$SCRIPT_DIR/validate-env.sh" --env-file "$VPS_ENV_FILE"
 
-read_env_val() {
-  local key="$1"
-  awk -F= -v k="$key" '$1 == k {sub(/^[^=]*=/, ""); gsub(/\r$/, ""); gsub(/^["'\'']|["'\'']$/, ""); print; exit}' "$VPS_ENV_FILE"
-}
-
-WEB_DOMAIN="$(read_env_val WEB_DOMAIN)"
-API_DOMAIN="$(read_env_val API_DOMAIN)"
-MQTT_DOMAIN="$(read_env_val MQTT_DOMAIN)"
-CERTBOT_EMAIL="$(read_env_val CERTBOT_EMAIL)"
-DB_MODE="$(read_env_val DB_MODE)"
-WEBROOT_DIR="$(read_env_val VPS_CERTBOT_WEBROOT)"
+WEB_DOMAIN="$(read_dotenv_var "$VPS_ENV_FILE" WEB_DOMAIN)"
+API_DOMAIN="$(read_dotenv_var "$VPS_ENV_FILE" API_DOMAIN)"
+MQTT_DOMAIN="$(read_dotenv_var "$VPS_ENV_FILE" MQTT_DOMAIN)"
+CERTBOT_EMAIL="$(read_dotenv_var "$VPS_ENV_FILE" CERTBOT_EMAIL)"
+DB_MODE="$(read_dotenv_var "$VPS_ENV_FILE" DB_MODE)"
+WEBROOT_DIR="$(read_dotenv_var "$VPS_ENV_FILE" VPS_CERTBOT_WEBROOT)"
 WEBROOT_DIR="${WEBROOT_DIR:-/var/www/certbot}"
 
 mkdir -p "$WEBROOT_DIR"
 chmod 0755 "$WEBROOT_DIR"
 
-# Khởi động tạm container acme-http (cổng 80) để trả lời HTTP-01 challenge
+# Khởi động tạm container acme-http (cổng 80) bằng môi trường đã lọc sạch biến shell
 echo "Đang khởi động acme-http trên cổng 80..."
 cd "$REPO_ROOT"
+UNSET_ENV_ARGS=()
+collect_compose_unset_args UNSET_ENV_ARGS "$VPS_ENV_FILE" "$REPO_ROOT"
+EXTRA_ENV=()
 if [ "$DB_MODE" = "external" ]; then
-  POSTGRES_PASSWORD="unused_when_external_db" docker compose --env-file "$VPS_ENV_FILE" \
-    -f docker-compose.yml -f docker-compose.vps.yml \
-    up -d --no-deps acme-http
-else
-  docker compose --env-file "$VPS_ENV_FILE" \
-    -f docker-compose.yml -f docker-compose.vps.yml \
-    up -d --no-deps acme-http
+  EXTRA_ENV+=("POSTGRES_PASSWORD=unused_when_external_db")
 fi
+env "${UNSET_ENV_ARGS[@]}" "${EXTRA_ENV[@]}" docker compose \
+  --project-directory "$(to_tool_path "$REPO_ROOT")" \
+  --env-file "$(to_tool_path "$VPS_ENV_FILE")" \
+  -f "$(to_tool_path "${REPO_ROOT}/docker-compose.yml")" \
+  -f "$(to_tool_path "${REPO_ROOT}/docker-compose.vps.yml")" \
+  up -d --no-deps acme-http
 
-# Đợi cổng 80 sẵn sàng
+# Đợi cổng 80 sẵn sàng (dừng sớm nếu không phản hồi sau 15 giây)
+ACME_READY=0
 for i in $(seq 1 15); do
   if curl -fsS http://127.0.0.1:80/healthz >/dev/null 2>&1; then
+    ACME_READY=1
     break
   fi
   sleep 1
 done
+if [ "$ACME_READY" -ne 1 ]; then
+  echo "ERROR: Container acme-http không sẵn sàng trên cổng 80 sau 15 giây. Kiểm tra: docker logs aquacare-acme-http" >&2
+  exit 1
+fi
 
 SYNC_HOOK="${SCRIPT_DIR}/sync-certs.sh"
 chmod +x "$SYNC_HOOK"
-DEPLOY_HOOK_CMD="bash ${SYNC_HOOK}"
+if [ "$VPS_ENV_FILE" = "/etc/aquacare/vps.env" ]; then
+  DEPLOY_HOOK_CMD="bash $(printf '%q' "$SYNC_HOOK")"
+else
+  DEPLOY_HOOK_CMD="VPS_ENV_FILE=$(printf '%q' "$VPS_ENV_FILE") bash $(printf '%q' "$SYNC_HOOK")"
+fi
 
 EXTRA_ARGS=()
 if [ "$STAGING" -eq 1 ]; then
@@ -112,7 +133,7 @@ certbot certonly --webroot \
   "${EXTRA_ARGS[@]}"
 
 # Gọi đồng bộ ngay để tạo file cert cho Kong & Mosquitto kể cả khi cert đã tồn tại sẵn
-VPS_ENV_FILE="$VPS_ENV_FILE" "$SYNC_HOOK"
+VPS_ENV_FILE="$VPS_ENV_FILE" bash "$SYNC_HOOK"
 
 # Đảm bảo systemd timer tự gia hạn được bật
 if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files certbot.timer >/dev/null 2>&1; then

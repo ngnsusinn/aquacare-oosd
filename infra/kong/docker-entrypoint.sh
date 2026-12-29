@@ -140,6 +140,10 @@ if [ -n "$WEB_DOMAIN_VAL" ] || [ -n "$API_DOMAIN_VAL" ]; then
   fi
   validate_domain "KONG_WEB_DOMAIN" "$WEB_DOMAIN_VAL"
   validate_domain "KONG_API_DOMAIN" "$API_DOMAIN_VAL"
+  if [ "$(printf '%s' "$WEB_DOMAIN_VAL" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$API_DOMAIN_VAL" | tr '[:upper:]' '[:lower:]')" ]; then
+    echo "ERROR: KONG_WEB_DOMAIN and KONG_API_DOMAIN must be distinct hostnames (both are '$WEB_DOMAIN_VAL')." >&2
+    exit 1
+  fi
   case "$WEB_UPSTREAM_VAL" in
     http://*|https://*)
       ;;
@@ -149,7 +153,7 @@ if [ -n "$WEB_DOMAIN_VAL" ] || [ -n "$API_DOMAIN_VAL" ]; then
       ;;
   esac
   case "$WEB_UPSTREAM_VAL" in
-    *\"*|*\\*|*\'*|[[:space:]]*)
+    *\"*|*\\*|*\'*|*[[:space:]]*)
       echo "ERROR: Invalid characters in KONG_WEB_UPSTREAM_URL" >&2
       exit 1
       ;;
