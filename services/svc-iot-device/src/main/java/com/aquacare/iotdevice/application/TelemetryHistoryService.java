@@ -14,11 +14,11 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Truy vấn lịch sử số đo theo chính sách gộp mẫu của OOP-38 (FR-MON-001).
  *
- * <p>Biên thời gian là khoảng đóng {@code [from, to]}. Kiểm tra thứ tự và giới hạn 366 ngày chạy
- * trên hai mốc gốc; trước khi đếm, chọn bucket và truy vấn, hai biên được thu hẹp theo độ chính xác
- * micro giây của PostgreSQL ({@code from} làm tròn lên, {@code to} làm tròn xuống) để tránh driver
- * JDBC làm tròn lệch biên nano giây. Mẫu thô được trả khi khoảng tối đa 24 giờ có không quá 1000
- * mẫu; các khoảng lớn hơn luôn được gộp theo bucket cố định.
+ * <p>Biên thời gian là khoảng đóng {@code [from, to]}. Kiểm tra thứ tự, giới hạn 366 ngày và chọn
+ * mức gộp chạy trên hai mốc gốc ({@code span}); trước khi đếm mẫu, tính số bucket và truy vấn, hai
+ * biên được thu hẹp theo độ chính xác micro giây của PostgreSQL ({@code from} làm tròn lên, {@code
+ * to} làm tròn xuống) để tránh driver JDBC làm tròn lệch biên nano giây. Mẫu thô được trả khi
+ * khoảng tối đa 24 giờ có không quá 1000 mẫu; các khoảng lớn hơn luôn được gộp theo bucket cố định.
  */
 @Service
 public class TelemetryHistoryService {
@@ -65,9 +65,8 @@ public class TelemetryHistoryService {
     if (queryFrom.isAfter(queryTo)) {
       return List.of();
     }
-    Duration effectiveSpan = Duration.between(queryFrom, queryTo);
 
-    long bucketSeconds = resolveBucketSeconds(pondId, channel, queryFrom, queryTo, effectiveSpan);
+    long bucketSeconds = resolveBucketSeconds(pondId, channel, queryFrom, queryTo, span);
     if (bucketSeconds == 0L) {
       return repository.findRaw(pondId, channel, queryFrom, queryTo);
     }
