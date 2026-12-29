@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * Nhận một bản tin telemetry đã hợp lệ: tra ánh xạ MAC sang ao từ {@code device_runtime_states},
- * lưu, đẩy tới client đang xem ao, rồi phát {@code TelemetryIngested}.
+ * lưu, đẩy tới client đang xem ao, rồi phát {@code TelemetryIngested} cho các kênh có số đo.
  */
 @Service
 public class TelemetryIngestor {
@@ -62,16 +62,25 @@ public class TelemetryIngestor {
     }
 
     Map<SensorChannel, Double> readings = new EnumMap<>(SensorChannel.class);
-    inserted.forEach(row -> readings.put(row.channelCode(), row.measuredValue()));
+    Map<String, String> faults = new LinkedHashMap<>();
+    for (TelemetryLog row : inserted) {
+      if (row.faultCode() != null) {
+        faults.put(row.channelCode().name(), row.faultCode());
+      } else if (row.measuredValue() != null) {
+        readings.put(row.channelCode(), row.measuredValue());
+      }
+    }
     TelemetryRecord saved =
-        new TelemetryRecord(record.seq(), record.recordedAt(), readings, 0, record.faults());
+        new TelemetryRecord(record.seq(), record.recordedAt(), readings, 0, Map.copyOf(faults));
     liveHub.publish(pondId, livePayload(pondId, mac, saved));
-    events.telemetryIngested(pondId, mac, saved);
+    if (!saved.readings().isEmpty()) {
+      events.telemetryIngested(pondId, mac, saved);
+    }
   }
 
   /**
-   * Bản tin gửi xuống WebSocket /ws/v1/ponds/{pondId}/live (định dạng ghi trong README của
-   * service).
+   * Bản tin gửi xuống WebSocket /ws/v1/ponds/{pondId}/live theo WsTelemetry trong
+   * contracts/asyncapi.yaml.
    */
   private static Map<String, Object> livePayload(UUID pondId, String mac, TelemetryRecord record) {
     Map<String, Object> payload = new LinkedHashMap<>();
@@ -80,6 +89,7 @@ public class TelemetryIngestor {
     payload.put("deviceMac", mac);
     payload.put("seq", record.seq());
     payload.put("recordedAt", record.recordedAt());
+    payload.put("isOfflineSynced", false);
     payload.put("readings", record.readings());
     if (!record.faults().isEmpty()) {
       payload.put("faults", record.faults());

@@ -1,9 +1,9 @@
 asyncapi: 2.6.0
 info:
   title: AquaCare Events & Device Messaging
-  version: 0.2.0
+  version: 0.2.1
   description: |
-    Hợp đồng bất đồng bộ của AquaCare cho Sprint 1–4, gồm hai phần:
+    Hợp đồng bất đồng bộ của AquaCare cho Sprint 1–4, gồm ba phần:
 
     1. **Domain events** giữa 7 microservices trên `event-bus` (RabbitMQ, topic exchange `aquacare.events`).
        Tên channel chính là routing key. Mọi sự kiện được ghi vào bảng `outbox_events` của service phát
@@ -12,6 +12,9 @@ info:
     2. **MQTT** giữa `svc-iot-device` và bo mạch ESP32 trên `mqtt-broker` (Mosquitto, TLS 8883).
        ACL: chỉ `svc-iot-device` được publish vào `aquacare/nodes/+/commands`; mỗi bo mạch chỉ publish
        vào các topic có đúng MAC của mình.
+    3. **WebSocket** giữa SPA và `svc-iot-device` qua Kong tại `/ws/v1/ponds/{pondId}/live`:
+       xác thực bằng bản tin đầu tiên, đẩy số đo 4 kênh kèm mã lỗi và trạng thái kết nối thiết bị;
+       server gửi RFC 6455 Ping định kỳ (mặc định 25 giây) để giữ kết nối qua `read_timeout` của Kong.
 servers:
   event-bus:
     url: amqps://localhost:5671
@@ -23,6 +26,10 @@ servers:
     protocol: mqtt
     protocolVersion: 3.1.1
     description: Eclipse Mosquitto 2.x
+  ws-gateway:
+    url: wss://localhost:8443
+    protocol: wss
+    description: Kong API Gateway proxy WebSocket tới svc-iot-device (môi trường demo Docker Compose)
 
 defaultContentType: application/json
 
@@ -238,6 +245,41 @@ channels:
       operationId: publishNodesAck
       summary: Bo mạch xác nhận kết quả lệnh (QoS 1)
       message: { $ref: '#/components/messages/MqttAck' }
+
+  /ws/v1/ponds/{pondId}/live:
+    servers: [ws-gateway]
+    description: |
+      Kênh WebSocket thời gian thực do Kong proxy tới svc-iot-device (OOP-27, OOP-29, OOP-38).
+
+      - Client gửi bản tin đầu tiên `{"type":"auth","token":"<JWT>"}` trong vòng 10 giây. Token phải
+        có chữ ký RS256 hợp lệ, còn hạn, đúng `iss`, vai trò `CUSTOMER` và là chủ ao `pondId`.
+      - Sau khi xác thực, server gửi ảnh chụp `WsDeviceStatus` hiện tại rồi đẩy
+        `WsTelemetry`/`WsDeviceStatus` mỗi khi có số đo mới hoặc trạng thái thiết bị thay đổi.
+      - Khi phiên im lặng, server gửi khung điều khiển RFC 6455 Ping định kỳ (mặc định mỗi 25 giây,
+        kiểm tra mỗi 5 giây; cấu hình qua `WS_KEEPALIVE_INTERVAL_MS` và
+        `WS_KEEPALIVE_CHECK_INTERVAL_MS`, bắt buộc tổng `<= 55000` ms) để chừa khoảng dự phòng
+        dưới `read_timeout: 60000` của Kong; client trả Pong theo chuẩn WebSocket.
+      - Đóng kết nối: mã `1007` khi `pondId` không phải UUID; mã `1008` khi quá 10 giây không gửi
+        `auth`, bản tin đầu không phải `auth`, token thiếu/hết hạn/sai chữ ký/sai `iss`/sai vai trò
+        hoặc không phải chủ ao. Header `Origin` không nằm trong `WS_ALLOWED_ORIGIN_PATTERNS` bị từ
+        chối bắt tay với HTTP `403`.
+    parameters:
+      pondId:
+        description: ID ao cần theo dõi thời gian thực
+        schema:
+          type: string
+          format: uuid
+    publish:
+      operationId: publishWsLiveAuth
+      summary: Client gửi bản tin xác thực đầu tiên
+      message: { $ref: '#/components/messages/WsAuthRequest' }
+    subscribe:
+      operationId: subscribeWsLiveEvents
+      summary: Server đẩy số đo 4 kênh kèm lỗi và trạng thái kết nối thiết bị
+      message:
+        oneOf:
+          - { $ref: '#/components/messages/WsTelemetry' }
+          - { $ref: '#/components/messages/WsDeviceStatus' }
 
 components:
   parameters:
@@ -488,6 +530,11 @@ components:
               deviceMac: { type: string }
 
     MqttTelemetry:
+      description: >-
+        Bo mạch gửi mẫu đo (QoS 1). Gói tin chỉ báo lỗi đầu dò vẫn hợp lệ khi readings rỗng và
+        faults có ít nhất một kênh thuộc PH, TDS, TEMP, LEVEL; kênh xuất hiện ở cả hai bị ghi đè
+        bởi mã lỗi (measured_value lưu NULL, fault_code lưu mã lỗi). readings.<kênh> được phép là
+        null khi chính kênh đó có mã lỗi trong faults; null đơn lẻ hoặc sai kiểu bị từ chối cả gói.
       payload:
         type: object
         required: [seq, recordedAt, readings]
@@ -496,10 +543,17 @@ components:
           recordedAt: { type: string, format: date-time }
           readings:
             type: object
-            additionalProperties: { type: number }
+            description: >-
+              Có thể rỗng khi faults có ít nhất một kênh hợp lệ. Kênh trùng với faults bị loại khỏi
+              readings để ưu tiên mã lỗi; giá trị null chỉ hợp lệ cho kênh có trong faults; kênh lạ
+              ngoài PH, TDS, TEMP, LEVEL bị bỏ qua (kể cả khi giá trị là null).
+            additionalProperties: { type: [number, 'null'] }
           faults:
             type: object
-            additionalProperties: { type: string }
+            description: >-
+              Mã lỗi theo kênh cảm biến (PH, TDS, TEMP, LEVEL). Giá trị phải là chuỗi không rỗng,
+              tối đa 64 ký tự; kênh lạ bị bỏ qua.
+            additionalProperties: { type: string, minLength: 1, maxLength: 64 }
     MqttHeartbeat:
       payload:
         type: object
@@ -611,4 +665,92 @@ components:
           pulsesDone: { type: integer }
           localMinterm: { type: integer }
           detail: { type: string }
+
+    WsAuthRequest:
+      name: WsAuthRequest
+      title: Xác thực WebSocket bằng bản tin đầu tiên
+      payload:
+        type: object
+        required: [type, token]
+        properties:
+          type: { const: auth }
+          token:
+            type: string
+            minLength: 1
+            description: Access token JWT RS256 của người dùng CUSTOMER và chủ ao
+    WsTelemetry:
+      name: WsTelemetry
+      title: Số đo thời gian thực
+      description: >-
+        Server đẩy sau khi lưu telemetry mới. Kênh có mã lỗi bị loại khỏi readings; faults chỉ có
+        mặt khi bản tin có ít nhất một mã lỗi. deviceMac giữ định dạng 12 ký tự hex viết hoa không
+        dấu hai chấm để tương thích web/OOP-7.
+      payload:
+        type: object
+        required: [type, pondId, deviceMac, seq, recordedAt, isOfflineSynced, readings]
+        properties:
+          type: { const: telemetry }
+          pondId: { type: string, format: uuid }
+          deviceMac:
+            type: string
+            pattern: '^[0-9A-F]{12}$'
+            description: MAC 12 ký tự hex viết hoa, không dấu hai chấm (giữ định dạng OOP-7)
+          seq: { type: integer }
+          recordedAt: { type: string, format: date-time }
+          isOfflineSynced: { type: boolean }
+          readings:
+            type: object
+            description: >-
+              Các kênh có số đo hợp lệ trong PH, TDS, TEMP, LEVEL (bỏ kênh bị lỗi); có thể rỗng
+              nếu bản tin chỉ báo lỗi đầu dò.
+            properties:
+              PH: { type: number }
+              TDS: { type: number }
+              TEMP: { type: number }
+              LEVEL: { type: number }
+            additionalProperties: false
+          faults:
+            type: object
+            description: Mã lỗi đầu dò theo kênh (tối đa 64 ký tự); kênh lỗi không xuất hiện trong readings.
+            properties:
+              PH: { type: string, minLength: 1, maxLength: 64 }
+              TDS: { type: string, minLength: 1, maxLength: 64 }
+              TEMP: { type: string, minLength: 1, maxLength: 64 }
+              LEVEL: { type: string, minLength: 1, maxLength: 64 }
+            additionalProperties: false
+    WsDeviceStatus:
+      name: WsDeviceStatus
+      title: Trạng thái kết nối thiết bị
+      description: >-
+        Ảnh chụp sau xác thực hoặc cập nhật khi heartbeat, phát hiện Offline hay đổi liên kết MAC.
+        deviceMac dùng định dạng có dấu hai chấm (hoặc null khi UNBOUND).
+      payload:
+        type: object
+        required:
+          - type
+          - pondId
+          - deviceMac
+          - status
+          - online
+          - lastHeartbeatAt
+          - fwVersion
+          - rssi
+          - uptimeSec
+          - statusChangedAt
+          - updatedAt
+        properties:
+          type: { const: device_status }
+          pondId: { type: string, format: uuid }
+          deviceMac:
+            type: [string, 'null']
+            pattern: '^([0-9A-F]{2}:){5}[0-9A-F]{2}$'
+            description: MAC viết hoa có dấu hai chấm; null khi ao chưa gắn thiết bị (UNBOUND)
+          status: { type: string, enum: [ONLINE, OFFLINE, UNBOUND] }
+          online: { type: boolean }
+          lastHeartbeatAt: { type: [string, 'null'], format: date-time }
+          fwVersion: { type: [string, 'null'] }
+          rssi: { type: [integer, 'null'] }
+          uptimeSec: { type: [integer, 'null'] }
+          statusChangedAt: { type: [string, 'null'], format: date-time }
+          updatedAt: { type: string, format: date-time }
 
