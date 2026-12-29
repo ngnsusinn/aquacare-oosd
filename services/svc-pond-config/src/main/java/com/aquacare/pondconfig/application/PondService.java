@@ -1,16 +1,20 @@
 package com.aquacare.pondconfig.application;
 
+import com.aquacare.pondconfig.domain.DashboardLayout;
 import com.aquacare.pondconfig.domain.MacAddress;
 import com.aquacare.pondconfig.domain.Pond;
 import com.aquacare.pondconfig.domain.PondProfileFactory;
 import com.aquacare.pondconfig.domain.PondProvisioningBundle;
 import com.aquacare.pondconfig.domain.PondRepository;
 import com.aquacare.pondconfig.domain.SensorChannelConfig;
+import com.aquacare.pondconfig.domain.WidgetCard;
 import com.aquacare.pondconfig.infrastructure.ActuatorConfigRepository;
+import com.aquacare.pondconfig.infrastructure.DashboardRepository;
 import com.aquacare.pondconfig.infrastructure.MacProjection;
 import com.aquacare.pondconfig.infrastructure.MacProjectionRepository;
 import com.aquacare.pondconfig.infrastructure.OutboxPublisher;
 import com.aquacare.pondconfig.infrastructure.SensorChannelConfigRepository;
+import com.aquacare.pondconfig.infrastructure.SensorPatchRepository;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -38,13 +42,21 @@ public class PondService {
   private final PondProfileFactory pondProfileFactory;
   private final OutboxPublisher outboxPublisher;
 
+  private final DashboardRepository dashboards;
+
+  private final SensorPatchRepository patches;
+
   public PondService(
+      SensorPatchRepository patches,
+      DashboardRepository dashboards,
       PondRepository pondRepository,
       SensorChannelConfigRepository sensorConfigRepository,
       ActuatorConfigRepository actuatorConfigRepository,
       MacProjectionRepository macProjectionRepository,
       PondProfileFactory pondProfileFactory,
       OutboxPublisher outboxPublisher) {
+    this.patches = patches;
+    this.dashboards = dashboards;
     this.pondRepository = pondRepository;
     this.sensorConfigRepository = sensorConfigRepository;
     this.actuatorConfigRepository = actuatorConfigRepository;
@@ -64,18 +76,22 @@ public class PondService {
         sensorConfigRepository.findByPondIdIn(pondIds).stream()
             .collect(Collectors.groupingBy(SensorChannelConfig::getPondId));
 
+    Map<UUID, List<WidgetCard>> layouts =
+        dashboards.findAllById(pondIds).stream()
+            .collect(Collectors.toMap(DashboardLayout::getPondId, DashboardLayout::getCards));
     return ponds.stream()
         .map(
             pond ->
                 new PondDetails(
-                    pond, sortSensors(sensorsByPond.getOrDefault(pond.getId(), List.of()))))
+                    pond, sortSensors(sensorsByPond.getOrDefault(pond.getId(), List.of())),
+                    layouts.getOrDefault(pond.getId(), List.of())))
         .toList();
   }
 
   @Transactional(readOnly = true)
   public PondDetails getPond(UUID pondId, UUID ownerUserId) {
     Pond pond = requireOwnedPondReadOnly(pondId, ownerUserId);
-    return new PondDetails(pond, loadSortedSensors(pond.getId()));
+    return new PondDetails(pond, loadSortedSensors(pond.getId()), layout(pondId));
   }
 
   @Transactional
@@ -103,7 +119,7 @@ public class PondService {
     actuatorConfigRepository.saveAll(bundle.actuators());
     outboxPublisher.appendMacBound(savedPond.getId(), deviceMac, ownerUserId, "POND_CREATED", now);
 
-    return new PondDetails(savedPond, sortSensors(bundle.sensors()));
+    return new PondDetails(savedPond, sortSensors(bundle.sensors()), List.of());
   }
 
   @Transactional
@@ -116,7 +132,7 @@ public class PondService {
         command.cameraStreamUrl(),
         Instant.now());
     Pond savedPond = pondRepository.saveAndFlush(pond);
-    return new PondDetails(savedPond, loadSortedSensors(savedPond.getId()));
+    return new PondDetails(savedPond, loadSortedSensors(savedPond.getId()), layout(pondId));
   }
 
   @Transactional
@@ -236,5 +252,58 @@ public class PondService {
 
   private List<SensorChannelConfig> sortSensors(List<SensorChannelConfig> sensors) {
     return sensors.stream().sorted(CHANNEL_ORDER).toList();
+  }
+
+  private List<WidgetCard> layout(UUID pondId) {
+    return dashboards.findById(pondId).map(DashboardLayout::getCards).orElse(List.of());
+  }
+
+  @Transactional
+  public void replaceLayout(UUID pondId, UUID actor, List<WidgetCard> cards) {
+    requireOwnedPondForUpdate(pondId, actor);
+    dashboards.save(new DashboardLayout(pondId, cards));
+  }
+
+  @Transactional
+  public SensorPatchResult changeSensor(
+      UUID pondId, UUID actor, SensorChange change, String rawKey) {
+    // Serialize with concurrent patches and MAC changes before reading the current flags.
+    Pond pond = requireOwnedPondForUpdate(pondId, actor);
+    UUID key = requirePatchKey(rawKey);
+    var previous = patches.find(actor, pondId, key, change);
+    if (previous.isPresent()) {
+      return previous.get();
+    }
+    SensorChannelConfig sensor = sensorConfigRepository.findByPondId(pondId).stream()
+        .filter(row -> row.getChannelCode() == change.channel())
+        .findFirst()
+        .orElseThrow(() -> new PondValidationException("Ao chưa có cấu hình kênh này."));
+    Instant now = Instant.now();
+    if (change.enabled() != null && change.enabled() != sensor.isSamplingEnabled()) {
+      if (!change.enabled() && change.affectsSafety() && !change.confirmed()) {
+        throw new SensorConflictException(
+            "SAFETY_CONFIRMATION_REQUIRED", "Cần xác nhận thay đổi hồ sơ an toàn cho ăn.");
+      }
+      if (pond.getDeviceMac() == null) {
+        throw new SensorConflictException("NO_BOUND_DEVICE", "Hãy gắn bo trước khi đổi lấy mẫu.");
+      }
+      sensor.changeSampling(change.enabled(), now);
+      outboxPublisher.appendSensorChange(
+          pondId, pond.getDeviceMac(), actor, change.channel(), change.enabled(), now);
+    }
+    if (change.hidden() != null && change.hidden() != sensor.isHidden()) {
+      sensor.changeVisibility(change.hidden(), now);
+    }
+    SensorPatchResult result = SensorPatchResult.from(sensor);
+    patches.save(actor, pondId, key, change, result);
+    return result;
+  }
+
+  private UUID requirePatchKey(String value) {
+    if (value == null || !value.matches(
+        "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) {
+      throw new PondValidationException("Idempotency-Key phải là UUID.");
+    }
+    return UUID.fromString(value);
   }
 }
