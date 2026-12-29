@@ -97,7 +97,9 @@ ACK thành công là `APPLIED`. Sai lệnh có ID hợp lệ trả `REJECTED_LOC
 - `--batch-size 50` giới hạn số mẫu mỗi lô mới. `--repeat-batch` phát mỗi lô hai lần với cùng nội dung và ID.
 - `--drop-after 0 --drop 1800 --interval 5 --count 360` tạo 360 mẫu trong 30 phút rồi gửi bù. Dùng MAC không có mẫu tồn khi đối chiếu số lượng.
 - File JSON riêng từng MAC lưu trạng thái rơ-le, mặt nạ, ID lệnh, seq kế tiếp và mẫu chờ gửi. Lần đầu nâng cấp đọc tiếp file `.seq` cũ. Chỉ xóa mẫu sau PUBACK thành công. Nếu bị dừng giữa chừng, chạy lại cùng MAC để gửi tiếp. QoS 1 có thể phát lại khi mất xác nhận. Bên nhận cần lọc trùng theo `batchId` và MAC/seq/kênh. PUBACK chỉ xác nhận broker đã nhận.
-- Dữ liệu chờ gửi và lịch sử ID không tự giới hạn dung lượng. Chỉ dùng cho thử nghiệm Sprint 3.
+- `--max-records 4096` giới hạn số mẫu chờ gửi mỗi MAC (khoảng 5 giờ 41 phút với chu kỳ 5 giây). Khi đầy, bo cảnh báo và tạm ngừng lấy mẫu. Sau khi gửi được dữ liệu, bo tiếp tục đo ở chu kỳ kế tiếp. Không ghi đè mẫu chưa xác nhận, không cấp `seq` cho chu kỳ bị bỏ qua. Với `--count`, nếu bộ đệm vẫn đầy sau 10 giây chờ ngoài thời gian giả mất mạng, tiến trình thoát mã 2.
+- `--max-commands 4096` giới hạn số ID lệnh được lưu mỗi MAC, kể cả lệnh sai có ID hợp lệ. Khi đầy, ID cũ vẫn trả `DUPLICATE`, lệnh mới trả `REJECTED_LOCAL` kèm `detail`. Tăng giới hạn rồi chạy lại để nhận thêm lệnh. ID dài hơn 256 ký tự bị từ chối. Giảm giới hạn không xóa dữ liệu cũ.
+- Khi mất PUBACK, lần chạy sau ưu tiên gửi lại nguyên lô đang chờ với cùng `batchId`, kể cả khi đổi `--batch-size`. Không dùng `--seq-start` để quay lại số đã phát trong cùng bộ dữ liệu.
 
 ## 5. Kiểm thử
 

@@ -182,7 +182,15 @@ def parse_args(argv):
         "--batch-size", type=int, default=50, help="số mẫu tối đa mỗi lô gửi bù"
     )
     p.add_argument("--repeat-batch", action="store_true", help="gửi mỗi lô hai lần")
+    p.add_argument(
+        "--max-records", type=int, default=4096, help="số mẫu tối đa chờ gửi"
+    )
+    p.add_argument(
+        "--max-commands", type=int, default=4096, help="số ID lệnh tối đa mỗi MAC"
+    )
     args = p.parse_args(argv)
+    if min(args.max_records, args.max_commands) < 1:
+        p.error("max-records và max-commands phải dương")
     if args.batch_size < 1 or args.count < 0 or args.drop_after < 0:
         p.error("batch-size phải dương, count và drop-after không được âm")
     if not args.password:
@@ -191,7 +199,13 @@ def parse_args(argv):
 
 
 def run(args):
-    node = Node(STATE_DIR, args.mac, args.seq_start)
+    node = Node(
+        STATE_DIR,
+        args.mac,
+        args.seq_start,
+        max_records=args.max_records,
+        max_commands=args.max_commands,
+    )
     prefix = f"aquacare/nodes/{args.mac}/"
     sensors = Sensors(
         {
@@ -234,6 +248,7 @@ def run(args):
     next_sample = next_heartbeat = start
     drop_at = start + args.drop_after if args.drop else None
     resume = deadline = pending = live = None
+    full_since = None
     delayed = deque()
     generated = 0
     repeat = False
@@ -261,10 +276,14 @@ def run(args):
                 ):
                     live = node.data["seq"]
                 record = node.sample(sensors.read(), now_iso())
-                log.info("Giả lập seq=%s %s", record["seq"], record["readings"])
-                generated += 1
+                if record is not None:
+                    full_since = None
+                    log.info("Giả lập seq=%s %s", record["seq"], record["readings"])
+                    generated += 1
+                elif args.count and full_since is None:
+                    full_since = max(now, resume or now)
                 next_sample += args.interval
-                if generated == args.count:
+                if args.count and generated == args.count:
                     deadline = max(now, resume or now) + ACK_TIMEOUT
 
             if online:
@@ -285,6 +304,9 @@ def run(args):
                         topic, payload = "offline-sync", node.batch(args.batch_size)
                     pending = client.publish(prefix + topic, encode(payload), qos=1).mid
 
+            if full_since is not None and now - full_since >= ACK_TIMEOUT:
+                log.error("Bộ đệm vẫn đầy, đã tạo %d/%d mẫu", generated, args.count)
+                return 2
             if deadline is not None:
                 if not node.data["records"] and not delayed:
                     return 0
@@ -318,6 +340,7 @@ def run(args):
                     repeat = True
                 else:
                     node.confirm()
+                    full_since = None
                     repeat = False
                     live = None
     except KeyboardInterrupt:

@@ -39,6 +39,29 @@ class StateTests(unittest.TestCase):
             replace(*move.call_args.args)
         self.assertEqual(Node(self.directory, MAC).data, self.node.data)
 
+    def test_full_history_keeps_duplicate_protection(self):
+        node = Node(self.directory, MAC, max_commands=1)
+        cmd = '{"commandId":"a","cmd":"SET_MASK","adcMask":3}'
+        self.assertEqual(node.command(cmd)["status"], "APPLIED")
+        node = Node(self.directory, MAC, max_commands=1)
+        other = '{"commandId":"b","cmd":"SET_MASK","adcMask":0}'
+        self.assertEqual(node.command(other)["status"], "REJECTED_LOCAL")
+        self.assertEqual(node.command(cmd)["status"], "DUPLICATE")
+        self.assertEqual(node.data["commands"], ["a"])
+        self.assertEqual(node.data["mask"], 3)
+
+    def test_full_buffer_preserves_unconfirmed_batch(self):
+        node = Node(self.directory, MAC, 1, max_records=2)
+        node.sample({"PH": 7}, "2026-01-01T00:00:00Z")
+        batch = node.batch(1)
+        node.sample({"PH": 8}, "2026-01-01T00:00:05Z")
+        self.assertIsNone(node.sample({"PH": 9}, "2026-01-01T00:00:10Z"))
+        node = Node(self.directory, MAC, max_records=2)
+        self.assertEqual(node.batch(2), batch)
+        node.confirm()
+        self.assertEqual(node.sample({"PH": 6}, "2026-01-01T00:00:15Z")["seq"], 3)
+        self.assertEqual([r["seq"] for r in node.batch(2)["records"]], [2, 3])
+
     def test_commands(self):
         for raw in [b"{", b"[]", b"{}", b"\xff"]:
             self.assertIsNone(self.node.command(raw))
@@ -187,6 +210,34 @@ class BrokerTests(unittest.TestCase):
         board.wait(5)
         self.board(MAC)
         self.assertEqual(set(self.receive("telemetry")["readings"]), {"PH"})
+
+    def test_sampling_resumes_after_full_buffer(self):
+        board = self.board(
+            MAC,
+            "--drop-after",
+            "0",
+            "--drop",
+            ".45",
+            "--max-records",
+            "2",
+            "--count",
+            "3",
+            "--seq-start",
+            "1",
+        )
+        batch = self.receive("offline-sync")
+        self.assertEqual([r["seq"] for r in batch["records"]], [1, 2])
+        self.assertEqual(self.receive("telemetry")["seq"], 3)
+        self.assertEqual(board.wait(5), 0)
+
+    def test_restart_without_puback(self):
+        node = Node(self.dir / ".state", MAC, 1)
+        node.sample({"PH": 7}, "2026-01-01T00:00:00Z")
+        original = node.batch(50)
+        board = self.board(MAC, "--count", "1")
+        self.assertEqual(self.receive("offline-sync"), original)
+        self.assertEqual(self.receive("offline-sync")["records"][0]["seq"], 2)
+        self.assertEqual(board.wait(5), 0)
 
     def test_drop_and_repeat(self):
         board = self.board(

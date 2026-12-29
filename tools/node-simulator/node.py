@@ -11,7 +11,11 @@ CHANNEL_BITS = {"PH": 1, "TDS": 2, "TEMP": 4, "LEVEL": 8}
 class Node:
     """Một luồng ghi trạng thái, bao gồm cả lô đang chờ PUBACK."""
 
-    def __init__(self, directory, mac, seq_start=None):
+    def __init__(
+        self, directory, mac, seq_start=None, *, max_records=4096, max_commands=4096
+    ):
+        self.max_records = max_records
+        self.max_commands = max_commands
         directory.mkdir(parents=True, exist_ok=True)
         self.path = directory / f"{mac}.json"
         if self.path.exists():
@@ -58,6 +62,12 @@ class Node:
         mask, relay, on = cmd.get("adcMask"), cmd.get("relay"), cmd.get("on")
         if cid in self.data["commands"]:
             return {"commandId": cid, "status": "DUPLICATE"}
+        if len(self.data["commands"]) >= self.max_commands or len(cid) > 256:
+            return {
+                "commandId": cid,
+                "status": "REJECTED_LOCAL",
+                "detail": "Command history full or commandId exceeds 256 characters",
+            }
         status = "APPLIED"
         if cmd.get("cmd") == "SET_MASK" and type(mask) is int and 0 <= mask <= 15:
             self.data["mask"] = mask
@@ -74,6 +84,9 @@ class Node:
         return {"commandId": cid, "status": status}
 
     def sample(self, readings, timestamp):
+        if len(self.data["records"]) >= self.max_records:
+            log.warning("Bộ đệm đầy, tạm ngừng lấy mẫu đến khi gửi bù được")
+            return None
         active = {
             k: v for k, v in readings.items() if self.data["mask"] & CHANNEL_BITS[k]
         }
