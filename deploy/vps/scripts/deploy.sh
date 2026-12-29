@@ -324,14 +324,45 @@ EOF
     bash "$VALIDATOR_SCRIPT" "${validate_args[@]}"
   }
 
-  # Kiểm tra xem compose tại thư mục chỉ định có dùng image aquacare-postgres tự dựng không
+  # Kiểm tra xem compose tại thư mục chỉ định có dùng image aquacare-postgres tự dựng không.
+  # Quy ước mã trả về:
+  #   0: DB_MODE=vps và xác nhận Compose dùng đúng image aquacare-postgres tự dựng
+  #   1: DB_MODE=external hoặc đã đọc danh sách image và xác nhận bản cũ dùng image PostgreSQL gốc (không dùng aquacare-postgres)
+  #   2: Không thể đọc/xác định image PostgreSQL từ `docker compose config --images` (lỗi cấu hình / lệnh thất bại / output không xác định)
   compose_uses_managed_postgres_image() {
     local check_dir="$1"
-    [ "$DB_MODE" = "vps" ] || return 1
-    local images_out expected_img
+    if [ "$DB_MODE" = "external" ]; then
+      return 1
+    fi
+    if [ "$DB_MODE" != "vps" ]; then
+      echo "ERROR: Giá trị DB_MODE='${DB_MODE}' không hợp lệ; không thể xác định cấu hình image PostgreSQL." >&2
+      return 2
+    fi
+    local raw_images_out images_out expected_img err_file err_out
     expected_img="${IMAGE_REGISTRY_VAL}/aquacare-postgres:${IMAGE_TAG_VAL}"
-    images_out="$(run_compose_in "$check_dir" config --images 2>/dev/null | tr -d '\r')" || return 1
-    grep -Fx -- "$expected_img" <<< "$images_out" >/dev/null
+    err_file="${TMP_ROOT}/private/compose-images.err"
+    if ! raw_images_out="$(run_compose_in "$check_dir" config --images 2>"$err_file")"; then
+      err_out="$(tr '\n' ' ' < "$err_file" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      echo "ERROR: Không thể đọc danh sách Docker image từ Compose tại '${check_dir}' (docker compose config --images thất bại${err_out:+: ${err_out}})." >&2
+      return 2
+    fi
+    images_out="$(printf '%s\n' "$raw_images_out" | tr -d '\r')"
+    if [ -z "$(printf '%s' "$images_out" | tr -d '[:space:]')" ]; then
+      echo "ERROR: Lệnh 'docker compose config --images' tại '${check_dir}' trả về danh sách rỗng; không thể xác định image PostgreSQL." >&2
+      return 2
+    fi
+    if grep -Fx -- "$expected_img" <<< "$images_out" >/dev/null; then
+      return 0
+    fi
+    if grep -Eq '(^|/)aquacare-postgres(:|@|$)' <<< "$images_out"; then
+      echo "ERROR: Cấu hình Compose tại '${check_dir}' dùng image aquacare-postgres nhưng không khớp '${expected_img}'." >&2
+      return 2
+    fi
+    if grep -Eq '^(docker\.io/)?(pgvector/pgvector|library/postgres|postgres)(:|@)' <<< "$images_out"; then
+      return 1
+    fi
+    echo "ERROR: Không xác định được image dịch vụ postgres từ 'docker compose config --images' tại '${check_dir}'." >&2
+    return 2
   }
 
   # Kiểm tra xem compose tại thư mục chỉ định có bind-mount host db/init vào /docker-entrypoint-initdb.d không
@@ -360,8 +391,13 @@ EOF
       aquacare-svc-feeding-vision
       aquacare-svc-ai-rag
     )
-    if compose_uses_managed_postgres_image "$check_dir"; then
+    local pg_img_rc=0
+    compose_uses_managed_postgres_image "$check_dir" || pg_img_rc=$?
+    if [ "$pg_img_rc" -eq 0 ]; then
       img_names=(aquacare-postgres "${img_names[@]}")
+    elif [ "$pg_img_rc" -ne 1 ]; then
+      echo "ERROR: Dừng trước khi tác động tới PostgreSQL/Flyway vì không xác định được cấu hình image PostgreSQL." >&2
+      return 2
     fi
     local found_rev="" img full_ref rev err_out rc=0 checked=0
     local inspect_err_file="${TMP_ROOT}/private/inspect.err"
@@ -553,14 +589,27 @@ EOF
       if [ "$TARGET_COMMIT" != "$ORIG_HEAD" ]; then
         echo "Đã nhận diện revision ${TARGET_COMMIT:0:7} từ label OCI của toàn bộ image; kiểm tra lại cấu hình ở revision này..."
         run_validation "$ACTIVE_DIR"
-        if compose_uses_managed_postgres_image "$ACTIVE_DIR" && ! compose_uses_managed_postgres_image "$REPO_ROOT"; then
-          if [ "$SKIP_PULL" -eq 0 ]; then
-            run_compose_in "$ACTIVE_DIR" pull postgres
-          fi
-          IMG_REV="$(inspect_images_revision "$ACTIVE_DIR")" || exit 1
-          if [ "$(git rev-parse --verify --quiet "${IMG_REV}^{commit}" 2>/dev/null || true)" != "$TARGET_COMMIT" ]; then
-            echo "ERROR: Image aquacare-postgres:${IMAGE_TAG_VAL} không khớp revision ${TARGET_COMMIT}." >&2
+        local active_pg_rc=0 orig_pg_rc=0
+        compose_uses_managed_postgres_image "$ACTIVE_DIR" || active_pg_rc=$?
+        if [ "$active_pg_rc" -ne 0 ] && [ "$active_pg_rc" -ne 1 ]; then
+          echo "ERROR: Không xác định được cấu hình image PostgreSQL ở revision đích (${TARGET_COMMIT:0:7}); dừng trước khi tác động tới PostgreSQL/Flyway." >&2
+          exit 1
+        fi
+        if [ "$active_pg_rc" -eq 0 ]; then
+          compose_uses_managed_postgres_image "$REPO_ROOT" || orig_pg_rc=$?
+          if [ "$orig_pg_rc" -ne 0 ] && [ "$orig_pg_rc" -ne 1 ]; then
+            echo "ERROR: Không xác định được cấu hình image PostgreSQL ở revision hiện tại (${ORIG_HEAD:0:7}); dừng trước khi tác động tới PostgreSQL/Flyway." >&2
             exit 1
+          fi
+          if [ "$orig_pg_rc" -eq 1 ]; then
+            if [ "$SKIP_PULL" -eq 0 ]; then
+              run_compose_in "$ACTIVE_DIR" pull postgres
+            fi
+            IMG_REV="$(inspect_images_revision "$ACTIVE_DIR")" || exit 1
+            if [ "$(git rev-parse --verify --quiet "${IMG_REV}^{commit}" 2>/dev/null || true)" != "$TARGET_COMMIT" ]; then
+              echo "ERROR: Image aquacare-postgres:${IMAGE_TAG_VAL} không khớp revision ${TARGET_COMMIT}." >&2
+              exit 1
+            fi
           fi
         fi
       fi

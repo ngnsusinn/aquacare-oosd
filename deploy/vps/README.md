@@ -254,6 +254,39 @@ sudo bash deploy/vps/scripts/deploy.sh --update --tag v0.3.1
 sudo bash deploy/vps/scripts/deploy.sh --tag sha-<7-ky-tu-cu>
 ```
 
+> **Điều kiện & giới hạn khi rollback về bản cũ còn bind-mount `db/init` (với `DB_MODE=vps`):**
+>
+> - Từ revision chuyển sang image `aquacare-postgres` đóng gói sẵn, thư mục `db/init/` có thêm/cập nhật các tệp build image (`Dockerfile`, `.dockerignore`, `.gitattributes`).
+> - Khi rollback từ bản mới về một revision cũ **còn bind-mount host `./db/init:/docker-entrypoint-initdb.d:ro,z`** (dùng `pgvector/pgvector:pg15`, ví dụ `sha-334cde9` trở về trước):
+>   - **Khi `aquacare-postgres` đang chạy** (trạng thái rollback thông thường trên VPS): Bước 5 không khởi động lại container DB từ thư mục host, nên lệnh `deploy.sh --tag sha-<7-ky-tu-cu>` đi tiếp bình thường qua bước Flyway `--validate-only`, chuyển Git và dựng lại stack.
+>   - **Khi `aquacare-postgres` đang dừng:** Bước 5 sẽ chủ động dừng trước bước khởi động PostgreSQL và Flyway kể cả khi repo sạch và hai tệp khởi tạo (`01-init-schemas-roles.sh`, `sql/init-schemas-roles.sql`) không đổi, vì `deploy.sh` dùng `diff -rq` so toàn bộ thư mục `db/init/` (gồm cả `Dockerfile`, `.dockerignore`, `.gitattributes`) nhằm giữ nguyên kiểm tra ngăn mọi tệp/SQL ngoài Git lọt vào `/docker-entrypoint-initdb.d`.
+>
+> **Cách khôi phục an toàn (giữ nguyên kiểm tra ngăn SQL ngoài Git):**
+>
+> 1. **Trường hợp volume `postgres-data` đã có dữ liệu nhưng container `aquacare-postgres` đang dừng:**
+>    - Kiểm tra `git status --ignored -- db/init` phải trống (không có tệp ngoài Git/bị ignore).
+>    - Bật lại `aquacare-postgres` trước (không bind-mount `db/init` từ host và không chạy lại init SQL trên volume đã khởi tạo) rồi đợi trạng thái `healthy`:
+>      ```bash
+>      # Nếu container chỉ đang stopped:
+>      sudo docker start aquacare-postgres
+>
+>      # Nếu container đã bị xóa nhưng còn volume postgres-data (chạy từ revision hiện tại):
+>      sudo docker compose --env-file /etc/aquacare/vps.env \
+>        -f docker-compose.yml -f docker-compose.vps.yml \
+>        --profile local-db up -d --no-build postgres
+>
+>      docker inspect -f '{{.State.Health.Status}}' aquacare-postgres
+>      ```
+>    - Sau khi `aquacare-postgres` ở trạng thái `healthy`, chạy lại lệnh rollback `sudo bash deploy/vps/scripts/deploy.sh --tag sha-<7-ky-tu-cu>` (không dùng `--skip-migrate`).
+> 2. **Trường hợp khởi tạo từ đầu trên volume `postgres-data` mới với revision cũ còn bind-mount `db/init`:**
+>    - Đảm bảo repo sạch và `git status --ignored -- db/init` trống.
+>    - Chuyển working tree về đúng revision cũ trước để `db/init/` trên host khớp hoàn toàn với revision đích rồi kiểm tra lại trước khi triển khai:
+>      ```bash
+>      git checkout --detach <commit-cu>
+>      git status --ignored -- db/init
+>      sudo bash deploy/vps/scripts/deploy.sh --tag sha-<7-ky-tu-cu>
+>      ```
+
 ---
 
 ## 6. Checklist Kiểm Thử Nghiệm Thu (Đủ 5 Acceptance Criteria)
