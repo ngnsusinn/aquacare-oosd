@@ -14,8 +14,11 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Truy vấn lịch sử số đo theo chính sách gộp mẫu của OOP-38 (FR-MON-001).
  *
- * <p>Biên thời gian là khoảng đóng {@code [from, to]}. Mẫu thô được trả khi khoảng tối đa 24 giờ có
- * không quá 1000 mẫu; các khoảng lớn hơn luôn được gộp theo bucket cố định.
+ * <p>Biên thời gian là khoảng đóng {@code [from, to]}. Kiểm tra thứ tự và giới hạn 366 ngày chạy
+ * trên hai mốc gốc; trước khi đếm, chọn bucket và truy vấn, hai biên được thu hẹp theo độ chính xác
+ * micro giây của PostgreSQL ({@code from} làm tròn lên, {@code to} làm tròn xuống) để tránh driver
+ * JDBC làm tròn lệch biên nano giây. Mẫu thô được trả khi khoảng tối đa 24 giờ có không quá 1000
+ * mẫu; các khoảng lớn hơn luôn được gộp theo bucket cố định.
  */
 @Service
 public class TelemetryHistoryService {
@@ -57,11 +60,18 @@ public class TelemetryHistoryService {
           "TIME_RANGE_TOO_LARGE", "Khoảng thời gian truy vấn tối đa là 366 ngày.");
     }
 
-    long bucketSeconds = resolveBucketSeconds(pondId, channel, from, to, span);
-    if (bucketSeconds == 0L) {
-      return repository.findRaw(pondId, channel, from, to);
+    Instant queryFrom = ceilToMicros(from);
+    Instant queryTo = floorToMicros(to);
+    if (queryFrom.isAfter(queryTo)) {
+      return List.of();
     }
-    return repository.findDownsampled(pondId, channel, from, to, bucketSeconds);
+    Duration effectiveSpan = Duration.between(queryFrom, queryTo);
+
+    long bucketSeconds = resolveBucketSeconds(pondId, channel, queryFrom, queryTo, effectiveSpan);
+    if (bucketSeconds == 0L) {
+      return repository.findRaw(pondId, channel, queryFrom, queryTo);
+    }
+    return repository.findDownsampled(pondId, channel, queryFrom, queryTo, bucketSeconds);
   }
 
   private long resolveBucketSeconds(
@@ -115,5 +125,15 @@ public class TelemetryHistoryService {
     return Math.floorDiv(to.getEpochSecond(), bucketSeconds)
         - Math.floorDiv(from.getEpochSecond(), bucketSeconds)
         + 1L;
+  }
+
+  private static Instant ceilToMicros(Instant instant) {
+    int subMicroNanos = instant.getNano() % 1_000;
+    return subMicroNanos == 0 ? instant : instant.plusNanos(1_000 - subMicroNanos);
+  }
+
+  private static Instant floorToMicros(Instant instant) {
+    int subMicroNanos = instant.getNano() % 1_000;
+    return subMicroNanos == 0 ? instant : instant.minusNanos(subMicroNanos);
   }
 }
