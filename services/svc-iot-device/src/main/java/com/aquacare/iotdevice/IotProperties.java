@@ -14,7 +14,7 @@ import org.springframework.util.Assert;
  * cập nhật từ sự kiện RabbitMQ {@code pond.mac.bound} và {@code pond.mac.unbound} (OOP-29).
  */
 @ConfigurationProperties("aquacare")
-public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
+public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat, Command command) {
 
   public record Mqtt(String url, String username, String password, String clientId) {
     public Mqtt {
@@ -108,6 +108,30 @@ public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
     }
   }
 
+  public record Command(
+      @DefaultValue("3000") long ackTimeoutMs,
+      @DefaultValue("250") long timeoutCheckIntervalMs,
+      @DefaultValue("2000") long mqttPublishTimeoutMs,
+      @DefaultValue("true") boolean timeoutDetectorEnabled) {
+
+    public static final long DEFAULT_ACK_TIMEOUT_MS = 3_000L;
+    public static final long DEFAULT_TIMEOUT_CHECK_INTERVAL_MS = 250L;
+    public static final long DEFAULT_MQTT_PUBLISH_TIMEOUT_MS = 2_000L;
+
+    @ConstructorBinding
+    public Command {
+      Assert.isTrue(ackTimeoutMs > 0L, "aquacare.command.ack-timeout-ms must be > 0");
+      Assert.isTrue(
+          timeoutCheckIntervalMs > 0L, "aquacare.command.timeout-check-interval-ms must be > 0");
+      Assert.isTrue(
+          mqttPublishTimeoutMs > 0L, "aquacare.command.mqtt-publish-timeout-ms must be > 0");
+    }
+
+    public Duration ackTimeout() {
+      return Duration.ofMillis(ackTimeoutMs);
+    }
+  }
+
   public IotProperties {
     if (ws == null) {
       ws = new Ws(List.of());
@@ -118,6 +142,14 @@ public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
               Heartbeat.DEFAULT_OFFLINE_TIMEOUT_SECONDS,
               Heartbeat.DEFAULT_CHECK_INTERVAL_MS,
               Heartbeat.DEFAULT_REBOOT_TOLERANCE_SECONDS,
+              true);
+    }
+    if (command == null) {
+      command =
+          new Command(
+              Command.DEFAULT_ACK_TIMEOUT_MS,
+              Command.DEFAULT_TIMEOUT_CHECK_INTERVAL_MS,
+              Command.DEFAULT_MQTT_PUBLISH_TIMEOUT_MS,
               true);
     }
   }

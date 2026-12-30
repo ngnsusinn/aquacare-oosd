@@ -1,4 +1,4 @@
-# svc-iot-device (OOP-7, OOP-29, OOP-38)
+# svc-iot-device (OOP-7, OOP-29, OOP-38, OOP-41)
 
 Cửa ngõ duy nhất giữa hệ thống và bo mạch IoT (`iot_device_schema`).
 
@@ -28,8 +28,13 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
    - Lưu `last_heartbeat_at`, `current_fw_version`, `last_uptime_sec`, `last_rssi` và chuyển `is_online = true`.
    - Chặn các gói heartbeat đến trễ/trùng lặp/đảo thứ tự (cũ hơn `last_heartbeat_at` hoặc `uptimeSec <= last_uptime_sec` không khớp kịch bản khởi động lại) để tránh nhấp nháy trạng thái hoặc gia hạn `last_heartbeat_at` ngoài ý muốn.
    - Bộ quét định kỳ chuyển các thiết bị có `last_heartbeat_at` quá 90 giây sang `Offline` một cách nguyên tử, ghi đúng **một** sự kiện `DeviceOffline` (`device.offline`) vào `iot_device_schema.outbox_events` trong cùng giao dịch rồi relay lên RabbitMQ (bật Publisher Confirms + FIFO theo `aggregate_id`), đồng thời đẩy `device_status` lên WebSocket. Khi có heartbeat mới trở lại, thiết bị chuyển lại `Online`.
-4. **Cung cấp trạng thái kết nối cho Web (FR-MON-001):**
-   - **WebSocket `/ws/v1/ponds/{pondId}/live`:** ngay sau bản tin `auth` hợp lệ, gửi ảnh chụp `type: "device_status"` (`ONLINE` / `OFFLINE` / `UNBOUND`), và tiếp tục đẩy mỗi khi nhận heartbeat, phát hiện Offline hoặc đổi liên kết MAC.
+4. **Lệnh rơ-le thủ công, mặt nạ kênh `SET_MASK` & ACK (OOP-41 / S3-02, FR-DEV-001, FR-POND-003):**
+   - `POST /api/v1/ponds/{pondId}/relays/{relay}` (`PUMP` | `AERATOR`, bắt buộc header `Idempotency-Key` UUID, body `{"on": true|false}`, kiểm chủ ao fail-closed): trả `202 Accepted` (`status: "PENDING"`), phát lệnh MQTT QoS 1 tới `aquacare/nodes/{mac}/commands` (`clientId` outbound riêng `<clientId>-cmd`), và đẩy `command_result` lên WebSocket. Ao chưa gắn bo hoặc bo đang offline trả `409`; trùng `Idempotency-Key` cùng nội dung trả lại lệnh cũ (lũy đẳng), khác nội dung trả `409 IDEMPOTENCY_KEY_REUSED`.
+   - Tiêu thụ `pond.sensor-mask.changed` (`SensorMaskChanged`) qua queue riêng `svc-iot-device.command.sensor-mask.changed` (kèm DLQ và bảng lũy đẳng `command_processed_events`): tính lại `desired_adc_mask`, gửi ngay `SET_MASK` nếu bo online, hoặc giữ `PENDING_SYNC` khi bo offline và tự động gửi lại ngay khi bo gửi heartbeat online trở lại.
+   - Subscribe `aquacare/nodes/+/ack` (QoS 1): cập nhật `relay_bitmap` / `active_adc_mask` khi nhận `APPLIED`/`DUPLICATE` trong hạn 3 giây (phát sự kiện `device.sensor-mask.applied` qua Outbox cho `SET_MASK`); bỏ qua ACK đến trễ, ACK của lệnh cũ đã bị thay thế (`SUPERSEDED`) hoặc đã kết thúc.
+   - Bộ quét timeout (`CommandTimeoutScheduler`, mặc định 250ms, hạn ACK 3000ms): chuyển lệnh quá hạn sang `TIMEOUT`, **giữ nguyên trạng thái rơ-le / mặt nạ đã xác nhận gần nhất**, và đẩy `command_result` + `device_status` lên WebSocket.
+5. **Cung cấp trạng thái kết nối & kết quả lệnh cho Web (FR-MON-001, FR-DEV-001):**
+   - **WebSocket `/ws/v1/ponds/{pondId}/live`:** ngay sau bản tin `auth` hợp lệ, gửi ảnh chụp `type: "device_status"` (kèm `activeAdcMask`, `desiredAdcMask`, `maskSyncStatus`, `relayBitmap`, `relays`), và tiếp tục đẩy `device_status` / `command_result` mỗi khi có heartbeat, đổi trạng thái, gửi lệnh, nhận ACK hoặc timeout.
 
 ## API lịch sử số đo (OOP-38 / LOI-02-02)
 
@@ -54,7 +59,7 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
 
 Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
 Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
-Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql` và `V3__add_telemetry_fault_code.sql`.
+Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql` và `V4__device_commands_and_mask_sync.sql`.
 
 Từ thư mục gốc của repo, chạy:
 
@@ -78,6 +83,7 @@ Kiểm tra `http://localhost:8083/health/ready`.
 | `HEARTBEAT_REBOOT_TOLERANCE_SECONDS` | `5` (phải `>= 0`) |
 | `HEARTBEAT_DETECTOR_ENABLED` | `true` |
 | `OUTBOX_EXCHANGE`, `OUTBOX_POLL_DELAY_MS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_MAX_RETRIES`, `OUTBOX_BASE_RETRY_DELAY_SECONDS`, `OUTBOX_MAX_RETRY_DELAY_SECONDS`, `OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS`, `OUTBOX_RELAY_ENABLED` | `aquacare.events`, `500`, `50`, `50`, `2`, `60`, `5000`, `true` |
+| `COMMAND_ACK_TIMEOUT_MS`, `COMMAND_TIMEOUT_CHECK_INTERVAL_MS`, `COMMAND_MQTT_PUBLISH_TIMEOUT_MS`, `COMMAND_TIMEOUT_DETECTOR_ENABLED` | `3000`, `250`, `2000`, `true` |
 | `SERVER_PORT` | `8083` |
 
 ## Định dạng bản tin WebSocket `/ws/v1/ponds/{pondId}/live`

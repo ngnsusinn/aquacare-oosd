@@ -56,6 +56,11 @@ aquacare:
     offline-check-interval-ms: ${HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS:5000}
     reboot-tolerance-seconds: ${HEARTBEAT_REBOOT_TOLERANCE_SECONDS:5}
     detector-enabled: ${HEARTBEAT_DETECTOR_ENABLED:true}
+  command:
+    ack-timeout-ms: ${COMMAND_ACK_TIMEOUT_MS:3000}
+    timeout-check-interval-ms: ${COMMAND_TIMEOUT_CHECK_INTERVAL_MS:250}
+    mqtt-publish-timeout-ms: ${COMMAND_MQTT_PUBLISH_TIMEOUT_MS:2000}
+    timeout-detector-enabled: ${COMMAND_TIMEOUT_DETECTOR_ENABLED:true}
   outbox:
     exchange: ${OUTBOX_EXCHANGE:aquacare.events}
     poll-delay-ms: ${OUTBOX_POLL_DELAY_MS:500}

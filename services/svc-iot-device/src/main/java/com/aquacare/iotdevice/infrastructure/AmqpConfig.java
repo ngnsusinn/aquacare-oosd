@@ -25,6 +25,9 @@ public class AmqpConfig {
   public static final String MAC_BOUND_DLQ = "svc-iot-device.pond.mac.bound.dlq";
   public static final String MAC_UNBOUND_QUEUE = "svc-iot-device.pond.mac.unbound";
   public static final String MAC_UNBOUND_DLQ = "svc-iot-device.pond.mac.unbound.dlq";
+  public static final String MASK_COMMAND_QUEUE = "svc-iot-device.command.sensor-mask.changed";
+  public static final String MASK_COMMAND_DLQ = "svc-iot-device.command.sensor-mask.changed.dlq";
+  public static final String ROUTING_SENSOR_MASK_CHANGED = "pond.sensor-mask.changed";
 
   /** Cùng thuộc tính với infra/rabbitmq/definitions.json (OOP-1): khai báo lại không đổi gì. */
   @Bean
@@ -85,6 +88,31 @@ public class AmqpConfig {
   @Bean
   Binding macUnboundDlqBinding(Queue macUnboundDlq, DirectExchange deadLetterExchange) {
     return BindingBuilder.bind(macUnboundDlq).to(deadLetterExchange).with(MAC_UNBOUND_DLQ);
+  }
+
+  @Bean
+  Queue maskCommandQueue() {
+    return QueueBuilder.durable(MASK_COMMAND_QUEUE)
+        .withArgument("x-dead-letter-exchange", DEAD_LETTER_EXCHANGE)
+        .withArgument("x-dead-letter-routing-key", MASK_COMMAND_DLQ)
+        .build();
+  }
+
+  @Bean
+  Queue maskCommandDlq() {
+    return QueueBuilder.durable(MASK_COMMAND_DLQ).build();
+  }
+
+  @Bean
+  Binding maskCommandBinding(Queue maskCommandQueue, TopicExchange eventsExchange) {
+    return BindingBuilder.bind(maskCommandQueue)
+        .to(eventsExchange)
+        .with(ROUTING_SENSOR_MASK_CHANGED);
+  }
+
+  @Bean
+  Binding maskCommandDlqBinding(Queue maskCommandDlq, DirectExchange deadLetterExchange) {
+    return BindingBuilder.bind(maskCommandDlq).to(deadLetterExchange).with(MASK_COMMAND_DLQ);
   }
 
   @Bean

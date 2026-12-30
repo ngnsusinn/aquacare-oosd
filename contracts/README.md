@@ -1,6 +1,6 @@
 # Hợp đồng giao tiếp AquaCare
 
-Bản **0.2.0** giữ các giao tiếp Sprint 1 và bổ sung hợp đồng cho Sprint 2–4 (OOP-25). `openapi.yaml` bản **0.2.1** thêm giá trị `CAMERA_ERROR` cho `endReason` của phiên cho ăn (OOP-34), bản **0.2.2** thêm thao tác gỡ bo theo MAC đã xác nhận (OOP-30), bản **0.2.3** hoàn thiện API lịch sử số đo và cho phép `TelemetryPoint.value` là `null` khi có `faultCode` (OOP-38). `asyncapi.yaml` bản **0.2.1** bổ sung kênh WebSocket `/ws/v1/ponds/{pondId}/live` và mô tả gói MQTT chỉ báo lỗi, cho phép `readings.<kênh> = null` khi kênh đó có mã lỗi (OOP-38). Quy trình thay đổi hợp đồng nằm ở [SRS, Phụ lục D.2](../docs/SRS.md).
+Bản **0.2.0** giữ các giao tiếp Sprint 1 và bổ sung hợp đồng cho Sprint 2–4 (OOP-25). `openapi.yaml` bản **0.2.1** thêm giá trị `CAMERA_ERROR` cho `endReason` của phiên cho ăn (OOP-34), bản **0.2.2** thêm thao tác gỡ bo theo MAC đã xác nhận (OOP-30), bản **0.2.3** hoàn thiện API lịch sử số đo và cho phép `TelemetryPoint.value` là `null` khi có `faultCode` (OOP-38). `asyncapi.yaml` bản **0.2.2** bổ sung sự kiện `device.sensor-mask.applied` (`SensorMaskApplied`), trường tùy chọn `relayBitmap`/`adcMask` trong `MqttHeartbeat`/`MqttAck`, trạng thái rơ-le & mặt nạ trong `WsDeviceStatus` và bản tin WebSocket `WsCommandResult` (`type: command_result`) cho lệnh rơ-le và `SET_MASK` (OOP-41). Bản **0.2.1** bổ sung kênh WebSocket `/ws/v1/ponds/{pondId}/live` và mô tả gói MQTT chỉ báo lỗi, cho phép `readings.<kênh> = null` khi kênh đó có mã lỗi (OOP-38). Quy trình thay đổi hợp đồng nằm ở [SRS, Phụ lục D.2](../docs/SRS.md).
 
 | Tệp | Phạm vi |
 |---|---|
@@ -41,6 +41,8 @@ Tên channel RabbitMQ chính là routing key. Mỗi sự kiện có bốn trư�
 | `pond.mac.bound` | `MacBound` | `svc-pond-config` → `svc-iot-device` cập nhật ánh xạ MAC sang ao. |
 | `pond.mac.unbound` | `MacUnbound` | `svc-pond-config` → `svc-iot-device` gỡ đúng cặp ao và MAC. |
 | `pond.relay-schedule.changed` | `RelayScheduleChanged` | `svc-pond-config` → `svc-iot-device` chuyển lịch xuống bo đang gắn với ao. |
+| `pond.sensor-mask.changed` | `SensorMaskChanged` | `svc-pond-config` → `svc-iot-device` chuyển sang lệnh `SET_MASK` (hoặc giữ `PENDING_SYNC` khi bo offline). |
+| `device.sensor-mask.applied` | `SensorMaskApplied` | `svc-iot-device` → `svc-pond-config` báo bo đã ACK mặt nạ ADC mới (`adcMask`, `commandId`). |
 
 Mỗi lần liên kết thực sự thay đổi chỉ phát một sự kiện gắn hoặc gỡ và ghi audit tương ứng. Ví dụ bản tin trên `pond.mac.bound` khi tạo ao thành công
 

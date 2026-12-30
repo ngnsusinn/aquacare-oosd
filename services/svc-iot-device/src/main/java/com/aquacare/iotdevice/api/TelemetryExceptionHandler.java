@@ -2,12 +2,14 @@ package com.aquacare.iotdevice.api;
 
 import com.aquacare.common.web.CorrelationIdContext;
 import com.aquacare.common.web.CorrelationIdFilter;
+import com.aquacare.iotdevice.application.DeviceCommandException;
 import com.aquacare.iotdevice.application.TelemetryValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -31,6 +33,22 @@ public class TelemetryExceptionHandler {
   public ResponseEntity<ErrorResponse> handleValidation(
       TelemetryValidationException ex, HttpServletRequest request) {
     return buildError(ex.getStatus(), ex.getErrorCode(), ex.getMessage(), request);
+  }
+
+  @ExceptionHandler(DeviceCommandException.class)
+  public ResponseEntity<ErrorResponse> handleDeviceCommand(
+      DeviceCommandException ex, HttpServletRequest request) {
+    return buildError(ex.getStatus(), ex.getErrorCode(), ex.getMessage(), request);
+  }
+
+  @ExceptionHandler(HttpMessageNotReadableException.class)
+  public ResponseEntity<ErrorResponse> handleNotReadable(
+      HttpMessageNotReadableException ex, HttpServletRequest request) {
+    return buildError(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        "VALIDATION_ERROR",
+        "Nội dung JSON của yêu cầu không hợp lệ.",
+        request);
   }
 
   @ExceptionHandler(MethodArgumentTypeMismatchException.class)

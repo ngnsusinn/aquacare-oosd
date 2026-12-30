@@ -22,6 +22,8 @@ public class DeviceOutboxPublisher {
   public static final String AGGREGATE_TYPE_DEVICE = "DEVICE";
   public static final String ROUTING_DEVICE_OFFLINE = "device.offline";
   public static final String EVENT_DEVICE_OFFLINE = "DeviceOffline";
+  public static final String ROUTING_SENSOR_MASK_APPLIED = "device.sensor-mask.applied";
+  public static final String EVENT_SENSOR_MASK_APPLIED = "SensorMaskApplied";
 
   private final DeviceOutboxRepository outboxRepository;
   private final DeviceOutboxRelay outboxRelay;
@@ -67,6 +69,47 @@ public class DeviceOutboxPublisher {
             null,
             occurredAt,
             occurredAt,
+            null);
+    outboxRepository.insert(record);
+    scheduleRelayAfterCommit();
+    return eventId;
+  }
+
+  /**
+   * Ghi sự kiện {@code SensorMaskApplied} ({@code device.sensor-mask.applied}) qua Outbox khi bo
+   * xác nhận ACK cho lệnh {@code SET_MASK} (OOP-41, contracts/asyncapi.yaml v0.2.2).
+   */
+  public UUID appendSensorMaskApplied(
+      DeviceRuntimeState state, String commandId, int adcMask, Instant appliedAt) {
+    UUID eventId = UUID.randomUUID();
+    String correlationId = CorrelationIdContext.current().orElseGet(eventId::toString);
+
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("eventId", eventId.toString());
+    payload.put("eventType", EVENT_SENSOR_MASK_APPLIED);
+    payload.put("occurredAt", appliedAt.toString());
+    payload.put("correlationId", correlationId);
+    payload.put("pondId", state.logicalPondId().toString());
+    payload.put("deviceMac", state.colonMac());
+    payload.put("adcMask", adcMask);
+    payload.put("commandId", commandId);
+    payload.put("appliedAt", appliedAt.toString());
+
+    DeviceOutboxEvent record =
+        new DeviceOutboxEvent(
+            eventId,
+            null,
+            AGGREGATE_TYPE_DEVICE,
+            state.deviceMac(),
+            EVENT_SENSOR_MASK_APPLIED,
+            ROUTING_SENSOR_MASK_APPLIED,
+            correlationId,
+            serializeJson(payload),
+            OutboxStatus.PENDING,
+            0,
+            null,
+            appliedAt,
+            appliedAt,
             null);
     outboxRepository.insert(record);
     scheduleRelayAfterCommit();

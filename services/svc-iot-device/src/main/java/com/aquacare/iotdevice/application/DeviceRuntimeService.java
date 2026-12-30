@@ -4,6 +4,7 @@ import com.aquacare.iotdevice.IotProperties;
 import com.aquacare.iotdevice.domain.DeviceMac;
 import com.aquacare.iotdevice.domain.DeviceRuntimeState;
 import com.aquacare.iotdevice.domain.HeartbeatRecord;
+import com.aquacare.iotdevice.domain.MaskSyncStatus;
 import com.aquacare.iotdevice.domain.PondMacEvent;
 import com.aquacare.iotdevice.infrastructure.DeviceOutboxPublisher;
 import com.aquacare.iotdevice.infrastructure.DeviceRuntimeStateRepository;
@@ -37,6 +38,7 @@ public class DeviceRuntimeService {
   private final ProcessedEventRepository processedEventRepository;
   private final DeviceOutboxPublisher outboxPublisher;
   private final LiveTelemetryHub liveHub;
+  private final DeviceCommandService deviceCommandService;
   private final IotProperties properties;
   private final Clock clock;
 
@@ -45,12 +47,14 @@ public class DeviceRuntimeService {
       ProcessedEventRepository processedEventRepository,
       DeviceOutboxPublisher outboxPublisher,
       LiveTelemetryHub liveHub,
+      DeviceCommandService deviceCommandService,
       IotProperties properties,
       Clock clock) {
     this.stateRepository = stateRepository;
     this.processedEventRepository = processedEventRepository;
     this.outboxPublisher = outboxPublisher;
     this.liveHub = liveHub;
+    this.deviceCommandService = deviceCommandService;
     this.properties = properties;
     this.clock = clock;
   }
@@ -239,6 +243,8 @@ public class DeviceRuntimeService {
             heartbeat.fwVersion(),
             heartbeat.uptimeSec(),
             effectiveRssi,
+            heartbeat.relayBitmap(),
+            heartbeat.adcMask(),
             receivedAt,
             statusChangedAt);
 
@@ -251,6 +257,9 @@ public class DeviceRuntimeService {
     }
     if (updated.logicalPondId() != null) {
       publishStatusAfterCommit(updated.logicalPondId(), DeviceStatusSnapshot.from(updated));
+      if (updated.maskSyncStatus() == MaskSyncStatus.PENDING_SYNC) {
+        dispatchPendingMaskAfterCommit(mac.compact());
+      }
     }
     return updated;
   }
@@ -300,6 +309,20 @@ public class DeviceRuntimeService {
           });
     } else {
       liveHub.publishDeviceStatus(pondId, snapshot);
+    }
+  }
+
+  private void dispatchPendingMaskAfterCommit(String compactMac) {
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              deviceCommandService.dispatchPendingMaskIfNeeded(compactMac);
+            }
+          });
+    } else {
+      deviceCommandService.dispatchPendingMaskIfNeeded(compactMac);
     }
   }
 }

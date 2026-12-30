@@ -91,6 +91,10 @@ public class LiveTelemetryHub {
     publish(pondId, deviceStatusPayload(snapshot));
   }
 
+  public void publishCommandResult(UUID pondId, CommandResultEvent event) {
+    publish(pondId, commandResultPayload(event));
+  }
+
   public void sendDeviceStatus(
       UUID pondId, WebSocketSession socket, DeviceStatusSnapshot snapshot) {
     Map<WebSocketSession, ClientSender> sockets = sessionsByPond.get(pondId);
@@ -141,6 +145,32 @@ public class LiveTelemetryHub {
     payload.put("uptimeSec", snapshot.uptimeSec());
     payload.put("statusChangedAt", snapshot.statusChangedAt());
     payload.put("updatedAt", snapshot.updatedAt());
+    payload.put("activeAdcMask", snapshot.activeAdcMask());
+    payload.put("desiredAdcMask", snapshot.desiredAdcMask());
+    payload.put("maskSyncStatus", snapshot.maskSyncStatus().name());
+    payload.put("relayBitmap", snapshot.relayBitmap());
+    payload.put("relays", snapshot.relays());
+    return payload;
+  }
+
+  public static Map<String, Object> commandResultPayload(CommandResultEvent event) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("type", "command_result");
+    payload.put("commandId", event.commandId());
+    payload.put("cmd", event.cmd().name());
+    payload.put("pondId", event.pondId());
+    payload.put("deviceMac", event.deviceMac());
+    payload.put("status", event.status().name());
+    payload.put("relay", event.relay() == null ? null : event.relay().name());
+    payload.put("desiredOn", event.desiredOn());
+    payload.put("confirmedOn", event.confirmedOn());
+    payload.put("relayBitmap", event.relayBitmap());
+    payload.put("relays", event.relays());
+    payload.put("activeAdcMask", event.activeAdcMask());
+    payload.put("desiredAdcMask", event.desiredAdcMask());
+    payload.put("maskSyncStatus", event.maskSyncStatus().name());
+    payload.put("detail", event.detail());
+    payload.put("updatedAt", event.updatedAt());
     return payload;
   }
 

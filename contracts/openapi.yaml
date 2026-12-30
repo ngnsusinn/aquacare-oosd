@@ -517,10 +517,19 @@ paths:
               properties:
                 "on": { type: boolean }
       responses:
-        '202': { description: 'Đã gửi lệnh, chờ ACK qua WebSocket' }
+        '202':
+          description: Đã gửi lệnh xuống bo mạch qua MQTT QoS 1; chờ ACK và kết quả qua WebSocket
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelayCommandResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Ao chưa gắn bo mạch, bo đang ngoại tuyến hoặc trùng Idempotency-Key với nội dung khác
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '504': { description: Bo mạch không phản hồi trong 3 giây }
   /devices/firmware-releases:
@@ -1201,6 +1210,39 @@ components:
           type: [string, 'null']
           maxLength: 64
           description: Mã lỗi đầu dò mới nhất của điểm/bucket; null khi bình thường
+    RelayCommandResponse:
+      type: object
+      required:
+        - commandId
+        - pondId
+        - deviceMac
+        - relay
+        - desiredOn
+        - confirmedOn
+        - relayBitmap
+        - relays
+        - status
+        - requestedAt
+        - timeoutAt
+      properties:
+        commandId: { type: string }
+        pondId: { type: string, format: uuid }
+        deviceMac: { $ref: '#/components/schemas/MacAddress' }
+        relay: { type: string, enum: [PUMP, AERATOR] }
+        desiredOn: { type: boolean }
+        confirmedOn: { type: boolean }
+        relayBitmap: { type: integer, minimum: 0, maximum: 255 }
+        relays:
+          type: object
+          required: [PUMP, AERATOR]
+          properties:
+            PUMP: { type: boolean }
+            AERATOR: { type: boolean }
+          additionalProperties: false
+        status: { type: string, enum: [PENDING, APPLIED, REJECTED_LOCAL, DUPLICATE, TIMEOUT, SUPERSEDED] }
+        detail: { type: [string, 'null'] }
+        requestedAt: { type: string, format: date-time }
+        timeoutAt: { type: string, format: date-time }
     FeedingProfile:
       type: object
       required: [dailyQuotaGrams, cooldownMinutes, scheduleWindows]

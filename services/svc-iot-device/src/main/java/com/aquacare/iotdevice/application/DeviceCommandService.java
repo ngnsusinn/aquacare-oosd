@@ -1,0 +1,517 @@
+package com.aquacare.iotdevice.application;
+
+import com.aquacare.common.web.CorrelationIdContext;
+import com.aquacare.iotdevice.IotProperties;
+import com.aquacare.iotdevice.domain.AckPayload;
+import com.aquacare.iotdevice.domain.CommandStatus;
+import com.aquacare.iotdevice.domain.DeviceCommand;
+import com.aquacare.iotdevice.domain.DeviceCommandType;
+import com.aquacare.iotdevice.domain.DeviceRuntimeState;
+import com.aquacare.iotdevice.domain.MaskChangeCommandEvent;
+import com.aquacare.iotdevice.domain.MaskSyncStatus;
+import com.aquacare.iotdevice.domain.RelayCode;
+import com.aquacare.iotdevice.infrastructure.DeviceCommandRepository;
+import com.aquacare.iotdevice.infrastructure.DeviceOutboxPublisher;
+import com.aquacare.iotdevice.infrastructure.DeviceRuntimeStateRepository;
+import com.aquacare.iotdevice.infrastructure.MqttCommandPublisher;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * Điều phối lệnh rơ-le thủ công ({@code RELAY}), chuyển đổi {@code SensorMaskChanged} sang lệnh
+ * {@code SET_MASK} (Pending Sync khi offline), theo dõi ACK từ bo mạch và hoàn trả trạng thái xác
+ * nhận gần nhất sau timeout 3 giây (SRS FR-DEV-001, FR-POND-003, NFR-PERF-001, OOP-41).
+ */
+@Service
+public class DeviceCommandService {
+
+  public static final String TIMEOUT_DETAIL = "Thiết bị không phản hồi lệnh";
+  private static final String MQTT_PUBLISH_ERROR_DETAIL =
+      "Không thể gửi lệnh xuống broker MQTT";
+
+  private static final Logger LOG = LoggerFactory.getLogger(DeviceCommandService.class);
+
+  private final DeviceRuntimeStateRepository stateRepository;
+  private final DeviceCommandRepository commandRepository;
+  private final DeviceOutboxPublisher outboxPublisher;
+  private final MqttCommandPublisher mqttCommandPublisher;
+  private final LiveTelemetryHub liveHub;
+  private final IotProperties properties;
+  private final TransactionTemplate transactionTemplate;
+  private final Clock clock;
+
+  public DeviceCommandService(
+      DeviceRuntimeStateRepository stateRepository,
+      DeviceCommandRepository commandRepository,
+      DeviceOutboxPublisher outboxPublisher,
+      MqttCommandPublisher mqttCommandPublisher,
+      LiveTelemetryHub liveHub,
+      IotProperties properties,
+      TransactionTemplate transactionTemplate,
+      Clock clock) {
+    this.stateRepository = stateRepository;
+    this.commandRepository = commandRepository;
+    this.outboxPublisher = outboxPublisher;
+    this.mqttCommandPublisher = mqttCommandPublisher;
+    this.liveHub = liveHub;
+    this.properties = properties;
+    this.transactionTemplate = transactionTemplate;
+    this.clock = clock;
+  }
+
+  public record RelayDispatchResult(
+      DeviceCommand command, DeviceRuntimeState runtimeState, boolean replayed) {}
+
+  private record MaskDispatchPlan(
+      DeviceCommand command, DeviceRuntimeState runtimeState, boolean shouldPublish) {}
+
+  private record AckOutcome(
+      DeviceCommand command, DeviceRuntimeState runtimeState, boolean broadcast) {}
+
+  /**
+   * Gửi lệnh bật/tắt rơ-le thủ công ({@code PUMP}/{@code AERATOR}). Lưu lệnh {@code PENDING} và
+   * commit CSDL trước khi publish MQTT QoS 1 để tránh race condition khi bo phản hồi ACK ngay lập
+   * tức.
+   */
+  public RelayDispatchResult sendRelayCommand(
+      UUID pondId, RelayCode relay, boolean desiredOn, UUID idempotencyKey, UUID actorUserId) {
+    RelayDispatchResult prepared =
+        transactionTemplate.execute(
+            status -> prepareRelayCommandTx(pondId, relay, desiredOn, idempotencyKey, actorUserId));
+    if (prepared == null) {
+      throw new IllegalStateException("Không khởi tạo được lệnh rơ-le");
+    }
+    if (prepared.replayed()) {
+      return prepared;
+    }
+
+    DeviceCommand command = prepared.command();
+    try {
+      mqttCommandPublisher.publishRelayCommand(
+          command.deviceMac(), command.commandId(), relay, desiredOn);
+    } catch (RuntimeException ex) {
+      LOG.error(
+          "Không thể gửi lệnh RELAY commandId={} tới MAC {}: {}",
+          command.commandId(),
+          command.colonMac(),
+          ex.getMessage());
+      markCommandPublishFailed(command.commandId());
+      throw new DeviceCommandException(
+          HttpStatus.SERVICE_UNAVAILABLE,
+          "MQTT_UNAVAILABLE",
+          "Không thể gửi lệnh tới thiết bị lúc này. Vui lòng thử lại.");
+    }
+
+    liveHub.publishCommandResult(
+        pondId, CommandResultEvent.from(command, prepared.runtimeState(), command.createdAt()));
+    return prepared;
+  }
+
+  private RelayDispatchResult prepareRelayCommandTx(
+      UUID pondId, RelayCode relay, boolean desiredOn, UUID idempotencyKey, UUID actorUserId) {
+    DeviceRuntimeState state =
+        stateRepository
+            .findByPondIdForUpdate(pondId)
+            .orElseThrow(
+                () ->
+                    new DeviceCommandException(
+                        HttpStatus.CONFLICT,
+                        "NO_BOUND_DEVICE",
+                        "Ao chưa gắn bo mạch, không thể điều khiển rơ-le."));
+
+    if (idempotencyKey != null) {
+      Optional<DeviceCommand> existing =
+          commandRepository.findByRelayIdempotencyKey(pondId, relay, idempotencyKey);
+      if (existing.isPresent()) {
+        DeviceCommand prev = existing.get();
+        if (!Boolean.valueOf(desiredOn).equals(prev.desiredOn())) {
+          throw new DeviceCommandException(
+              HttpStatus.CONFLICT,
+              "IDEMPOTENCY_KEY_REUSED",
+              "Idempotency-Key đã được dùng cho trạng thái rơ-le khác.");
+        }
+        return new RelayDispatchResult(prev, state, true);
+      }
+    }
+
+    if (!state.online()) {
+      throw new DeviceCommandException(
+          HttpStatus.CONFLICT,
+          "DEVICE_OFFLINE",
+          "Thiết bị đang ngoại tuyến, không thể điều khiển rơ-le.");
+    }
+
+    Instant now = clock.instant();
+    commandRepository.supersedePendingRelayCommands(state.deviceMac(), relay, now);
+
+    String commandId = UUID.randomUUID().toString();
+    String correlationId = CorrelationIdContext.current().orElse(commandId);
+    Instant expiresAt = now.plus(properties.command().ackTimeout());
+    DeviceCommand command =
+        new DeviceCommand(
+            commandId,
+            state.deviceMac(),
+            pondId,
+            DeviceCommandType.RELAY,
+            relay,
+            desiredOn,
+            null,
+            CommandStatus.PENDING,
+            null,
+            idempotencyKey,
+            actorUserId,
+            correlationId,
+            now,
+            expiresAt,
+            null);
+    try {
+      commandRepository.insert(command);
+    } catch (DataIntegrityViolationException ex) {
+      if (idempotencyKey != null) {
+        Optional<DeviceCommand> existing =
+            commandRepository.findByRelayIdempotencyKey(pondId, relay, idempotencyKey);
+        if (existing.isPresent()) {
+          DeviceCommand prev = existing.get();
+          if (!Boolean.valueOf(desiredOn).equals(prev.desiredOn())) {
+            throw new DeviceCommandException(
+                HttpStatus.CONFLICT,
+                "IDEMPOTENCY_KEY_REUSED",
+                "Idempotency-Key đã được dùng cho trạng thái rơ-le khác.");
+          }
+          return new RelayDispatchResult(prev, state, true);
+        }
+      }
+      throw ex;
+    }
+    return new RelayDispatchResult(command, state, false);
+  }
+
+  /**
+   * Nhận sự kiện {@code SensorMaskChanged} từ {@code svc-pond-config}, cập nhật mặt nạ mong muốn
+   * sang {@code PENDING_SYNC}, gửi ngay {@code SET_MASK} nếu bo online hoặc giữ lại chờ bo online.
+   */
+  public void handleSensorMaskChanged(MaskChangeCommandEvent event) {
+    MaskDispatchPlan plan =
+        transactionTemplate.execute(status -> prepareSensorMaskChangeTx(event));
+    if (plan == null) {
+      return;
+    }
+    executeMaskDispatchPlan(plan);
+  }
+
+  private MaskDispatchPlan prepareSensorMaskChangeTx(MaskChangeCommandEvent event) {
+    Instant now = clock.instant();
+    if (!commandRepository.markMaskEventProcessedIfNew(
+        event.eventId(), event.eventType(), now)) {
+      LOG.info("Bỏ sự kiện SensorMaskChanged trùng lặp eventId={}", event.eventId());
+      return null;
+    }
+
+    String compactMac = event.deviceMac().compact();
+    Optional<DeviceRuntimeState> existingOpt = stateRepository.findByMacForUpdate(compactMac);
+    if (existingOpt.isEmpty()) {
+      LOG.warn(
+          "Bỏ SensorMaskChanged eventId={} vì chưa có trạng thái cho MAC {}",
+          event.eventId(),
+          event.deviceMac().colonSeparated());
+      return null;
+    }
+    DeviceRuntimeState state = existingOpt.get();
+    if (!event.pondId().equals(state.logicalPondId())) {
+      LOG.warn(
+          "Bỏ SensorMaskChanged eventId={} vì MAC {} không còn gắn với pondId={}",
+          event.eventId(),
+          event.deviceMac().colonSeparated(),
+          event.pondId());
+      return null;
+    }
+    if (state.maskUpdatedAt() != null && event.occurredAt().isBefore(state.maskUpdatedAt())) {
+      LOG.info(
+          "Bỏ SensorMaskChanged cũ hơn mốc hiện tại eventId={} mac={}",
+          event.eventId(),
+          event.deviceMac().colonSeparated());
+      return null;
+    }
+
+    int nextMask =
+        DeviceRuntimeState.applyChannelBit(
+            state.desiredAdcMask(), event.channel(), event.samplingEnabled());
+    DeviceRuntimeState updated =
+        stateRepository.updateDesiredMask(
+            compactMac, nextMask, MaskSyncStatus.PENDING_SYNC, event.occurredAt(), now);
+
+    if (!updated.online()) {
+      LOG.info(
+          "Bo {} đang offline: giữ SET_MASK (desiredAdcMask={}) ở trạng thái PENDING_SYNC",
+          updated.colonMac(),
+          nextMask);
+      return new MaskDispatchPlan(null, updated, false);
+    }
+
+    commandRepository.supersedePendingMaskCommands(compactMac, now);
+    String commandId = UUID.randomUUID().toString();
+    DeviceCommand command =
+        new DeviceCommand(
+            commandId,
+            compactMac,
+            event.pondId(),
+            DeviceCommandType.SET_MASK,
+            null,
+            null,
+            nextMask,
+            CommandStatus.PENDING,
+            null,
+            null,
+            null,
+            event.correlationId(),
+            now,
+            now.plus(properties.command().ackTimeout()),
+            null);
+    commandRepository.insert(command);
+    return new MaskDispatchPlan(command, updated, true);
+  }
+
+  /**
+   * Tự động gửi lệnh {@code SET_MASK} đang ở trạng thái {@code PENDING_SYNC} ngay khi bo online trở
+   * lại (hoặc sau khi lần gửi trước bị mất ACK).
+   */
+  public void dispatchPendingMaskIfNeeded(String compactMac) {
+    MaskDispatchPlan plan =
+        transactionTemplate.execute(status -> preparePendingMaskSyncTx(compactMac));
+    if (plan == null || !plan.shouldPublish()) {
+      return;
+    }
+    executeMaskDispatchPlan(plan);
+  }
+
+  private MaskDispatchPlan preparePendingMaskSyncTx(String compactMac) {
+    Optional<DeviceRuntimeState> stateOpt = stateRepository.findByMacForUpdate(compactMac);
+    if (stateOpt.isEmpty()) {
+      return null;
+    }
+    DeviceRuntimeState state = stateOpt.get();
+    if (!state.online()
+        || state.logicalPondId() == null
+        || state.maskSyncStatus() != MaskSyncStatus.PENDING_SYNC) {
+      return null;
+    }
+
+    Instant now = clock.instant();
+    if (commandRepository.hasActivePendingMaskCommand(compactMac, state.desiredAdcMask(), now)) {
+      return null;
+    }
+
+    commandRepository.supersedePendingMaskCommands(compactMac, now);
+    String commandId = UUID.randomUUID().toString();
+    String correlationId = CorrelationIdContext.current().orElse(commandId);
+    DeviceCommand command =
+        new DeviceCommand(
+            commandId,
+            compactMac,
+            state.logicalPondId(),
+            DeviceCommandType.SET_MASK,
+            null,
+            null,
+            state.desiredAdcMask(),
+            CommandStatus.PENDING,
+            null,
+            null,
+            null,
+            correlationId,
+            now,
+            now.plus(properties.command().ackTimeout()),
+            null);
+    commandRepository.insert(command);
+    return new MaskDispatchPlan(command, state, true);
+  }
+
+  private void executeMaskDispatchPlan(MaskDispatchPlan plan) {
+    DeviceRuntimeState state = plan.runtimeState();
+    UUID pondId = state.logicalPondId();
+    if (!plan.shouldPublish() || plan.command() == null) {
+      if (pondId != null) {
+        liveHub.publishDeviceStatus(pondId, DeviceStatusSnapshot.from(state));
+      }
+      return;
+    }
+
+    DeviceCommand command = plan.command();
+    try {
+      mqttCommandPublisher.publishSetMaskCommand(
+          command.deviceMac(), command.commandId(), command.desiredMask());
+    } catch (RuntimeException ex) {
+      LOG.warn(
+          "Chưa gửi được SET_MASK commandId={} tới MAC {} (giữ PENDING_SYNC để thử lại): {}",
+          command.commandId(),
+          command.colonMac(),
+          ex.getMessage());
+      markCommandPublishFailed(command.commandId());
+      if (pondId != null) {
+        liveHub.publishDeviceStatus(pondId, DeviceStatusSnapshot.from(state));
+      }
+      return;
+    }
+
+    if (pondId != null) {
+      liveHub.publishCommandResult(
+          pondId, CommandResultEvent.from(command, state, command.createdAt()));
+      liveHub.publishDeviceStatus(pondId, DeviceStatusSnapshot.from(state));
+    }
+  }
+
+  /**
+   * Xử lý bản tin ACK từ {@code aquacare/nodes/{mac}/ack}. Khóa thứ tự cố định
+   * ({@code device_runtime_states} -> {@code device_commands}) để tránh deadlock; bỏ qua ACK của
+   * lệnh cũ/đã kết thúc và ACK đến trễ quá hạn 3 giây.
+   */
+  public void handleAck(String compactMac, AckPayload ack) {
+    AckOutcome outcome = transactionTemplate.execute(status -> handleAckTx(compactMac, ack));
+    if (outcome == null || !outcome.broadcast()) {
+      return;
+    }
+    DeviceRuntimeState state = outcome.runtimeState();
+    DeviceCommand command = outcome.command();
+    Instant now = command.completedAt() != null ? command.completedAt() : clock.instant();
+    liveHub.publishCommandResult(
+        command.logicalPondId(), CommandResultEvent.from(command, state, now));
+    if (state.logicalPondId() != null) {
+      liveHub.publishDeviceStatus(state.logicalPondId(), DeviceStatusSnapshot.from(state));
+    }
+  }
+
+  private AckOutcome handleAckTx(String compactMac, AckPayload ack) {
+    Optional<DeviceRuntimeState> stateOpt = stateRepository.findByMacForUpdate(compactMac);
+    if (stateOpt.isEmpty()) {
+      LOG.warn("Bỏ ACK commandId={} từ MAC chưa đăng ký {}", ack.commandId(), compactMac);
+      return null;
+    }
+    DeviceRuntimeState state = stateOpt.get();
+
+    Optional<DeviceCommand> cmdOpt =
+        commandRepository.findByMacAndCommandIdForUpdate(compactMac, ack.commandId());
+    if (cmdOpt.isEmpty()) {
+      LOG.warn("Bỏ ACK không khớp lệnh đang theo dõi commandId={} mac={}", ack.commandId(),
+          state.colonMac());
+      return null;
+    }
+    DeviceCommand command = cmdOpt.get();
+    if (command.status().isTerminal()) {
+      LOG.info(
+          "Bỏ ACK đến trễ hoặc của lệnh cũ commandId={} statusHienTai={} ackStatus={} mac={}",
+          command.commandId(),
+          command.status(),
+          ack.status(),
+          state.colonMac());
+      return null;
+    }
+
+    Instant now = clock.instant();
+    if (now.isAfter(command.expiresAt())) {
+      DeviceCommand timedOut =
+          commandRepository.completeCommand(
+              command.commandId(), CommandStatus.TIMEOUT, TIMEOUT_DETAIL, now);
+      LOG.warn(
+          "Bỏ ACK đến trễ quá hạn 3s cho commandId={} (expiresAt={}, receivedAt={})",
+          command.commandId(),
+          command.expiresAt(),
+          now);
+      return new AckOutcome(timedOut, state, true);
+    }
+
+    DeviceRuntimeState updatedState = state;
+    if (ack.status() == CommandStatus.APPLIED || ack.status() == CommandStatus.DUPLICATE) {
+      if (command.commandType() == DeviceCommandType.RELAY) {
+        int nextBitmap =
+            ack.relayBitmap() != null
+                ? ack.relayBitmap()
+                : command.relayCode().applyTo(state.relayBitmap(), command.desiredOn());
+        updatedState = stateRepository.updateRelayBitmap(compactMac, nextBitmap, now);
+      } else if (command.commandType() == DeviceCommandType.SET_MASK) {
+        int confirmedMask =
+            ack.adcMask() != null ? ack.adcMask() : command.desiredMask();
+        MaskSyncStatus nextSyncStatus =
+            confirmedMask == state.desiredAdcMask()
+                ? MaskSyncStatus.SYNCED
+                : MaskSyncStatus.PENDING_SYNC;
+        updatedState =
+            stateRepository.applyConfirmedMask(compactMac, confirmedMask, nextSyncStatus, now);
+        if (updatedState.logicalPondId() != null) {
+          outboxPublisher.appendSensorMaskApplied(
+              updatedState, command.commandId(), confirmedMask, now);
+        }
+      }
+    }
+
+    DeviceCommand completed =
+        commandRepository.completeCommand(command.commandId(), ack.status(), ack.detail(), now);
+    LOG.info(
+        "Đã xử lý ACK commandId={} cmd={} status={} mac={} relayBitmap={} activeAdcMask={}",
+        completed.commandId(),
+        completed.commandType(),
+        completed.status(),
+        updatedState.colonMac(),
+        updatedState.relayBitmap(),
+        updatedState.activeAdcMask());
+    return new AckOutcome(completed, updatedState, true);
+  }
+
+  /**
+   * Quét định kỳ các lệnh quá hạn 3 giây không nhận ACK, đánh dấu {@code TIMEOUT}, giữ nguyên trạng
+   * thái đã xác nhận gần nhất và đẩy kết quả lỗi tới WebSocket.
+   */
+  public int processTimedOutCommands() {
+    List<AckOutcome> timedOut =
+        transactionTemplate.execute(
+            status -> {
+              Instant now = clock.instant();
+              List<DeviceCommand> expired =
+                  commandRepository.markTimedOutCommands(now, TIMEOUT_DETAIL);
+              return expired.stream()
+                  .map(
+                      cmd -> {
+                        DeviceRuntimeState state =
+                            stateRepository.findByMac(cmd.deviceMac()).orElse(null);
+                        return state == null ? null : new AckOutcome(cmd, state, true);
+                      })
+                  .filter(item -> item != null)
+                  .toList();
+            });
+    if (timedOut == null || timedOut.isEmpty()) {
+      return 0;
+    }
+    for (AckOutcome outcome : timedOut) {
+      DeviceCommand cmd = outcome.command();
+      DeviceRuntimeState state = outcome.runtimeState();
+      LOG.warn(
+          "Lệnh {} (commandId={}) quá hạn 3s không có ACK từ MAC {}, giữ trạng thái xác nhận gần"
+              + " nhất (relayBitmap={}, activeAdcMask={})",
+          cmd.commandType(),
+          cmd.commandId(),
+          state.colonMac(),
+          state.relayBitmap(),
+          state.activeAdcMask());
+      liveHub.publishCommandResult(
+          cmd.logicalPondId(), CommandResultEvent.from(cmd, state, cmd.completedAt()));
+      if (state.logicalPondId() != null) {
+        liveHub.publishDeviceStatus(state.logicalPondId(), DeviceStatusSnapshot.from(state));
+      }
+    }
+    return timedOut.size();
+  }
+
+  private void markCommandPublishFailed(String commandId) {
+    transactionTemplate.executeWithoutResult(
+        status ->
+            commandRepository.completeCommand(
+                commandId, CommandStatus.TIMEOUT, MQTT_PUBLISH_ERROR_DETAIL, clock.instant()));
+  }
+}
