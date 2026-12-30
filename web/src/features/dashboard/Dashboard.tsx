@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { usePondLive } from '../pond/usePondPh';
 import type { Pond } from '../access/model';
-import { code, defaults, extent, projectGrid, equal, featured, hasSpotlight, keyOf, pack, pin, place, resize, stretch, sizes, title, type Card } from './layout';
+import { code, defaults, extent, projectGrid, equal, featured, isSensor, hasSpotlight, keyOf, pack, pin, place, resize, stretch, sizes, title, type Card } from './layout';
 import { useLayout } from './useLayout';
 import { useGridDrag } from './useGridDrag';
 import Tile from './Tile';
@@ -14,6 +14,7 @@ type Props = {
 };
 
 const paths = {
+  pause:'M8 5v14M16 5v14', play:'M6 4l13 8-13 8z',
   settings:'M3 6h4m4 0h10M3 18h10m4 0h4M7 4h4v4H7zM13 16h4v4h-4z',
   pin:'M8 3h8l-1 7 4 4v1H5v-1l4-4zM12 15v6',
   undo:'M9 5 3 11l6 6M4 11h10q6 0 6 7',
@@ -29,6 +30,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const live = usePondLive(summary.id, undefined, mac);
   const layout = useLayout(summary);
   const { phase, editing } = layout;
+  const [paused,setPaused] = useState(false);
   const [compact, setCompact] = useState(false);
   const grid = useRef<HTMLElement>(null);
   const [chosen,setChosen] = useState('');
@@ -41,6 +43,10 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const columns = compact || width <= 2 ? 2 : Math.max(4, width);
   const cards = projectGrid(layout.cards, columns);
   const selected = cards.find(c => keyOf(c) === chosen) ?? cards[0];
+  const gridStyle = {
+    '--columns': columns,
+    gridTemplateColumns: 'repeat(var(--columns), minmax(0,1fr))',
+  } as CSSProperties;
   const spotlight = (compact || columns === 4) && hasSpotlight(cards, columns);
   const available = defaults.filter(c => !cards.some(other => code(other) === code(c)));
 
@@ -96,22 +102,25 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
       onClick={() => commit(pack(cards,columns))}>Xếp gọn</button>}
     <button className="btn" disabled={saving} onClick={() => commit(pack(defaults,compact ? 2 : 4),'PH')}>Về mặc định</button>
   </div>;
-  return <section className="db" ref={grid} aria-label="Bảng điều khiển">
+  const motionLabel = paused ? 'Bật chuyển động' : 'Tạm dừng chuyển động';
+  return <section className="db" data-still={paused || editing} ref={grid} aria-label="Bảng điều khiển">
     <div className="db-bar">
       <div className="db-heading"><h1>{name}</h1><p>{info}</p></div>
       {editing ? <div className="db-actions">
-        <button className="btn db-light" aria-label="Hoàn tác" title="Hoàn tác" disabled={saving || !history.length} onClick={undo}><Icon name="undo"/></button>
-        <button className="btn db-light" disabled={saving} onClick={layout.cancel}>Hủy</button>
+        <button className="btn" aria-label="Hoàn tác" title="Hoàn tác" disabled={saving || !history.length} onClick={undo}><Icon name="undo"/></button>
+        <button className="btn" disabled={saving} onClick={layout.cancel}>Hủy</button>
         <button className="btn btn-primary" disabled={saving} onClick={layout.save}><Icon name="check"/>Lưu bố cục</button>
       </div> : <div className="db-actions">
-        <button className="btn db-light" disabled={saving} onClick={onEditPond}>Sửa ao</button>
+        <button type="button" className="btn db-motion" title={motionLabel} aria-label={motionLabel}
+          onClick={() => setPaused(value => !value)}><Icon name={paused ? 'play' : 'pause'}/></button>
+        <button className="btn" disabled={saving} onClick={onEditPond}>Sửa ao</button>
         {phase === 'ready' && layout.loaded && <button className="btn btn-primary" onClick={() => {
           setHistory([]); setAnnouncement(''); choose(keyOf(cards[0])); layout.begin();
         }}><Icon name="settings"/>Tùy chỉnh</button>}
       </div>}
     </div>
     {(phase === 'saving' || phase === 'loading') && <p role="status">{phase === 'saving' ? 'Đang lưu…' : 'Đang tải bố cục…'}</p>}
-    {layout.message && <div className={phase === 'ready' ? 'db-saved' : 'notice'} role="status">
+    {layout.message && <div className={phase === 'ready' && !editing ? 'db-saved' : 'notice'} role="status">
       {layout.message}
       {phase === 'conflict' && <div className="db-actions">
         <button className="btn btn-white" onClick={layout.discard}>Dùng bản máy chủ</button>
@@ -122,7 +131,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
         {layout.pending && <button className="btn" onClick={layout.discard}>Bỏ bản tạm</button>}
       </div>}
     </div>}
-    {editing && layout.changed && <p role="alert" className="notice">Tab khác đã lưu bố cục. Hủy để tải bản mới hoặc lưu để đối chiếu.</p>}
+    {editing && layout.changed && <p role="alert" className="notice">Tab khác đã lưu. Hủy để tải lại hoặc lưu để đối chiếu.</p>}
     {editing && <fieldset className="db-tools" disabled={saving} aria-label="Chỉnh bố cục">
       <div className="db-actions">
         <strong>{title(selected)}</strong>
@@ -133,7 +142,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
         </div>
       </div>
       <div className="db-actions">
-        {selected.widgetType==='SENSOR' && <button className="btn" aria-pressed={featured(selected)}
+        {isSensor(selected) && <button className="btn" aria-pressed={featured(selected)}
           onClick={() => commit(pin(cards,selected,columns))}><Icon name="pin"/>{featured(selected)?'Bỏ ghim':'Ghim'}</button>}
         <button className="btn" disabled={featured(selected) || cards.filter(c => !featured(c)).length<2} aria-pressed={swap} onClick={() => {
           setSwap(!swap); setAdding(false);
@@ -155,9 +164,9 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
       style={{ left:ghost.left, top:ghost.top, width:ghost.width, height:ghost.height }}>
       <Tile card={moving} {...tileProps}/>
     </div>,document.body)}
-    {layout.loaded && <div className={'db-grid' + (editing ? ' db-edit' : '') + (spotlight ? ' db-spotlight' : featured(cards[0]) ? ' db-with-pin' : '')}
-      style={{gridAutoRows: columns > 4 ? 'clamp(104px,' + 100/columns + 'cqi,174px)' : undefined,
-        gridTemplateColumns:'repeat('+columns+', minmax(0,1fr))'}} {...drag.handlers}>
+    {layout.loaded && <div className="db-viewport">
+      <div className={'db-grid' + (columns > 4 ? ' db-dense' : '') + (editing ? ' db-edit' : '') + (spotlight ? ' db-spotlight' : featured(cards[0]) ? ' db-with-pin' : '')}
+        style={gridStyle} {...drag.handlers}>
       {cards.map(c => {
         const key = keyOf(c);
         const slot = ghost?.cards.find(t => keyOf(t)===key) ?? c;
@@ -165,7 +174,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
           className={'db-tile' + (editing && selected===c ? ' db-selected':'') +
             (moving===c ? ' db-moving':'') + (featured(slot)?' db-featured':'') + (spotlight && slot.widgetType==='SENSOR' && !featured(slot) ? ' db-line':'')}
           style={{gridColumn:(slot.x+1)+' / span '+slot.w,gridRow:(slot.y+1)+' / span '+slot.h}}>
-          <Tile card={c} {...tileProps}/>
+          <Tile card={slot} {...tileProps}/>
           {featured(slot) && <span className="db-pin"><Icon name="pin"/>Đã ghim</span>}
           {editing && <button className="db-handle" disabled={saving || (swap && featured(c))} aria-pressed={selected===c}
             aria-label={(featured(c) ? 'Thẻ ghim ' : 'Di chuyển ')+title(c)}
@@ -194,6 +203,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
               }}/>)}
         </article>;
       })}
+      </div>
     </div>}
     {editing && compact && extras}
   </section>;

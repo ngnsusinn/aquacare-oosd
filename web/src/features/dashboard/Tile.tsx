@@ -1,4 +1,6 @@
-import Fish from '../../components/water/Fish';
+import { Fragment } from 'react';
+import Swimmers, { type Swimmer } from '../../components/water/Swimmers';
+import Wave from '../../components/water/Wave';
 import type { SensorChannelConfig } from '../../api/generated';
 import type { usePondLive } from '../pond/usePondPh';
 import { channels, type Channel } from '../pond/telemetry';
@@ -28,6 +30,39 @@ type Props = {
   card: Card; live: ReturnType<typeof usePondLive>; mac?: string; sensors?: SensorChannelConfig[];
 };
 
+// The illustration is decorative. Only the text and badges convey live readings.
+const shoal: Swimmer[] = [
+  { kind:'navy', size:106, x:47, y:33, pace:15, delay:-7.8 },
+  { kind:'navy', size:55, x:68, y:12, pace:15, delay:-11.7 },
+  { kind:'navy', size:68, x:29, y:68, pace:15, delay:-8.3, back:true },
+];
+
+function Waterline({ level }: { level: boolean }) {
+  return <div className="db-waterline" aria-hidden="true">
+    <div className="db-pond">
+      {level ? <>
+        <Wave under="var(--navy)" className="db-surface"/>
+        <svg className="db-probe" viewBox="0 0 120 160" fill="none" stroke="white" strokeWidth="1.6">
+          <path d="M60 -20V85"/><rect x="53" y="79" width="14" height="34" rx="7" fill="white"/>
+          <path d="M56 103h8m-8 4h8" stroke="var(--navy)"/>
+          <ellipse cx="60" cy="126" rx="25" ry="5"/><ellipse cx="60" cy="126" rx="43" ry="11"/>
+        </svg>
+      </> : <>
+        <Swimmers fish={shoal} bubbles={9}/>
+        <svg className="db-reeds" viewBox="0 0 110 120" fill="white">
+          <path d="M94 120C43 57 98 40 67 1C108 26 68 68 94 120M81 120C71 69 33 101 19 46C15 90 51 78 81 120M92 120C111 92 89 68 110 51C77 64 105 91 92 120"/>
+          <path d="M86 120Q86 64 37 19M71 120Q49 98 8 101" fill="none" stroke="white" strokeWidth="2"/>
+        </svg>
+      </>}
+      <svg className="db-shore" viewBox="0 0 200 180" preserveAspectRatio="none" fill="none">
+        <path fill="white" d="M-1 -1H195C52 31 150 145 -1 182Z"/>
+        {[0, 1, 2].map(i => <path key={i} stroke="currentColor" strokeWidth="1.2"
+          d={`M0 180C${130-i*11} 139 ${47-i*17} 19 ${177-i*22} -1`}/>)}
+      </svg>
+    </div>
+  </div>;
+}
+
 export default function Tile({ card, live, mac, sensors }: Props) {
   const key = code(card);
   const heading = <h4><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -35,14 +70,20 @@ export default function Tile({ card, live, mac, sensors }: Props) {
   const status = !mac ? 'Chưa gắn bo' : live.online === false ? 'Offline'
     : live.online ? 'Online' : live.connection === 'online' ? 'Đang nhận mẫu' : states[live.connection];
   if (key === 'CONNECTION') return <div className="db-content db-link">
-    <Fish kind="koi" size={126}/>
+    <div className="db-current" aria-hidden="true">
+      <Swimmers fish={[{ kind:'navy', size:65, x:32, y:4, pace:13, delay:-6.5 }]}/>
+      <svg className="db-waves" viewBox="0 0 320 84" preserveAspectRatio="none" fill="none" stroke="currentColor">
+        {[0, 10, 20, 30, 40].map(y => <path key={y} transform={'translate(0 '+y+')'}
+          d="M0 20q40 -23 80 0t80 0t80 0t80 0"/>)}
+      </svg>
+    </div>
     {heading}
-    <strong><i className={mac && live.online ? 'db-on' : ''}/>{status}</strong>
-    <small>{live.lastHeartbeatAt != null && mac ? 'Liên lạc cuối lúc ' + clock.format(live.lastHeartbeatAt) : 'Chưa có thông tin liên lạc'}</small>
+    <strong><i aria-hidden="true" className={mac && live.online ? 'db-on' : ''}/>{status}</strong>
+    <small>{live.lastHeartbeatAt != null && mac ? 'Liên lạc cuối lúc ' + clock.format(live.lastHeartbeatAt) : 'Chưa liên lạc'}</small>
   </div>;
   if (key === 'PUMP' || key === 'AERATOR') return <div className="db-content db-switch">
     {heading}<button type="button" disabled aria-label={title(card) + ' chưa hỗ trợ điều khiển'}><span/></button>
-    <small>Chưa hỗ trợ điều khiển</small>
+    <small>Chưa hỗ trợ</small>
   </div>;
   const channel = channels.find(c => c === key);
   if (!channel) return <div className="db-content">{heading}<small>Thẻ chưa được hỗ trợ</small></div>;
@@ -50,17 +91,27 @@ export default function Tile({ card, live, mac, sensors }: Props) {
   const [digits, unit] = formats[channel];
   const range = sensors?.find(s => s.channel === key)?.threshold;
   const value = sample?.value;
-  const warning = value != null && range && (value < range.min || value > range.max);
-  const label = range && value != null ? value < range.min ? 'Dưới ngưỡng' :
-    value > range.max ? 'Trên ngưỡng' : 'Trong ngưỡng' : 'Đã nhận';
+  const direction = value != null && range && value < range.min ? 'low'
+    : value != null && range && value > range.max ? 'high' : undefined;
+  const label = direction === 'low' ? 'Dưới ngưỡng' : direction === 'high' ? 'Trên ngưỡng' :
+    range ? 'Trong ngưỡng' : 'Đã nhận';
   const fault = value === null;
-  return <div className={'db-content db-reading' + (fault ? ' db-fault' : warning ? ' db-warning' : '')}>
+  const state = fault ? ' db-fault' : direction ? ' db-warning' : '';
+  return <div className={'db-content db-reading' + state}>
     {heading}
-    {value != null ? <strong>{value.toFixed(digits)} <span>{unit}</span></strong>
+    {card.w > 1 && value != null && <Waterline level={key === 'LEVEL'}/>}
+    {value != null ? <strong><span className="db-number">{value.toFixed(digits)}</span> <span className="db-unit">{unit}</span></strong>
       : <b>{fault ? 'Lỗi đầu dò' : !mac || live.online === false ? status : states[live.connection]}</b>}
-    {card.h > 1 && range && !fault && <div className="db-range">Ngưỡng {range.min} – {range.max} {unit}</div>}
-    <small>{fault ? sample?.faultCode || 'Mẫu không hợp lệ' : !sample || value == null ? '—' :
-      <><span>{label}</span>
-        <time dateTime={sample.recordedAt} title={sample.recordedAt}>{clock.format(Date.parse(sample.recordedAt))}</time></>}</small>
+    {range && !fault && (card.h > 1 || (card.w > 1 && value != null)) &&
+      <div className={'db-range' + (card.h === 1 ? ' db-wide-range' : '')}>
+        Ngưỡng <span>{range.min} – {range.max} {unit}</span>
+      </div>}
+    {sample && <small>
+      {fault ? <span className="db-code">{sample.faultCode
+        ? sample.faultCode.split('_').map((part,i) => <Fragment key={i}>{i > 0 && <>_<wbr/></>}{part}</Fragment>)
+        : 'Mẫu không hợp lệ'}</span>
+        : <span className="db-label" data-level={direction}>{label}</span>}
+      <time dateTime={sample.recordedAt} title={sample.recordedAt}>{clock.format(Date.parse(sample.recordedAt))}</time>
+    </small>}
   </div>;
 }

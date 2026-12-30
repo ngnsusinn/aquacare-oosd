@@ -74,7 +74,7 @@ export function useLayout(summary: Summary) {
   const [changed, setChanged] = useState(false);
   const version = useRef(0);
 
-  const sync = useCallback(async (request?: { draft?: Draft; previous?: Draft }) => {
+  const sync = useCallback(async (request?: { draft?: Draft; previous?: Draft; fromEdit?: boolean }) => {
     const run = ++version.current;
     if (request) setPhase('saving');
     let draft: Draft | undefined;
@@ -118,6 +118,15 @@ export function useLayout(summary: Summary) {
       });
     } catch (e) {
       if (run !== version.current) return;
+      // The edit is still in React state until the write succeeds. Only this
+      // path has a verified base and can retry via the regular Save button.
+      if (!stored && request?.fromEdit) {
+        setPhase('ready');
+        setMessage(e instanceof DOMException && e.name === 'QuotaExceededError'
+          ? 'Bộ nhớ đầy. Giải phóng dung lượng rồi lưu lại.'
+          : 'Chưa lưu được. Kiểm tra quyền lưu trữ và phiên đăng nhập rồi lưu lại.');
+        return;
+      }
       const http = status(e);
       const retryable = !http || http >= 500 || http === 429;
       setPhase(draft && retryable ? 'pending' : 'error');
@@ -163,15 +172,16 @@ export function useLayout(summary: Summary) {
     loaded: !!pond || !!pending || Array.isArray(summary.layout) || !!summary.sensors, pending: !!pending,
     begin: () => { version.current++; setMessage(''); setEdit({ base, cards }); },
     update: (next: Card[]) => setEdit(old => old && { ...old, cards: next }),
-    cancel: () => { setEdit(undefined); if (changed) void sync(); },
+    cancel: () => { setEdit(undefined); setMessage(''); if (changed) void sync(); },
     save: () => {
       if (!edit || !pond || phase !== 'ready') return;
       if (equal(edit.cards, display(edit.base))) {
         setEdit(undefined);
+        setMessage('');
         if (changed) void sync();
         return;
       }
-      void sync({ draft: edit, previous: pending });
+      void sync({ draft: edit, previous: pending, fromEdit: true });
     },
     retry: () => sync(),
     discard: () => sync({ previous: pending }),
