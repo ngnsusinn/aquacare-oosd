@@ -266,6 +266,12 @@ def run(args):
                 client.disconnect()
                 client.loop_stop()
                 drop_at, resume = None, drop_at + args.drop
+                # Không tính thời gian giả mất mạng vào các bộ đếm đã chạy.
+                pause = max(0, resume - now)
+                if deadline is not None:
+                    deadline += pause
+                if full_since is not None:
+                    full_since += pause
             if resume is not None and now >= resume:
                 resume = None
                 connect()

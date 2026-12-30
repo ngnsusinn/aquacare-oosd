@@ -8,6 +8,10 @@ log = logging.getLogger("node-simulator")
 CHANNEL_BITS = {"PH": 1, "TDS": 2, "TEMP": 4, "LEVEL": 8}
 
 
+def reject_constant(value):
+    raise ValueError(f"Hằng số ngoài chuẩn JSON: {value}")
+
+
 class Node:
     """Một luồng ghi trạng thái, bao gồm cả lô đang chờ PUBACK."""
 
@@ -51,7 +55,7 @@ class Node:
 
     def command(self, raw):
         try:
-            cmd = json.loads(raw)
+            cmd = json.loads(raw, parse_constant=reject_constant)
         except (ValueError, RecursionError):
             log.warning("Lệnh không phải JSON hợp lệ")
             return
