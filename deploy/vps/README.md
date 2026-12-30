@@ -213,12 +213,13 @@ Thay vì build trực tiếp trên VPS (tốn CPU/RAM và thời gian biên dị
 - Tự động chạy khi push vào `main`, `sprint-*`, khi gắn tag phiên bản `v*` (ví dụ `v0.3.0`), hoặc chạy tay qua `workflow_dispatch`.
 - Riêng `web` dùng cơ chế tiêm cấu hình lúc khởi động (`/env-config.js` qua `VITE_KONG_BASE_URL`), nên **1 ảnh build sẵn duy nhất** trên GHCR chạy được trên bất kỳ tên miền VPS nào mà không cần build lại trên server.
 - Riêng `aquacare-postgres` đóng gói sẵn đúng hai tệp đã commit (`db/init/01-init-schemas-roles.sh` và `db/init/sql/init-schemas-roles.sql`), không bind-mount thư mục `db/init` từ host VPS nên tệp SQL chưa track không thể lọt vào volume mới.
+- **Quy tắc bất biến tag phát hành:** mỗi lần sửa đổi và phát hành bản mới, **bắt buộc nâng cấp lên tag version mới** chưa tồn tại trong Git (ví dụ `v0.3.0` → `v0.3.1` → `v0.3.2`), tuyệt đối **không** sửa (`git tag -f`) hoặc dùng lại tag cũ để tránh kéo nhầm build/image cũ.
 
-Gắn tag phiên bản từ máy local để kích hoạt GitHub Actions phát hành ngay:
+Gắn **tag phát hành mới** (chưa tồn tại trong Git) trên revision đã có `aquacare-postgres` từ máy local để kích hoạt GitHub Actions phát hành đủ 10 image (không dùng lại tag cũ `v0.3.0-s3-14` vì tag đó đã trỏ tới `8d7e36a` — bản phát hành 9 image còn bind-mount `db/init`):
 
 ```bash
-git tag v0.3.0-s3-14
-git push origin v0.3.0-s3-14
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 Đợi workflow **Publish Docker Images (GHCR)** trên tab **Actions** của GitHub xanh cả 10 image.
@@ -231,8 +232,10 @@ echo "<GITHUB_PAT_read_packages>" | sudo docker login ghcr.io -u <github-usernam
 
 ### Bước 4: Pull images và triển khai toàn bộ hệ thống (không build trên VPS)
 
+Dùng **cùng tag phát hành mới** vừa đẩy lên GHCR ở Bước 3 (nếu VPS đã `git clone` trước khi gắn/push tag ở Bước 3, có thể thêm `--update` để fetch tag mới về `/opt/aquacare` ngay từ đầu):
+
 ```bash
-sudo bash deploy/vps/scripts/deploy.sh --tag v0.3.0-s3-14
+sudo bash deploy/vps/scripts/deploy.sh --tag v0.3.0
 ```
 
 Script tự động thực hiện:
