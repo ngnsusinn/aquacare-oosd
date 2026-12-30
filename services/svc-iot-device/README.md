@@ -1,4 +1,4 @@
-# svc-iot-device (OOP-7, OOP-29, OOP-38)
+# svc-iot-device (OOP-7, OOP-29, OOP-38, OOP-42)
 
 Cửa ngõ duy nhất giữa hệ thống và bo mạch IoT (`iot_device_schema`).
 
@@ -28,7 +28,13 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
    - Lưu `last_heartbeat_at`, `current_fw_version`, `last_uptime_sec`, `last_rssi` và chuyển `is_online = true`.
    - Chặn các gói heartbeat đến trễ/trùng lặp/đảo thứ tự (cũ hơn `last_heartbeat_at` hoặc `uptimeSec <= last_uptime_sec` không khớp kịch bản khởi động lại) để tránh nhấp nháy trạng thái hoặc gia hạn `last_heartbeat_at` ngoài ý muốn.
    - Bộ quét định kỳ chuyển các thiết bị có `last_heartbeat_at` quá 90 giây sang `Offline` một cách nguyên tử, ghi đúng **một** sự kiện `DeviceOffline` (`device.offline`) vào `iot_device_schema.outbox_events` trong cùng giao dịch rồi relay lên RabbitMQ (bật Publisher Confirms + FIFO theo `aggregate_id`), đồng thời đẩy `device_status` lên WebSocket. Khi có heartbeat mới trở lại, thiết bị chuyển lại `Online`.
-4. **Cung cấp trạng thái kết nối cho Web (FR-MON-001):**
+4. **Nhận đồng bộ bù ngoại tuyến không trùng (OOP-42 / S3-06, FR-DEV-002, NFR-REL-002, NFR-REL-004):**
+   - Subscribe `aquacare/nodes/+/offline-sync` (QoS 1), kiểm tra chặt payload `MqttOfflineBatch` (`batchId`, `records[]`, tùy chọn `overflowed` và `faults`). Lô sai định dạng chỉ ghi cảnh báo và bỏ qua (không làm mất lô khác, không xác nhận).
+   - Khử trùng theo `(MAC, recordedAt, seq)` (cả bên trong lô, giữa nhiều lô khác `batchId` và với số đo live đã nhận trước đó) cùng bảng lũy đẳng `iot_device_schema.offline_sync_batches (device_mac, batch_id)`.
+   - Lưu vào `telemetry_logs` với `is_offline_synced = true` và đúng `recorded_at` gốc từ bo mạch để hiển thị đúng vị trí thời gian trên API lịch sử `GET /api/v1/ponds/{pondId}/telemetry`.
+   - **Chỉ phát bản tin xác nhận `MqttOfflineSyncAck` (`cmd: "OFFLINE_SYNC_ACK"`, theo `batchId`) lên `aquacare/nodes/{mac}/commands` (QoS 1) sau khi giao dịch CSDL commit thành công.** Khi CSDL lỗi hoặc MAC chưa gắn ao, tuyệt đối không xác nhận lô.
+   - Không chạy đánh giá cảnh báo vượt ngưỡng trễ cho số đo đồng bộ bù; sự kiện `TelemetryIngested` phát ra mang cờ `isOfflineSynced: true`.
+5. **Cung cấp trạng thái kết nối cho Web (FR-MON-001):**
    - **WebSocket `/ws/v1/ponds/{pondId}/live`:** ngay sau bản tin `auth` hợp lệ, gửi ảnh chụp `type: "device_status"` (`ONLINE` / `OFFLINE` / `UNBOUND`), và tiếp tục đẩy mỗi khi nhận heartbeat, phát hiện Offline hoặc đổi liên kết MAC.
 
 ## API lịch sử số đo (OOP-38 / LOI-02-02)
@@ -54,7 +60,7 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
 
 Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
 Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
-Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql` và `V3__add_telemetry_fault_code.sql`.
+Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql` và `V4__create_offline_sync_batches.sql`.
 
 Từ thư mục gốc của repo, chạy:
 

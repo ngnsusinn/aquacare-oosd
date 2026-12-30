@@ -152,4 +152,12 @@ public record TelemetryRecord(
   public String idempotencyKey(String mac, SensorChannel channel) {
     return mac + ":" + seq + ":" + channel;
   }
+
+  /**
+   * Khóa lũy đẳng cho đồng bộ bù theo (MAC, recordedAt, seq, channel):
+   * {@code {mac}:{seq}:{recordedAtEpochMillis}:{channel_code}} (OOP-42, FR-DEV-002).
+   */
+  public String offlineIdempotencyKey(String mac, SensorChannel channel) {
+    return mac + ":" + seq + ":" + recordedAt.toEpochMilli() + ":" + channel;
+  }
 }

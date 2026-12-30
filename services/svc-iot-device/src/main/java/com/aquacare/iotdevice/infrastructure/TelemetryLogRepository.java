@@ -100,6 +100,65 @@ public class TelemetryLogRepository {
     return jdbc.query(sql, LOG_MAPPER, args.toArray());
   }
 
+  /**
+   * Lưu các mẫu đồng bộ bù với {@code is_offline_synced = true} và giữ đúng {@code recorded_at}.
+   * Khử trùng theo cả khóa offline {@code (MAC, seq, recordedAt, channel)} lẫn khóa live {@code
+   * (MAC, seq, channel)} ở cùng {@code recorded_at}.
+   *
+   * @return danh sách các dòng mới được ghi thành công vào CSDL
+   */
+  public List<TelemetryLog> insertOfflineBatchIgnoringDuplicates(
+      String mac, UUID pondId, List<TelemetryRecord> records) {
+    if (records == null || records.isEmpty()) {
+      return List.of();
+    }
+    String sql =
+        "INSERT INTO iot_device_schema.telemetry_logs (device_mac, logical_pond_id, channel_code,"
+            + " measured_value, fault_code, is_offline_synced, idempotency_key, recorded_at)"
+            + " SELECT ?, ?, ?, ?, ?, true, ?, ?"
+            + " WHERE NOT EXISTS ("
+            + "   SELECT 1 FROM iot_device_schema.telemetry_logs existing"
+            + "   WHERE existing.device_mac = ?"
+            + "     AND existing.channel_code = ?"
+            + "     AND existing.recorded_at = ?"
+            + "     AND (existing.idempotency_key = ? OR existing.idempotency_key = ?)"
+            + " )"
+            + " ON CONFLICT (idempotency_key) DO NOTHING RETURNING *";
+
+    List<TelemetryLog> insertedAll = new ArrayList<>();
+    for (TelemetryRecord record : records) {
+      EnumSet<SensorChannel> channels = record.channels();
+      OffsetDateTime recordedAt = record.recordedAt().atOffset(ZoneOffset.UTC);
+      for (SensorChannel channel : channels) {
+        String faultCode = record.faults().get(channel.name());
+        Double measuredValue = faultCode == null ? record.readings().get(channel) : null;
+        if (faultCode == null && measuredValue == null) {
+          continue;
+        }
+        String offlineKey = record.offlineIdempotencyKey(mac, channel);
+        String liveKey = record.idempotencyKey(mac, channel);
+        List<TelemetryLog> rows =
+            jdbc.query(
+                sql,
+                LOG_MAPPER,
+                mac,
+                pondId,
+                channel.name(),
+                new SqlParameterValue(Types.DOUBLE, measuredValue),
+                new SqlParameterValue(Types.VARCHAR, faultCode),
+                offlineKey,
+                recordedAt,
+                mac,
+                channel.name(),
+                recordedAt,
+                offlineKey,
+                liveKey);
+        insertedAll.addAll(rows);
+      }
+    }
+    return insertedAll;
+  }
+
   /** Đếm số mẫu nhưng dừng ở {@code limit} để tránh quét toàn bộ khoảng thời gian lớn. */
   public long countUpToLimit(
       UUID pondId, SensorChannel channel, Instant from, Instant to, int limit) {

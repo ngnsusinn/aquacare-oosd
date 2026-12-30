@@ -58,6 +58,11 @@ public class TelemetryEventPublisher {
   // shortcut: phát ngay sau khi lưu, RabbitMQ lỗi thì sự kiện này mất (số đo vẫn đã lưu);
   // chuyển sang Transactional Outbox khi OOP-3 có bảng outbox_events.
   public void telemetryIngested(UUID pondId, String mac, TelemetryRecord record) {
+    telemetryIngested(pondId, mac, record, false);
+  }
+
+  public void telemetryIngested(
+      UUID pondId, String mac, TelemetryRecord record, boolean isOfflineSynced) {
     Map<String, Object> event = new LinkedHashMap<>();
     UUID eventId = UUID.randomUUID();
     event.put("eventId", eventId);
@@ -67,7 +72,7 @@ public class TelemetryEventPublisher {
     event.put("pondId", pondId);
     event.put("deviceMac", mac);
     event.put("recordedAt", record.recordedAt());
-    event.put("isOfflineSynced", false);
+    event.put("isOfflineSynced", isOfflineSynced);
     event.put("readings", record.readings());
     try {
       sender.execute(() -> send(event, mac, record.seq()));
