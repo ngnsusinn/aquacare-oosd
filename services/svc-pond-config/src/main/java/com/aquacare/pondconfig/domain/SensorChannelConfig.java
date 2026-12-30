@@ -111,4 +111,15 @@ public class SensorChannelConfig {
   public Instant getUpdatedAt() {
     return updatedAt;
   }
+
+  public void changeVisibility(boolean hide, Instant now) {
+    hidden = hide;
+    updatedAt = now;
+  }
+
+  public void changeSampling(boolean enabled, Instant now) {
+    samplingEnabled = enabled;
+    syncStatus = SyncStatus.PENDING_SYNC;
+    updatedAt = now;
+  }
 }

@@ -161,12 +161,13 @@ Nếu nhà cung cấp VPS có **Cloud Firewall / Security Group** ở bảng đi
 
 ### 4.3 Clone mã nguồn
 
+Sau khi OOP-51 được merge vào `sprint-3`, clone nhánh này để có sẵn các script khởi tạo VPS. Nếu đã phát hành bản cần cài, thay `--branch sprint-3` bằng `--branch <tag-phát-hành>` và dùng cùng tag ở Bước 4. Khi đó có thể bỏ qua phần tạo tag ở Bước 3.
+
 ```bash
 sudo mkdir -p /opt/aquacare
 sudo chown "$USER:$USER" /opt/aquacare
-git clone https://github.com/ngnsusinn/aquacare-oosd.git /opt/aquacare
+git clone --branch sprint-3 https://github.com/ngnsusinn/aquacare-oosd.git /opt/aquacare
 cd /opt/aquacare
-chmod +x deploy/vps/scripts/*.sh
 ```
 
 ---
@@ -313,7 +314,7 @@ sudo bash deploy/vps/scripts/deploy.sh --tag sha-<7-ky-tu-cu>
    python simulator.py --mac A1B2C3D4E5F6 --host mqtt.<domain> --port 8883 --tls
    ```
 4. **Xác nhận hiển thị pH trên trang ao:** kiểm tra log `simulator.py` hiển thị `Đã kết nối MQTTS (TLS) mqtt.<domain>:8883`; đồng thời mở trang ao trên web (`https://app.<domain>/farmer/ponds`), xác nhận bo chuyển trạng thái `Online` và thẻ **pH** (`PhCard`) cập nhật giá trị live (giao diện `Ponds.tsx` và `telemetry.ts` hiện mới hiển thị kênh `PH`).
-5. **Xác nhận đủ 4 kênh trong payload MQTT / WSS:** kiểm tra log phát telemetry của `simulator.py` (`telemetry seq=... {'PH': ..., 'TDS': ..., 'TEMP': ..., 'LEVEL': ...}`) hoặc mở **DevTools → Network → WS** của kết nối `wss://api.<domain>/ws/v1/ponds/<pondId>/live` để đối chiếu JSON frame (`"type": "telemetry"`, `"readings": {"PH": ..., "TDS": ..., "TEMP": ..., "LEVEL": ...}`).
+5. **Xác nhận đủ 4 kênh qua WSS** bằng cách mở **DevTools → Network → WS**, chọn kết nối `wss://api.<domain>/ws/v1/ponds/<pondId>/live` và đối chiếu `seq`, `readings` trong frame `telemetry` với dòng `Giả lập seq=...` của `simulator.py`. Khi cả bốn kênh được bật, `readings` gồm `PH`, `TDS`, `TEMP` và `LEVEL`.
 
 ### AC 3 — Khởi động lại VPS, hệ thống tự chạy lại không cần thao tác
 ```bash
