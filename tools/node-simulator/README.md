@@ -85,7 +85,7 @@ python simulator.py --mac A1B2C3D4E5F6 --host mqtt.example.com --port 8883 --tls
 
 - Sai mật khẩu: broker từ chối, giả lập thoát với mã `1`.
 - Nếu broker không xác nhận đủ số mẫu hoặc người chạy nhấn Ctrl+C trước khi hoàn tất `--count N`, tiến trình thoát mã `2`. Khi chạy liên tục, Ctrl+C trả mã `0`.
-- Sai CA, sai hostname hoặc chứng chỉ TLS không hợp lệ khiến giả lập dừng với mã `3`.
+- Sai CA, sai hostname hoặc chứng chỉ TLS không hợp lệ khiến giả lập dừng với mã `3`. Sai chứng chỉ vẫn bị phát hiện khi broker lên muộn hoặc khi giả lập tự kết nối lại.
 - Broker tắt hoặc mất kết nối: giả lập tự kết nối lại khi broker lên, chờ giữa các lần thử từ 1 đến 30 giây.
 
 Giới hạn của `seq`: chỉ không trùng khi các lần chạy cùng MAC diễn ra tuần tự trên cùng một máy. Hai giả lập cùng MAC chạy song song, chạy từ máy khác, hoặc xóa thư mục `.state` thì có thể trùng. Khi đó tự đặt `--seq-start` lớn hơn các `seq` đã gửi.

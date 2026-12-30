@@ -257,11 +257,19 @@ def run(args):
         if reason.is_failure:
             log.error("Broker từ chối kết nối: %s", reason)
             if reason.value in AUTH_FAILURES:
-                events.put(("fatal", None))
+                events.put(("fatal", 1))
             return
         c.subscribe(prefix + "commands", qos=1)
         protocol = "MQTTS (TLS)" if args.use_tls else "MQTT"
         log.info("Đã kết nối %s %s:%s cho bo %s", protocol, args.host, args.port, args.mac)
+
+    def on_connect_fail(c, userdata):
+        # Paho gọi hàm này trong khối except khi tự thử lại rồi bỏ qua lỗi.
+        # Chỉ dừng khi sai chứng chỉ; lỗi TLS khác có thể do broker đang khởi động.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            log.error("Bắt tay TLS với %s:%s thất bại: %s", args.host, args.port, exc)
+            events.put(("fatal", 3))
 
     def on_publish(c, userdata, mid, reason, properties):
         if reason.is_failure:
@@ -283,6 +291,7 @@ def run(args):
         client.loop_start()
 
     client.on_connect = on_connect
+    client.on_connect_fail = on_connect_fail
     client.on_publish = on_publish
     client.on_message = lambda c, u, msg: events.put(("command", msg.payload))
     try:
@@ -372,7 +381,7 @@ def run(args):
             except Empty:
                 continue
             if event == "fatal":
-                return 1
+                return value
             if event == "command":
                 ack = node.command(value)
                 if ack and not args.no_ack:
