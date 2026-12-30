@@ -2,6 +2,7 @@ package com.aquacare.pondconfig.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
 import com.aquacare.pondconfig.domain.SensorChannel;
+import com.aquacare.pondconfig.domain.ThresholdRule;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -24,9 +25,11 @@ public class OutboxPublisher {
   public static final String AGGREGATE_TYPE_POND = "POND";
   public static final String ROUTING_MAC_BOUND = "pond.mac.bound";
   public static final String ROUTING_MAC_UNBOUND = "pond.mac.unbound";
+  public static final String ROUTING_THRESHOLD_UPDATED = "pond.threshold.updated";
   public static final String ROUTING_AUDIT_SENSITIVE_ACTION = "audit.sensitive-action.performed";
   public static final String EVENT_MAC_BOUND = "MacBound";
   public static final String EVENT_MAC_UNBOUND = "MacUnbound";
+  public static final String EVENT_THRESHOLD_UPDATED = "ThresholdUpdated";
   public static final String EVENT_SENSITIVE_ACTION = "SensitiveActionPerformed";
   public static final String AUDIT_ACTION_MAC_BOUND = "MAC_BOUND";
   public static final String AUDIT_ACTION_MAC_UNBOUND = "MAC_UNBOUND";
@@ -220,6 +223,45 @@ public class OutboxPublisher {
       audit.put("confirmedDisable", !enabled);
       writeAudit(pondId, actor, "SAFETY_PROFILE_CHANGED", correlation, now, UUID.randomUUID(), audit);
     }
+    LOGGER.info(
+        "Sensor mask changed: actorUserId={} pondId={} channel={} samplingEnabled={}",
+        actor,
+        pondId,
+        channel,
+        enabled);
+    scheduleRelayAfterCommit();
+  }
+
+  /** Appends {@code ThresholdUpdated} matching contracts/asyncapi.yaml inside the active TX. */
+  public void appendThresholdUpdated(
+      UUID pondId, SensorChannel channel, ThresholdRule rule, Instant now) {
+    String correlation = resolveCorrelationId();
+    UUID eventId = UUID.randomUUID();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("eventId", eventId.toString());
+    payload.put("eventType", EVENT_THRESHOLD_UPDATED);
+    payload.put("occurredAt", now.toString());
+    payload.put("correlationId", correlation);
+    payload.put("pondId", pondId.toString());
+    payload.put("channel", channel.name());
+    payload.put("min", rule.getMin());
+    payload.put("max", rule.getMax());
+    payload.put("holdSeconds", rule.getHoldSeconds());
+    saveOutboxRecord(
+        eventId,
+        pondId,
+        EVENT_THRESHOLD_UPDATED,
+        ROUTING_THRESHOLD_UPDATED,
+        correlation,
+        serializeJson(payload),
+        now);
+    LOGGER.info(
+        "Threshold updated: pondId={} channel={} min={} max={} holdSeconds={}",
+        pondId,
+        channel,
+        rule.getMin(),
+        rule.getMax(),
+        rule.getHoldSeconds());
     scheduleRelayAfterCommit();
   }
 }

@@ -1,9 +1,12 @@
 package com.aquacare.pondconfig.api;
 
+import com.aquacare.pondconfig.application.NotifyChannelJson;
 import com.aquacare.pondconfig.application.PondDetails;
+import com.aquacare.pondconfig.application.SensorPatchResult;
 import com.aquacare.pondconfig.domain.Pond;
 import com.aquacare.pondconfig.domain.SensorChannelConfig;
 import com.aquacare.pondconfig.domain.ThresholdRule;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +24,11 @@ import org.springframework.stereotype.Component;
 @Component
 public class PondMapper {
 
+  private final ObjectMapper objectMapper;
+
+  public PondMapper(ObjectMapper objectMapper) {
+    this.objectMapper = objectMapper;
+  }
 
   public PondResponse toResponse(PondDetails details) {
     Pond pond = details.pond();
@@ -45,6 +53,17 @@ public class PondMapper {
         config.isHidden(),
         config.isSamplingEnabled(),
         config.getSyncStatus(),
-        new ThresholdRuleResponse(rule.getMin(), rule.getMax(), rule.getHoldSeconds()));
+        new ThresholdRuleResponse(rule.getMin(), rule.getMax(), rule.getHoldSeconds()),
+        NotifyChannelJson.decode(objectMapper, config.getNotifyChannelsJson()));
+  }
+
+  public SensorChannelConfigResponse toSensorResponse(SensorPatchResult result) {
+    return new SensorChannelConfigResponse(
+        result.channel(),
+        result.hidden(),
+        result.enabled(),
+        result.status(),
+        new ThresholdRuleResponse(result.min(), result.max(), result.holdSeconds()),
+        result.notifyChannels());
   }
 }
