@@ -71,9 +71,9 @@ public class ThresholdEvaluator {
             value,
             projection.minThreshold(),
             projection.maxThreshold(),
-            result.evaluatedAt());
+            now);
       } else if (result.transition() == Transition.RECOVERED) {
-        outboxPublisher.appendThresholdRecovered(pondId, channel, value, result.evaluatedAt());
+        outboxPublisher.appendThresholdRecovered(pondId, channel, value, now);
       }
     }
   }
