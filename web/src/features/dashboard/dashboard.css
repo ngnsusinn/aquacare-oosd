@@ -180,3 +180,17 @@
 @media (max-height:520px){
   .db-tools{position:static}
 }
+
+/* Separate pointer targets leave the move grip and vertical scrolling available. */
+.db-resize{position:absolute;border:0;background:transparent;color:var(--tone);
+  padding:0;touch-action:none;display:grid;place-items:center}
+.db-tile[data-kind=CONNECTION] .db-resize{color:white}
+.db-right{right:0;top:0;bottom:24px;width:14px;cursor:ew-resize}
+.db-bottom{bottom:0;left:0;right:24px;height:14px;cursor:ns-resize}
+.db-corner{bottom:0;right:0;width:26px;height:26px;cursor:nwse-resize}
+.db-resize::after{content:"";border-radius:4px;background:currentColor;opacity:.55}
+.db-right::after{width:3px;height:20px}
+.db-bottom::after{height:3px;width:20px}
+.db-corner::after{width:9px;height:9px;border:solid currentColor;border-width:0 2px 2px 0;background:none}
+.db-resize:focus-visible{outline-offset:-3px}
+.db-edit .db-grip{margin-right:12px}

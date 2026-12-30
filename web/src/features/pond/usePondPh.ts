@@ -4,7 +4,7 @@ import { buildWebSocketUrl } from '../../api/gateway';
 import { channels, readSamples, type Channel, type Samples } from './telemetry';
 
 type Connection = 'connecting' | 'waiting' | 'online' | 'stale' | 'lost' | 'denied' | 'badPond';
-type State = { online?: boolean; connection: Connection; samples: Samples; lastReceived?: number; lastMeasuredAt: string | null };
+type State = { online?: boolean; connection: Connection; samples: Samples; lastHeartbeatAt?: number; lastMeasuredAt: string | null };
 const initial: State = { connection: 'connecting', samples: {}, lastMeasuredAt: null };
 const mock = import.meta.env.DEV && import.meta.env.MODE === 'mock';
 const OPEN_TIMEOUT_MS = 4500;
@@ -26,8 +26,10 @@ function deviceFrame(raw: unknown, pondId: string) {
     if (typeof data.deviceMac !== 'string') return;
     const mac = data.deviceMac.replace(/:/g, '').toUpperCase();
     if (!/^[0-9A-F]{12}$/.test(mac)) return;
-    if (data.status === 'ONLINE' && data.online === true) return { status: 'ONLINE', mac } as const;
-    if (data.status === 'OFFLINE' && data.online === false) return { status: 'OFFLINE', mac } as const;
+    const time = typeof data.lastHeartbeatAt === 'string' ? Date.parse(data.lastHeartbeatAt) : NaN;
+    const lastHeartbeatAt = Number.isFinite(time) ? time : undefined;
+    if (data.status === 'ONLINE' && data.online === true) return { status: 'ONLINE', mac, lastHeartbeatAt } as const;
+    if (data.status === 'OFFLINE' && data.online === false) return { status: 'OFFLINE', mac, lastHeartbeatAt } as const;
   } catch { return; }
 }
 
@@ -156,12 +158,20 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
         }
         const status = observed === expected ? frame.status : 'UNBOUND';
         delay = 500;
-        if (status === device) return;
+        const heartbeat = frame.status === 'UNBOUND' ? undefined : frame.lastHeartbeatAt;
+        if (status === device) {
+          if (status !== 'UNBOUND' && heartbeat !== undefined) {
+            setState(previous => heartbeat > (previous.lastHeartbeatAt ?? -Infinity)
+              ? { ...previous, lastHeartbeatAt: heartbeat } : previous);
+          }
+          return;
+        }
         device = status;
         const online = status === 'UNBOUND' ? undefined : status === 'ONLINE';
         clearTimers();
         if (online) waitForFrame();
-        setState(previous => ({ ...previous, online, samples: {}, connection: 'waiting' }));
+        setState(previous => ({ ...previous, online, samples: {}, connection: 'waiting',
+          lastHeartbeatAt: status === 'UNBOUND' ? undefined : heartbeat ?? previous.lastHeartbeatAt }));
         return;
       }
       if ((!mock && !mac) || device === 'OFFLINE' || device === 'UNBOUND') return;
@@ -188,7 +198,7 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
       waitForFrame();
       delay = 500;
       setState(previous => ({
-        ...previous, connection: 'online', lastReceived: Date.now(),
+        ...previous, connection: 'online',
         samples: { ...previous.samples, ...fresh },
         lastMeasuredAt: fresh.PH?.value != null ? fresh.PH.recordedAt : previous.lastMeasuredAt,
       }));

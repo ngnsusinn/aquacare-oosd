@@ -41,7 +41,8 @@ export function readSamples(raw: unknown, pondId: string, expectedMac?: string):
     const valid = !faultCode && typeof value === 'number' && Number.isFinite(value)
       && (channel !== 'PH' || (value >= 0 && value <= 14))
       && (channel !== 'LEVEL' || (value >= 0 && value <= 100))
-      && (channel !== 'TDS' || value >= 0);
+      && (channel !== 'TEMP' || (value >= 0 && value <= 60))
+      && (channel !== 'TDS' || (value >= 0 && value <= 1000));
     samples[channel] = { recordedAt, value: valid ? value : null, faultCode: faultCode || null };
   }
   return samples;

@@ -91,7 +91,7 @@ Khi nhập MAC, dùng 12 ký tự hệ thập lục phân, có thể phân cách
 Tại `/farmer`, người nuôi theo dõi pH, nhiệt độ (°C), tổng chất rắn hòa tan (TDS, ppm) và mực nước (%) của ao đang chọn. Thẻ **Kết nối** hiển thị trạng thái bo. Công tắc **Máy bơm** và **Sục khí** chưa gửi lệnh điều khiển. Gỡ thẻ chỉ thay đổi bố cục, cảm biến vẫn lấy mẫu.
 
 - Chọn ao ở thanh trên. Khi có nhiều ao, cuộn thanh theo chiều ngang.
-- Chọn **Tùy chỉnh** rồi chạm vào một thẻ. Dùng **Nhỏ**, **Rộng** hoặc **Lớn** để đổi kích thước. Chọn **Gỡ thẻ** để bỏ thẻ khỏi bố cục. Khi còn thẻ chưa hiển thị, nút **Thêm thẻ** mở danh sách để thêm lại.
+- Chọn **Tùy chỉnh** rồi chạm vào một thẻ. Kéo cạnh phải để đổi chiều rộng, cạnh dưới để đổi chiều cao hoặc góc dưới bên phải để đổi cả hai. Thẻ ghim cần được bỏ ghim trước khi kéo. Dùng **Nhỏ**, **Rộng** hoặc **Lớn** để đổi kích thước. Chọn **Gỡ thẻ** để bỏ thẻ khỏi bố cục. Khi còn thẻ chưa hiển thị, nút **Thêm thẻ** mở danh sách để thêm lại.
 - Trên máy tính, kéo trực tiếp thẻ. Trên điện thoại, kéo tay nắm sáu chấm và vuốt thân thẻ để cuộn trang. Cũng có thể chọn thẻ, nhấn **Đổi chỗ** rồi chạm thẻ đích, hoặc dùng các phím mũi tên trên thẻ được chọn.
 - **Ghim** đưa một cảm biến lên đầu và đặt các cảm biến khác cạnh nó, hoặc bên dưới trên màn hình hẹp. Chọn **Bỏ ghim** để thu các cảm biến về cỡ nhỏ. Bấm **Hoàn tác** để trở về bố cục ngay trước thao tác. Thẻ ghim giữ vị trí đến khi bỏ ghim, chọn cỡ mới, gỡ thẻ hoặc ghim cảm biến khác.
 - **Xếp gọn** xuất hiện khi có khoảng trống có thể lấp. **Về mặc định** đặt lại bảy thẻ. **Hủy** bỏ các thay đổi chưa lưu. Chọn **Lưu bố cục** trước khi chuyển sang ao khác.
@@ -99,7 +99,10 @@ Tại `/farmer`, người nuôi theo dõi pH, nhiệt độ (°C), tổng chất
 #### Dữ liệu và đồng bộ
 
 - Các thẻ dùng chung WebSocket với danh sách ao. Mỗi kênh theo dõi thời điểm nhận mẫu riêng. Sau 12 giây thiếu mẫu mới, thẻ ẩn số cũ. Khi nhận mã lỗi trong `faults`, thẻ hiện **Lỗi đầu dò** và mã lỗi đến khi có mẫu hợp lệ mới hoặc mẫu hết hạn.
-- Web đọc bố cục bằng `GET /api/v1/ponds/{pondId}` và gửi mảng `WidgetCard` bằng `PUT /api/v1/ponds/{pondId}/layout` (204). Lưới lưu theo 4 cột. Các cỡ Nhỏ, Rộng, Lớn lần lượt chiếm 1×1, 2×1, 2×2. Thẻ ghim chiếm 2×3 tại (0, 0). Khi hiển thị 2 cột trên màn hình hẹp, web tự xếp lại mà không gửi yêu cầu lưu.
+- Web đọc bố cục bằng `GET /api/v1/ponds/{pondId}` và gửi mảng `WidgetCard` bằng `PUT /api/v1/ponds/{pondId}/layout` (204). Lưới mặc định có 4 cột. Bố cục rộng hơn giữ nguyên tọa độ và tỉ lệ trên máy tính. Mở tùy chỉnh rồi lưu khi chưa sửa sẽ không gửi PUT. Các cỡ Nhỏ, Rộng, Lớn lần lượt chiếm 1×1, 2×1, 2×2. Thẻ ghim chiếm 2×3 tại (0, 0). Màn hình hẹp hiển thị 2 cột. Chỉ khi chỉnh và lưu trên điện thoại, web mới ghi bố cục 2 cột theo đúng ô thả, kể cả ô trống.
+- Khi API chi tiết ao trả 503, web tiếp tục hiển thị thẻ và ngưỡng từ danh sách ao nếu có. Chọn **Thử lại** để tải chi tiết trước khi chỉnh bố cục.
+- Thẻ **Kết nối** dùng `lastHeartbeatAt` từ `device_status` để hiển thị lần liên lạc cuối của bo theo giờ Việt Nam. Thời gian này độc lập với lúc trình duyệt nhận số đo.
+- Dải đo của nguyên mẫu gồm pH 0–14, nhiệt độ 0–60 °C, TDS 0–1.000 ppm và mực nước 0–100%. Ngoài dải đo, thẻ hiện **Lỗi đầu dò**. Trong dải đo nhưng vượt ngưỡng của ao, thẻ vẫn hiện số kèm cảnh báo.
 - Khi mất mạng sau khi mở ao, web lưu bản gốc và bản đang chờ gửi trong `localStorage` theo máy chủ, tài khoản và ao. Bản tạm không chứa token. Web đối chiếu lại với máy chủ khi có mạng, khi mở lại ao hoặc khi chọn **Thử lại**.
 - Nếu bố cục đã thay đổi ở phiên khác, chọn **Dùng bản máy chủ** để bỏ bản tạm hoặc **Giữ bản của tôi** để ghi đè. Web Locks giúp các tab cùng nguồn lần lượt lưu trên trình duyệt có hỗ trợ. API chưa kiểm tra phiên bản nên hai thiết bị cùng đọc một bản rồi ghi đồng thời vẫn có thể ghi đè nhau.
 

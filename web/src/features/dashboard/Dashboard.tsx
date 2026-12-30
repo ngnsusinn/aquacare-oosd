@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { usePondLive } from '../pond/usePondPh';
-import { code, defaults, equal, featured, hasSpotlight, keyOf, pack, pin, place, resize, sizes, title, type Card } from './layout';
+import type { Pond } from '../access/model';
+import { code, defaults, extent, projectGrid, equal, featured, hasSpotlight, keyOf, pack, pin, place, resize, stretch, sizes, title, type Card } from './layout';
 import { useLayout } from './useLayout';
 import { useGridDrag } from './useGridDrag';
 import Tile from './Tile';
 import './dashboard.css';
 
 type Props = {
-  id: string; mac?: string; name: string; info: ReactNode;
+  summary: Pond; mac?: string; name: string; info: ReactNode;
   onEditPond: () => void; onEditing: (editing: boolean) => void;
 };
 
@@ -24,11 +25,11 @@ function Icon({name}: {name: keyof typeof paths}) {
     strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>;
 }
 
-export default function Dashboard({ id, mac, name, info, onEditPond, onEditing }: Props) {
-  const live = usePondLive(id, undefined, mac);
-  const layout = useLayout(id);
+export default function Dashboard({ summary, mac, name, info, onEditPond, onEditing }: Props) {
+  const live = usePondLive(summary.id, undefined, mac);
+  const layout = useLayout(summary);
   const { phase, editing } = layout;
-  const [columns, setColumns] = useState(4);
+  const [compact, setCompact] = useState(false);
   const grid = useRef<HTMLElement>(null);
   const [chosen,setChosen] = useState('');
   const [history,setHistory] = useState<{ cards: Card[]; selected: string }[]>([]);
@@ -36,13 +37,15 @@ export default function Dashboard({ id, mac, name, info, onEditPond, onEditing }
   const [adding,setAdding] = useState(false);
   const [announcement,setAnnouncement] = useState('');
   const saving = phase === 'saving';
-  const cards = columns === 2 ? pack(layout.cards,2) : layout.cards;
+  const width = extent(layout.cards);
+  const columns = compact || width <= 2 ? 2 : Math.max(4, width);
+  const cards = projectGrid(layout.cards, columns);
   const selected = cards.find(c => keyOf(c) === chosen) ?? cards[0];
-  const spotlight = hasSpotlight(cards, columns);
+  const spotlight = (compact || columns === 4) && hasSpotlight(cards, columns);
   const available = defaults.filter(c => !cards.some(other => code(other) === code(c)));
 
   useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setColumns(entry.contentRect.width < 720 ? 2 : 4));
+    const observer = new ResizeObserver(([entry]) => setCompact(entry.contentRect.width < 720));
     observer.observe(grid.current!);
     return () => observer.disconnect();
   }, []);
@@ -59,8 +62,7 @@ export default function Dashboard({ id, mac, name, info, onEditPond, onEditing }
     choose(key);
     if (equal(cards,next)) return;
     setHistory(old => [...old.slice(-49), { cards:layout.cards, selected:keyOf(selected) }]);
-    // Only a deliberate mobile edit updates the four-column server layout.
-    layout.update(columns === 2 ? pack(next,4,true) : next);
+    layout.update(next);
     const moved = next.find(c => keyOf(c) === key);
     if (moved) setAnnouncement(title(moved) + ', hàng ' + (moved.y+1) + ', cột ' + (moved.x+1));
   }
@@ -92,7 +94,7 @@ export default function Dashboard({ id, mac, name, info, onEditPond, onEditing }
   const extras = <div className="db-actions db-extra">
     {!equal(cards,pack(cards,columns)) && <button className="btn" disabled={saving}
       onClick={() => commit(pack(cards,columns))}>Xếp gọn</button>}
-    <button className="btn" disabled={saving} onClick={() => commit(pack(defaults,columns),'PH')}>Về mặc định</button>
+    <button className="btn" disabled={saving} onClick={() => commit(pack(defaults,compact ? 2 : 4),'PH')}>Về mặc định</button>
   </div>;
   return <section className="db" ref={grid} aria-label="Bảng điều khiển">
     <div className="db-bar">
@@ -141,7 +143,7 @@ export default function Dashboard({ id, mac, name, info, onEditPond, onEditing }
           setAdding(!adding); setSwap(false);
         }}><Icon name="plus"/>Thêm thẻ</button>}
       </div>
-      {columns===4 && extras}
+      {!compact && extras}
       {adding && <div className="db-actions db-options">
         {available.map(c => <button className="btn" key={code(c)} onClick={() =>
           commit(pack([...cards,c],columns),keyOf(c))}>+ {title(c)}</button>)}
@@ -149,12 +151,13 @@ export default function Dashboard({ id, mac, name, info, onEditPond, onEditing }
       {swap && <p className="hint">Chọn thẻ muốn đổi chỗ với {title(selected)}.</p>}
     </fieldset>}
     <span className="db-sr" role="status">{announcement}</span>
-    {moving && ghost && createPortal(<div className="db-tile db-ghost" data-kind={code(moving)} aria-hidden="true"
+    {moving && ghost && !ghost.resizing && createPortal(<div className="db-tile db-ghost" data-kind={code(moving)} aria-hidden="true"
       style={{ left:ghost.left, top:ghost.top, width:ghost.width, height:ghost.height }}>
       <Tile card={moving} {...tileProps}/>
     </div>,document.body)}
     {layout.loaded && <div className={'db-grid' + (editing ? ' db-edit' : '') + (spotlight ? ' db-spotlight' : featured(cards[0]) ? ' db-with-pin' : '')}
-      style={{gridTemplateColumns:'repeat('+columns+', minmax(0,1fr))'}} {...drag.handlers}>
+      style={{gridAutoRows: columns > 4 ? 'clamp(104px,' + 100/columns + 'cqi,174px)' : undefined,
+        gridTemplateColumns:'repeat('+columns+', minmax(0,1fr))'}} {...drag.handlers}>
       {cards.map(c => {
         const key = keyOf(c);
         const slot = ghost?.cards.find(t => keyOf(t)===key) ?? c;
@@ -178,9 +181,20 @@ export default function Dashboard({ id, mac, name, info, onEditPond, onEditing }
             }}>
               {!featured(slot) && <span className="db-grip" aria-hidden="true">⠿</span>}
           </button>}
+          {editing && !swap && !featured(c) && (['right','bottom','corner'] as const).map(edge =>
+            <button key={edge} type="button" className={'db-resize db-' + edge} disabled={saving}
+              aria-label={'Đổi ' + (edge==='right' ? 'chiều rộng' : edge==='bottom' ? 'chiều cao' : 'kích thước') + ' ' + title(c)}
+              onPointerDown={e => drag.start(e,c,edge)}
+              onKeyDown={e => {
+                if (!e.key.startsWith('Arrow')) return;
+                e.preventDefault();
+                const dw = edge==='bottom' ? 0 : Number(e.key==='ArrowRight')-Number(e.key==='ArrowLeft');
+                const dh = edge==='right' ? 0 : Number(e.key==='ArrowDown')-Number(e.key==='ArrowUp');
+                commit(stretch(cards,c,c.w+dw,c.h+dh,columns),key);
+              }}/>)}
         </article>;
       })}
     </div>}
-    {editing && columns===2 && extras}
+    {editing && compact && extras}
   </section>;
 }

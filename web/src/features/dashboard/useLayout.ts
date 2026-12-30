@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { REST_API_BASE_URL } from '../../api/gateway';
 import type { Pond } from '../../api/generated';
 import { dashboardDetails, dashboardOwner, saveDashboard, status } from '../access/session';
+import type { Pond as Summary } from '../access/model';
 import { display, equal, type Card } from './layout';
 
 type Draft = { base: Card[]; cards: Card[] };
@@ -62,7 +63,8 @@ export function useOtherLayouts(rows: { id: string }[], selected?: string) {
   }, [rows, selected]);
 }
 
-export function useLayout(id: string) {
+export function useLayout(summary: Summary) {
+  const { id } = summary;
   const key = keyFor(id);
   const [pond, setPond] = useState<Pond>();
   const [phase, setPhase] = useState<Phase>('loading');
@@ -124,7 +126,7 @@ export function useLayout(id: string) {
         : draft && (http === 404 || http === 405)
           ? 'Không tìm thấy API lưu bố cục của ao. Bản tạm vẫn còn trên máy.'
         : draft ? 'Máy chủ từ chối bố cục. Bản tạm vẫn còn trên máy.'
-        : 'Chưa tải được bố cục của ao.');
+        : 'Chưa tải được chi tiết ao. Chỉ có thể xem đến khi tải lại thành công.');
     }
   }, [id, key]);
 
@@ -153,15 +155,24 @@ export function useLayout(id: string) {
     };
   }, [edit, key, phase, sync]);
 
-  const base = pond?.layout ?? [];
+  // List data is for monitoring only. Only a verified detail response can start an edit.
+  const base = pond?.layout ?? summary.layout ?? [];
   const cards = edit?.cards ?? display(pending?.cards ?? base);
   return {
-    cards, phase, message, changed, editing: !!edit, sensors: pond?.sensors,
-    loaded: !!pond || !!pending, pending: !!pending,
+    cards, phase, message, changed, editing: !!edit, sensors: pond?.sensors ?? summary.sensors,
+    loaded: !!pond || !!pending || Array.isArray(summary.layout) || !!summary.sensors, pending: !!pending,
     begin: () => { version.current++; setMessage(''); setEdit({ base, cards }); },
     update: (next: Card[]) => setEdit(old => old && { ...old, cards: next }),
     cancel: () => { setEdit(undefined); if (changed) void sync(); },
-    save: () => edit && sync({ draft: edit, previous: pending }),
+    save: () => {
+      if (!edit || !pond || phase !== 'ready') return;
+      if (equal(edit.cards, display(edit.base))) {
+        setEdit(undefined);
+        if (changed) void sync();
+        return;
+      }
+      void sync({ draft: edit, previous: pending });
+    },
     retry: () => sync(),
     discard: () => sync({ previous: pending }),
     overwrite: () => sync({ draft: { base, cards }, previous: pending }),

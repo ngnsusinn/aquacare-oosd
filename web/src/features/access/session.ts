@@ -195,7 +195,7 @@ function toPond(value: ApiPond): Pond {
   const { id, pondName, pondType, deviceMac } = value ?? {};
   if (!id || !pondName || !pondType || !Object.prototype.hasOwnProperty.call(types, pondType))
     throw new InvalidData('Dữ liệu ao không hợp lệ. Hãy tải lại danh sách.');
-  return { id, pondName, pondType, deviceMac };
+  return { id, pondName, pondType, deviceMac, layout: value.layout, sensors: value.sensors };
 }
 export const listPonds = () => authorized(async token =>
   (await ponds.getPonds(auth(token))).map(toPond));

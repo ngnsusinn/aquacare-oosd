@@ -38,7 +38,7 @@ export default function Tile({ card, live, mac, sensors }: Props) {
     <Fish kind="koi" size={126}/>
     {heading}
     <strong><i className={mac && live.online ? 'db-on' : ''}/>{status}</strong>
-    <small>{live.lastReceived && mac ? 'Mẫu cuối lúc ' + clock.format(live.lastReceived) : 'Chưa nhận mẫu'}</small>
+    <small>{live.lastHeartbeatAt != null && mac ? 'Liên lạc cuối lúc ' + clock.format(live.lastHeartbeatAt) : 'Chưa có thông tin liên lạc'}</small>
   </div>;
   if (key === 'PUMP' || key === 'AERATOR') return <div className="db-content db-switch">
     {heading}<button type="button" disabled aria-label={title(card) + ' chưa hỗ trợ điều khiển'}><span/></button>

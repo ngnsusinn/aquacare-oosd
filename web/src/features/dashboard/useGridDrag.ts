@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { keyOf, place, type Card } from './layout';
+import { keyOf, place, stretch, type Card } from './layout';
 
+type Edge = 'right' | 'bottom' | 'corner';
 type Gesture = {
+  edge?: Edge; result?: Preview;
   pointer: number; card: Card; box: DOMRect; startX: number; startY: number;
   grid: HTMLElement; x: number; y: number; moved: boolean;
 };
-type Preview = { key: string; cards: Card[]; left: number; top: number; width: number; height: number };
+type Preview = { resizing: boolean; key: string; cards: Card[]; left: number; top: number; width: number; height: number };
 
 export function useGridDrag(cards: Card[], columns: number, commit: (next: Card[], key: string) => void) {
   const [preview, setPreview] = useState<Preview>();
@@ -23,15 +25,16 @@ export function useGridDrag(cards: Card[], columns: number, commit: (next: Card[
     return () => cancelAnimationFrame(scroll.current);
   }, [columns]);
 
-  function start(e: PointerEvent<HTMLButtonElement>, card: Card) {
+  function start(e: PointerEvent<HTMLButtonElement>, card: Card, edge?: Edge) {
     if (e.button !== 0 || !e.isPrimary) return;
     dragged.current = false;
     // Leave the body of each card scrollable on touch screens.
-    if (e.pointerType !== 'mouse' && !(e.target as HTMLElement).closest('.db-grip')) return;
+    if (!edge && e.pointerType !== 'mouse' && !(e.target as HTMLElement).closest('.db-grip')) return;
     const button = e.currentTarget;
     const grid = button.closest<HTMLElement>('.db-grid')!;
     button.setPointerCapture(e.pointerId);
-    gesture.current = { pointer:e.pointerId, card, grid, box:button.getBoundingClientRect(),
+    gesture.current = { pointer:e.pointerId, card, grid, edge,
+      box:button.closest('article')!.getBoundingClientRect(),
       startX:e.clientX, startY:e.clientY, x:e.clientX, y:e.clientY, moved:false };
   }
 
@@ -54,8 +57,12 @@ export function useGridDrag(cards: Card[], columns: number, commit: (next: Card[
       Math.floor((d.startX - d.box.left) / stepX);
     const y = rowAt(d.y) - (d.card.h > 1 ? Math.floor((d.startY-d.box.top)*d.card.h/d.box.height) : 0);
     const key = keyOf(d.card);
-    const next = place(cards, key, x, Math.min(last, y), columns);
-    return { key, cards:next, width:d.box.width, height:d.box.height,
+    const stepY = (d.box.height + gap) / d.card.h;
+    const dw = d.edge === 'bottom' ? 0 : Math.round((d.x - d.startX) / stepX);
+    const dh = d.edge === 'right' ? 0 : Math.round((d.y - d.startY) / stepY);
+    const next = d.edge ? stretch(cards, d.card, d.card.w + dw, d.card.h + dh, columns)
+      : place(cards, key, x, Math.min(last, y), columns);
+    return { resizing: !!d.edge, key, cards:next, width:d.box.width, height:d.box.height,
       left:d.box.left + d.x - d.startX, top:d.box.top + d.y - d.startY };
   }
 
@@ -67,7 +74,8 @@ export function useGridDrag(cards: Card[], columns: number, commit: (next: Card[
     const delta = d.y < edge ? -10 : d.y > window.innerHeight - 72 ? 10 : 0;
     const previousY = window.scrollY;
     if (delta) window.scrollBy({ top:delta, behavior:'instant' });
-    setPreview(project(d));
+    d.result = project(d);
+    setPreview(d.result);
     if (delta && previousY !== window.scrollY) scroll.current = requestAnimationFrame(tick);
   }
 
@@ -84,8 +92,8 @@ export function useGridDrag(cards: Card[], columns: number, commit: (next: Card[
   function end(e: PointerEvent) {
     const d = gesture.current;
     if (!d || e.pointerId !== d.pointer) return;
-    if (d.moved) {
-      const { cards:next, key } = project(d);
+    if (d.result) {
+      const { cards:next, key } = d.result;
       commit(next,key);
     }
     stop();

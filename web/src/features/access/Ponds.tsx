@@ -187,7 +187,7 @@ export default function Ponds({ id }: { id?: string }) {
         <div className="row"><button disabled={blocked} className="btn btn-primary">{busy ? 'Đang lưu…' : mode === 'unbind' ? 'Xác nhận gỡ' : 'Lưu'}</button>
           <button className="btn" disabled={busy} type="button" onClick={() => open()}>Hủy</button></div>
       </form> : selected ? <section className="pond-detail">
-        <Dashboard key={selected.id} id={selected.id} mac={selected.deviceMac} name={selected.pondName}
+        <Dashboard key={selected.id} summary={selected} mac={selected.deviceMac} name={selected.pondName}
           info={<>{types[selected.pondType]} · <Badge row={selected}/></>}
           onEditing={setArranging} onEditPond={() => open('edit')}/>
         <div className="pond-device"><div><span>Bo điều khiển</span>

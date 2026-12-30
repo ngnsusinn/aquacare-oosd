@@ -28,15 +28,10 @@ function vacant(card: Card, placed: Card[], columns: number, start = 0) {
   }
 }
 
-// Fill gaps with later cards. On mobile export preserve the visible reading order.
-export function pack(cards: Card[], columns = 4, ordered = false) {
+// Compact only on explicit actions or when projecting a wider layout onto a phone.
+export function pack(cards: Card[], columns = 4) {
   const result: Card[] = [];
-  let cursor = 0;
-  for (const card of cards) {
-    const next = vacant(card, result, columns, cursor);
-    result.push(next);
-    if (ordered) cursor = next.y * columns + next.x + next.w;
-  }
+  for (const card of cards) result.push(vacant(card, result, columns));
   return result.sort(order);
 }
 
@@ -46,15 +41,21 @@ export const defaults = pack([...channels, 'CONNECTION', 'PUMP', 'AERATOR'].map(
 })));
 
 export function display(cards: Card[]) {
-  if (!cards.length) return defaults;
-  const sorted = [...cards].sort(order);
-  // Older dashboards use 2/4 widths. Adapt the view without touching the server snapshot.
-  const legacy = sorted.some(c => c.w === 4);
-  if (sorted.every(c => c.w >= 1 && c.w <= 2 && c.x >= 0 && c.x+c.w <= 4 &&
-      c.h >= 1 && (c.h <= 2 || featured(c)) && c.y >= 0 && c.y < 32)) return sorted;
-  return pack(sorted.map(c => ({
-    ...c, w: (legacy ? c.w > 2 : c.w > 1) ? 2 : 1, h: c.h > 1 ? 2 : 1,
-  })));
+  return cards.length ? [...cards].sort(order) : defaults;
+}
+
+export function extent(cards: Card[]) {
+  return Math.max(...cards.map(c => c.x + c.w));
+}
+
+// A mobile drop already has exact coordinates, including intentional gaps.
+// Do not repack it on render, on save or after reloading.
+export function projectGrid(cards: Card[], columns: number) {
+  const width = extent(cards);
+  if (width <= columns) return cards;
+  return pack(cards.map(c => ({
+    ...c, w: width <= 4 ? Math.min(columns, c.w) : Math.max(1, Math.round(c.w * columns / width)),
+  })), columns);
 }
 
 // Keep unrelated tiles in place. Try the vacated cells before finding the next opening.
@@ -62,7 +63,19 @@ export function place(cards: Card[], key: string, x: number, y: number, columns:
   const old = cards.find(c => keyOf(c) === key)!;
   const next = { ...old, x: Math.max(0, Math.min(x, columns-old.w)), y: Math.max(0,y) };
   if (old.x === next.x && old.y === next.y) return cards;
-  const rest = cards.filter(c => c !== old);
+  return relocate(cards, old, next, columns);
+}
+
+export function stretch(cards: Card[], old: Card, w: number, h: number, columns: number) {
+  const next = { ...old, w: Math.max(1, Math.min(w, columns - old.x)), h: Math.max(1, h) };
+  if (next.w === old.w && next.h === old.h) return cards;
+  // The top-left 2×3 sensor footprint is reserved for explicit pinning.
+  if (featured(next)) return cards;
+  return relocate(cards, old, next, columns);
+}
+
+function relocate(cards: Card[], old: Card, next: Card, columns: number) {
+  const rest = cards.filter(c => keyOf(c) !== keyOf(old));
   if (featured(old) || rest.some(c => featured(c) && !fits(c,[next]))) return cards;
   const fixed = [next, ...rest.filter(c => fits(c,[next]))];
   for (const c of rest.filter(c => !fits(c,[next]))) {
