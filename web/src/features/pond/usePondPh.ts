@@ -1,15 +1,15 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { current as session } from '../access/session';
 import { buildWebSocketUrl } from '../../api/gateway';
-import { readPh, type Reading } from './telemetry';
+import { channels, readSamples, type Channel, type Samples } from './telemetry';
 
 type Connection = 'connecting' | 'waiting' | 'online' | 'stale' | 'lost' | 'denied' | 'badPond';
-type State = { online?: boolean; connection: Connection; sample: Reading | null; lastMeasuredAt: string | null };
-const initial: State = { connection: 'connecting', sample: null, lastMeasuredAt: null };
+type State = { online?: boolean; connection: Connection; samples: Samples; lastReceived?: number; lastMeasuredAt: string | null };
+const initial: State = { connection: 'connecting', samples: {}, lastMeasuredAt: null };
 const mock = import.meta.env.DEV && import.meta.env.MODE === 'mock';
 const OPEN_TIMEOUT_MS = 4500;
 // OOP-6 publishes every 5s by default. OOP-7 has no application heartbeat or auth ACK.
-const PH_TIMEOUT_MS = mock ? 4500 : 12000;
+const SAMPLE_TIMEOUT_MS = mock ? 4500 : 12000;
 
 const bindingListeners = new Set<() => void>();
 export function onBindingChange(listener: () => void) {
@@ -38,7 +38,7 @@ export function readStatus(raw: unknown, pondId: string, mac?: string) {
 
 type Stream = { value: State; listeners: Set<() => void>; close: () => void };
 const streams = new Map<string, Stream>();
-// The list badge and the pH card share one authenticated connection per pond.
+// The list badge and all dashboard cards share one authenticated connection per pond.
 export function subscribePond(pondId: string, token: string | undefined, mac: string | undefined, notify: () => void) {
   const key = JSON.stringify([pondId, mac]);
   let stream = streams.get(key);
@@ -68,8 +68,14 @@ function useStream<T>(pondId: string, token: string | undefined, mac: string | u
 export function useDeviceStatus(pondId: string, mac?: string) {
   return useStream(pondId, undefined, mac, s => s.online);
 }
-export function usePondPh(pondId: string, token: string | undefined, mac?: string) {
+export function usePondLive(pondId: string, token: string | undefined, mac?: string) {
   return useStream(pondId, mock ? token : undefined, mac, s => s);
+}
+// Retain the single-channel demo without opening a second socket.
+export function usePondPh(pondId: string, token: string | undefined, mac?: string) {
+  const state = usePondLive(pondId, token, mac);
+  const ph = state.samples.PH;
+  return { ...state, sample: ph ? { ph: ph.value, faultCode: ph.faultCode } : null };
 }
 function connectPond(pondId: string, token: string | undefined, mac: string | undefined,
   setState: (value: State | ((previous: State) => State)) => void) {
@@ -79,10 +85,16 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
   let retry: number;
   let delay = 500;
   let disposed = false;
-  let latest = -Infinity;
+  const latest = new Map<Channel, number>();
+  const expiry = new Map<Channel, number>();
+  function clearTimers() {
+    window.clearTimeout(watchdog);
+    expiry.forEach(id => window.clearTimeout(id));
+    expiry.clear();
+  }
 
   function detach() {
-    window.clearTimeout(watchdog);
+    clearTimers();
     if (!socket) return;
     socket.onopen = socket.onclose = socket.onerror = socket.onmessage = null;
     socket.close();
@@ -96,19 +108,19 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
       setState({ ...initial, connection: code === 1007 ? 'badPond' : 'denied' });
       return;
     }
-    setState(previous => ({ ...previous, connection: 'lost', sample: null, online: undefined }));
+    setState(previous => ({ ...previous, connection: 'lost', samples: {}, online: undefined }));
     retry = window.setTimeout(connect, delay);
     delay = Math.min(4000, delay * 2);
   }
 
-  function waitForPh() {
+  function waitForFrame() {
     window.clearTimeout(watchdog);
     watchdog = window.setTimeout(() => {
       // In the 1 Hz mock, "silent" explicitly simulates a broken transport.
       if (mock) return disconnect();
-      // Real frames can contain other sensors only. Do not tear down a healthy socket.
-      setState(previous => ({ ...previous, connection: 'stale', sample: null }));
-    }, PH_TIMEOUT_MS);
+      // Silence does not imply that the device is offline.
+      setState(previous => ({ ...previous, connection: 'stale', samples: {} }));
+    }, SAMPLE_TIMEOUT_MS);
   }
 
   function connect() {
@@ -128,8 +140,9 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
       const credential = mock ? token : session()?.accessToken;
       if (!credential) return disconnect(4401);
       current.send(JSON.stringify({ type: 'auth', token: credential }));
-      setState(previous => ({ ...previous, connection: 'waiting', sample: null }));
-      if (mock || mac) waitForPh();
+      setState(previous => ({ ...previous, connection: 'waiting', samples: {} }));
+      window.clearTimeout(watchdog);
+      if (mock || mac) waitForFrame();
     };
     current.onclose = event => disconnect(event.code);
     // Wait for close after an error so the server close code is preserved.
@@ -146,23 +159,38 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
         if (status === device) return;
         device = status;
         const online = status === 'UNBOUND' ? undefined : status === 'ONLINE';
-        if (online) waitForPh();
-        else window.clearTimeout(watchdog);
-        setState(previous => ({ ...previous, online, sample: null, connection: 'waiting' }));
+        clearTimers();
+        if (online) waitForFrame();
+        setState(previous => ({ ...previous, online, samples: {}, connection: 'waiting' }));
         return;
       }
       if ((!mock && !mac) || device === 'OFFLINE' || device === 'UNBOUND') return;
-      const sample = readPh(event.data, pondId, mac);
-      if (!sample) return;
-      const time = Date.parse(sample.recordedAt);
-      if (time < latest) return;
-      latest = time;
-      waitForPh();
+      const batch = readSamples(event.data, pondId, mac);
+      if (!batch) return;
+      const fresh: Samples = {};
+      for (const key of channels) {
+        const sample = batch[key];
+        if (!sample) continue;
+        const time = Date.parse(sample.recordedAt);
+        if (time < (latest.get(key) ?? -Infinity)) continue;
+        latest.set(key, time);
+        fresh[key] = sample;
+        window.clearTimeout(expiry.get(key));
+        expiry.set(key, window.setTimeout(() => {
+          setState(previous => {
+            const samples = { ...previous.samples };
+            delete samples[key];
+            return { ...previous, samples };
+          });
+        }, SAMPLE_TIMEOUT_MS));
+      }
+      if (!Object.keys(fresh).length) return;
+      waitForFrame();
       delay = 500;
       setState(previous => ({
-        ...previous, connection: 'online',
-        sample,
-        lastMeasuredAt: sample.ph === null ? previous.lastMeasuredAt : sample.recordedAt,
+        ...previous, connection: 'online', lastReceived: Date.now(),
+        samples: { ...previous.samples, ...fresh },
+        lastMeasuredAt: fresh.PH?.value != null ? fresh.PH.recordedAt : previous.lastMeasuredAt,
       }));
     };
   }

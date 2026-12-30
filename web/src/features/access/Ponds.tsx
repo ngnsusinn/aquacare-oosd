@@ -3,7 +3,8 @@ import Fish from '../../components/water/Fish';
 import { onBindingChange, useDeviceStatus } from '../pond/usePondPh';
 import { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import PhCard from '../pond/PhCard';
+import Dashboard from '../dashboard/Dashboard';
+import { useOtherLayouts } from '../dashboard/useLayout';
 import { types, macOf, type Pond } from './model';
 import { bindMac, unbindMac, createPond, describe, editPond, listPonds, status } from './session';
 import './ponds.css';
@@ -15,17 +16,12 @@ function Badge({row}: {row:Pond}) {
   if (!row.deviceMac) return <span className="state">Chưa gắn bo</span>;
   return <span className={'state' + (online ? ' state-on' : online === false ? ' state-off' : '')}>● {online === true ? 'Online' : online === false ? 'Offline' : 'Chưa rõ'}</span>;
 }
-function Monitor({id,mac}: {id:string;mac:string}) {
-  const online = useDeviceStatus(id,mac);
-  return online === false ? <div className="idle"><Fish kind="blue" size={120}/><h3>Bo đang Offline</h3>
-    <p>Kiểm tra nguồn và kết nối của bo. Trạng thái sẽ tự cập nhật khi bo gửi tín hiệu.</p></div>
-    : <PhCard pondId={id} mac={mac}/>;
-}
 export default function Ponds({ id }: { id?: string }) {
   const navigate = useNavigate();
   const [rows, setRows] = useState<Pond[]>([]);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [arranging, setArranging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const [error, setError] = useState('');
@@ -38,7 +34,14 @@ export default function Ponds({ id }: { id?: string }) {
   const bindingVersion = useRef(0);
   const [verifiedVersion, setVerifiedVersion] = useState(0);
   const action = useRef<{ id: string; mac?: string }>();
+  const tabs = useRef<HTMLElement>(null);
   const selected = id ? rows.find(p => p.id === id) : rows[0];
+  useOtherLayouts(rows, selected?.id);
+  useEffect(() => {
+    const nav = tabs.current;
+    const current = nav?.querySelector<HTMLElement>('[aria-pressed=true]');
+    if (nav && current) nav.scrollLeft = current.offsetLeft - nav.offsetLeft - 5;
+  }, [selected?.id,loading,mode]);
   const bindingForm = mode === 'bind' || mode === 'unbind';
   const changed = bindingForm && (action.current?.id !== selected?.id || action.current?.mac !== selected?.deviceMac);
   const stale = verifiedVersion !== bindingVersion.current;
@@ -99,22 +102,28 @@ export default function Ponds({ id }: { id?: string }) {
     <div className="wrap page"><section className="panel wait"><p className="alert" role="alert">{failure}</p>
       <button className="btn btn-primary" onClick={() => setRevision(v => v+1)}>Thử lại</button></section></div></>;
   return <>
-    <PageBand title="Ao của tôi" sub={<>{rows.length} ao · {rows.filter(p => p.deviceMac).length} bo đã gắn</>}
-      actions={<><button className="btn btn-ghost" disabled={busy} onClick={() => {open();setRevision(v => v+1);}}>Tải lại</button>
-        <button disabled={busy} className="btn btn-white" onClick={() => open('create')}>＋ Tạo ao</button></>}/>
-    <div className="wrap page">
+    <div className="pond-strip">
+      <div className="wrap pond-strip-inner">
+        <nav ref={tabs} className="pond-list" aria-label="Danh sách ao">
+          {rows.map(row => <button className="pond-item" disabled={busy || arranging} key={row.id}
+            aria-pressed={selected?.id === row.id && mode !== 'create'} title={row.pondName}
+            onClick={() => select(row.id)}><b>{row.pondName}</b><Badge row={row}/></button>)}
+          {!rows.length && <strong>Ao của tôi</strong>}
+        </nav>
+        {!arranging && <div className="row">
+          <button className="btn btn-ghost" disabled={busy} onClick={() => {open();setRevision(v => v+1);}}>Tải lại</button>
+          <button disabled={busy} className="btn btn-white" onClick={() => open('create')}>＋ Tạo ao</button>
+        </div>}
+      </div>
+    </div>
+    <div className="wrap page ponds">
+    {!rows.length && !mode && <section className="panel empty"><Fish kind="koi" size={110}/><h1>Chưa có ao</h1><p>Chọn Tạo ao để gắn bo đầu tiên.</p></section>}
     {stale ? <div className="alert" role="alert">
       {sync ? 'Đang kiểm tra liên kết bo…' : 'Chưa đồng bộ được hồ sơ ao. Tạm khóa gắn/gỡ bo cho đến khi tải lại thành công.'}
       {!sync && <button className="btn" type="button" disabled={busy} onClick={() => setSync(n => n + 1)}>Thử lại</button>}
     </div> : syncNote && <p className="notice" role="status">{syncNote}</p>}
     {note && <p className="notice" role="status">{note}</p>}
     {id && !selected && mode !== 'create' && <p className="alert" role="alert">Không tìm thấy ao trong tài khoản này. Hãy chọn ao khác.</p>}
-    <div className="ponds">
-      <section className="panel pond-list"><h2>Danh sách ao</h2>
-        {!rows.length && <div className="empty"><Fish kind="koi" size={110}/><p>Chọn Tạo ao để gắn bo đầu tiên.</p></div>}
-        {rows.map(row => <button className="pond-item" disabled={busy} key={row.id} aria-pressed={selected?.id === row.id && mode !== 'create'}
-          onClick={() => select(row.id)}><div><b>{row.pondName}</b><small>{types[row.pondType]}</small></div><Badge row={row}/></button>)}
-      </section>
       {mode && (mode === 'create' || selected) ? <form className="panel form pond-form" key={mode + id} onSubmit={async event => {
         event.preventDefault();
         if (blocked || (bindingForm && verifiedVersion !== bindingVersion.current)) return;
@@ -177,22 +186,15 @@ export default function Ponds({ id }: { id?: string }) {
         </button>}
         <div className="row"><button disabled={blocked} className="btn btn-primary">{busy ? 'Đang lưu…' : mode === 'unbind' ? 'Xác nhận gỡ' : 'Lưu'}</button>
           <button className="btn" disabled={busy} type="button" onClick={() => open()}>Hủy</button></div>
-      </form> : selected ? <section className="panel pond-detail">
-        <label className="field pond-switch">Chuyển nhanh<select value={selected.id} onChange={e => select(e.target.value)}>
-          {rows.map(r => <option key={r.id} value={r.id}>{r.pondName}</option>)}
-        </select></label>
-        <div className="pond-head">
-          <div><h2>{selected.pondName}</h2><p>{types[selected.pondType]} · <Badge row={selected}/></p></div>
-          <button className="btn" onClick={() => open('edit')}>Sửa ao</button>
-        </div>
-        {selected.deviceMac && <Monitor id={selected.id} mac={selected.deviceMac}/>}
-        {!selected.deviceMac && <div className="idle"><Fish kind="koi" size={120}/><h3>Ao chưa gắn bo</h3><p>Gắn bo để bắt đầu theo dõi pH.</p></div>}
+      </form> : selected ? <section className="pond-detail">
+        <Dashboard key={selected.id} id={selected.id} mac={selected.deviceMac} name={selected.pondName}
+          info={<>{types[selected.pondType]} · <Badge row={selected}/></>}
+          onEditing={setArranging} onEditPond={() => open('edit')}/>
         <div className="pond-device"><div><span>Bo điều khiển</span>
           <strong>{selected.deviceMac ?? 'Chưa gắn bo'}</strong></div>
-          <button className="btn" disabled={stale || !!sync} onClick={() => open(selected.deviceMac ? 'unbind' : 'bind')}>{selected.deviceMac ? 'Gỡ bo' : 'Gắn bo'}</button>
+          <button className="btn" disabled={arranging || stale || !!sync} onClick={() => open(selected.deviceMac ? 'unbind' : 'bind')}>{selected.deviceMac ? 'Gỡ bo' : 'Gắn bo'}</button>
         </div>
       </section> : null}
-    </div>
     </div>
   </>;
 }

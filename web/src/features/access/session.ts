@@ -1,5 +1,5 @@
 import { Configuration, FetchError, IdentityApi, PondConfigApi, ResponseError } from '../../api/generated';
-import type { ModelError, Pond as ApiPond, PondCreate, TokenPair } from '../../api/generated';
+import type { ModelError, Pond as ApiPond, PondCreate, TokenPair, WidgetCard } from '../../api/generated';
 import { REST_API_BASE_URL } from '../../api/gateway';
 import { knownRole, renewalDelay, types, type Pond } from './model';
 
@@ -209,3 +209,18 @@ export const bindMac = (pondId: string, deviceMac: string) => authorized(token =
   ponds.putPondMac({ pondId, putPondMacRequest: { deviceMac } }, auth(token)));
 export const unbindMac = (pondId: string, expectedMac: string) => authorized(token =>
   ponds.deleteConfirmedPondMac({ pondId, expectedMac }, auth(token)));
+
+export const dashboardDetails = (pondId: string) => authorized(token =>
+  ponds.getPond({ pondId }, { ...auth(token), cache: 'no-store' }));
+export const saveDashboard = (pondId: string, widgetCard: WidgetCard[]) => authorized(token =>
+  ponds.putPondsLayout({ pondId, widgetCard }, auth(token)));
+
+// Only namespaces local layouts. The service authorizes every read and write.
+export function dashboardOwner() {
+  try {
+    const payload = pair?.accessToken.split('.')[1];
+    if (!payload) return;
+    const { sub } = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    if (typeof sub === 'string' && sub) return sub;
+  } catch { return; }
+}
