@@ -1,4 +1,4 @@
-"""Bộ giả lập bo mạch AquaCare (OOP-6, S3-13)."""
+"""Bộ giả lập bo mạch AquaCare qua MQTT và MQTTS (OOP-6, S3-13, S3-14)."""
 
 import argparse
 import json
@@ -7,6 +7,7 @@ import math
 import os
 import random
 import re
+import ssl
 import sys
 import time
 from collections import deque
@@ -74,6 +75,20 @@ def finite_arg(value):
     return value
 
 
+def ca_cert_arg(value):
+    path = Path(value)
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"không tìm thấy file chứng chỉ CA: {value}")
+    return path
+
+
+def build_ssl_context(ca_cert=None):
+    """Dùng CA chỉ định hoặc kho CA hệ thống và kiểm tra hostname của broker."""
+    context = ssl.create_default_context(cafile=ca_cert)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 def encode(payload):
     return json.dumps(
         payload, allow_nan=False
@@ -117,13 +132,19 @@ def heartbeat_payload(uptime_sec):
 
 def parse_args(argv):
     p = argparse.ArgumentParser(
-        description="Giả lập bo mạch AquaCare gửi telemetry/heartbeat qua MQTT."
+        description="Giả lập bo mạch AquaCare gửi telemetry/heartbeat qua MQTT/MQTTS."
     )
     p.add_argument(
         "--mac", required=True, type=mac_arg, help="MAC của bo mạch, ví dụ A1B2C3D4E5F6"
     )
     p.add_argument("--host", default="localhost")
     p.add_argument("--port", type=int, default=1883)
+    p.add_argument(
+        "--tls", action="store_true", help="bật TLS (tự bật với cổng 8883 hoặc --ca-cert)"
+    )
+    p.add_argument(
+        "--ca-cert", type=ca_cert_arg, help="file CA PEM (mặc định dùng CA hệ thống)"
+    )
     p.add_argument(
         "--username", help="mặc định là MAC (ACL của Mosquitto dựa vào username)"
     )
@@ -195,6 +216,7 @@ def parse_args(argv):
         p.error("batch-size phải dương, count và drop-after không được âm")
     if not args.password:
         p.error("thiếu mật khẩu: dùng --password hoặc biến môi trường MQTT_PASSWORD")
+    args.use_tls = args.tls or args.ca_cert is not None or args.port == 8883
     return args
 
 
@@ -223,16 +245,31 @@ def run(args):
     )
     client.username_pw_set(args.username or args.mac, args.password)
     client.reconnect_delay_set(min_delay=1, max_delay=30)
+    if args.use_tls:
+        try:
+            client.tls_set_context(build_ssl_context(args.ca_cert))
+        except OSError as exc:
+            log.error("Không thể nạp cấu hình TLS/CA: %s", exc)
+            return 3
 
     def on_connect(c, userdata, flags, reason, properties):
         connected.set()
         if reason.is_failure:
             log.error("Broker từ chối kết nối: %s", reason)
             if reason.value in AUTH_FAILURES:
-                events.put(("fatal", None))
+                events.put(("fatal", 1))
             return
         c.subscribe(prefix + "commands", qos=1)
-        log.info("Đã kết nối bo giả lập %s", args.mac)
+        protocol = "MQTTS (TLS)" if args.use_tls else "MQTT"
+        log.info("Đã kết nối %s %s:%s cho bo %s", protocol, args.host, args.port, args.mac)
+
+    def on_connect_fail(c, userdata):
+        # Paho gọi hàm này trong khối except khi tự thử lại rồi bỏ qua lỗi.
+        # Chỉ dừng khi sai chứng chỉ; lỗi TLS khác có thể do broker đang khởi động.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            log.error("Bắt tay TLS với %s:%s thất bại: %s", args.host, args.port, exc)
+            events.put(("fatal", 3))
 
     def on_publish(c, userdata, mid, reason, properties):
         if reason.is_failure:
@@ -240,10 +277,21 @@ def run(args):
         events.put(("published", (mid, reason.is_failure)))
 
     def connect():
-        client.connect_async(args.host, args.port, keepalive=60)
+        if args.use_tls:
+            # Bắt tay trực tiếp để báo lỗi chứng chỉ trước khi Paho tự thử lại.
+            try:
+                client.connect(args.host, args.port, keepalive=60)
+            except ssl.SSLError:
+                raise
+            except OSError as exc:
+                log.warning("Chưa kết nối được broker, đang thử lại: %s", exc)
+                client.connect_async(args.host, args.port, keepalive=60)
+        else:
+            client.connect_async(args.host, args.port, keepalive=60)
         client.loop_start()
 
     client.on_connect = on_connect
+    client.on_connect_fail = on_connect_fail
     client.on_publish = on_publish
     client.on_message = lambda c, u, msg: events.put(("command", msg.payload))
     try:
@@ -333,7 +381,7 @@ def run(args):
             except Empty:
                 continue
             if event == "fatal":
-                return 1
+                return value
             if event == "command":
                 ack = node.command(value)
                 if ack and not args.no_ack:
@@ -351,6 +399,9 @@ def run(args):
                     node.confirm()
                     full_since = None
                     repeat = False
+    except ssl.SSLError as exc:
+        log.error("Bắt tay TLS với %s:%s thất bại: %s", args.host, args.port, exc)
+        return 3
     except KeyboardInterrupt:
         return 2 if args.count else 0
     finally:

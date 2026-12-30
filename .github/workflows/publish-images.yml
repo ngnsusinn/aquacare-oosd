@@ -1,0 +1,273 @@
+name: Publish Docker Images (GHCR)
+
+on:
+  push:
+    branches:
+      - main
+      - 'sprint-*'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Tag phiên bản tùy chỉnh (để trống = tự sinh theo nhánh/tag)'
+        required: false
+        default: ''
+      also_tag_latest:
+        description: 'Đồng thời cập nhật tag latest'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-images-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  prepare:
+    name: Compute Image Tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      image_prefix: ${{ steps.meta.outputs.image_prefix }}
+      primary_tag: ${{ steps.meta.outputs.primary_tag }}
+      sha_tag: ${{ steps.meta.outputs.sha_tag }}
+      push_latest: ${{ steps.meta.outputs.push_latest }}
+    steps:
+      - name: Determine GHCR prefix and version tags
+        id: meta
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_FULL: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          INPUT_TAG: ${{ inputs.image_tag }}
+          INPUT_LATEST: ${{ inputs.also_tag_latest }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_PREFIX="ghcr.io/${OWNER_LOWER}"
+          SHA_TAG="sha-$(printf '%s' "$COMMIT_SHA" | cut -c1-7)"
+
+          sanitize_tag() {
+            printf '%s' "$1" \
+              | tr '[:upper:]' '[:lower:]' \
+              | sed -E 's/[^a-z0-9._-]+/-/g; s/^[.-]+//; s/[.-]+$//' \
+              | cut -c1-120
+          }
+
+          INPUT_TAG_TRIMMED="$(printf '%s' "$INPUT_TAG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+
+          PUSH_LATEST="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG_TRIMMED" ]; then
+            PRIMARY_TAG="$(sanitize_tag "$INPUT_TAG_TRIMMED")"
+          elif [[ "$REF_FULL" == refs/tags/v* ]]; then
+            PRIMARY_TAG="$(sanitize_tag "$REF_NAME")"
+            PUSH_LATEST="true"
+          elif [ "$REF_FULL" = "refs/heads/main" ]; then
+            PRIMARY_TAG="main"
+            PUSH_LATEST="true"
+          else
+            PRIMARY_TAG="$(sanitize_tag "$REF_NAME")"
+          fi
+
+          if [ -z "$PRIMARY_TAG" ]; then
+            PRIMARY_TAG="$SHA_TAG"
+          fi
+
+          # Áp dụng lựa chọn thủ công also_tag_latest sau bước xác định primary_tag
+          # để tránh ghi đè tag latest ngoài ý muốn khi chạy workflow_dispatch trên main / refs/tags/v*
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "${INPUT_LATEST:-}" = "true" ]; then
+              PUSH_LATEST="true"
+            else
+              PUSH_LATEST="false"
+            fi
+          fi
+
+          echo "image_prefix=${IMAGE_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "primary_tag=${PRIMARY_TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=${SHA_TAG}" >> "$GITHUB_OUTPUT"
+          echo "push_latest=${PUSH_LATEST}" >> "$GITHUB_OUTPUT"
+
+          echo "GHCR prefix : ${IMAGE_PREFIX}"
+          echo "Primary tag : ${PRIMARY_TAG}"
+          echo "SHA tag     : ${SHA_TAG}"
+          echo "Push latest : ${PUSH_LATEST}"
+
+  publish:
+    name: Publish (${{ matrix.image }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: aquacare-svc-identity
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-identity/Dockerfile
+          - image: aquacare-svc-pond-config
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-pond-config/Dockerfile
+          - image: aquacare-svc-iot-device
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-iot-device/Dockerfile
+          - image: aquacare-svc-commerce-ops
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-commerce-ops/Dockerfile
+          - image: aquacare-svc-notification
+            type: java
+            context: ./services
+            dockerfile: ./services/svc-notification/Dockerfile
+          - image: aquacare-svc-feeding-vision
+            type: python
+            context: ./services/svc-feeding-vision
+            dockerfile: ./services/svc-feeding-vision/Dockerfile
+          - image: aquacare-svc-ai-rag
+            type: python
+            context: ./services/svc-ai-rag
+            dockerfile: ./services/svc-ai-rag/Dockerfile
+          - image: aquacare-mqtt-broker
+            type: infra
+            context: ./infra/mosquitto
+            dockerfile: ./infra/mosquitto/Dockerfile
+          - image: aquacare-postgres
+            type: db
+            context: ./db/init
+            dockerfile: ./db/init/Dockerfile
+          - image: aquacare-web
+            type: web
+            context: ./web
+            dockerfile: ./web/Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Configure Maven mirror and retry policy (Java services)
+        if: matrix.type == 'java'
+        run: |
+          mkdir -p services/.mvn
+          cat <<'EOF' > services/.mvn/settings.xml
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <profiles>
+              <profile>
+                <id>ci-gcs-maven-central</id>
+                <repositories>
+                  <repository>
+                    <id>gcs-maven-central</id>
+                    <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+                    <releases><enabled>true</enabled></releases>
+                    <snapshots><enabled>false</enabled></snapshots>
+                  </repository>
+                </repositories>
+                <pluginRepositories>
+                  <pluginRepository>
+                    <id>gcs-maven-central</id>
+                    <url>https://maven-central.storage-download.googleapis.com/maven2</url>
+                    <releases><enabled>true</enabled></releases>
+                    <snapshots><enabled>false</enabled></snapshots>
+                  </pluginRepository>
+                </pluginRepositories>
+              </profile>
+            </profiles>
+            <activeProfiles>
+              <activeProfile>ci-gcs-maven-central</activeProfile>
+            </activeProfiles>
+          </settings>
+          EOF
+          cat <<'EOF' > services/.mvn/maven.config
+          --settings
+          /workspace/.mvn/settings.xml
+          -Daether.connector.http.retryHandler.count=5
+          -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+          EOF
+          chmod 0644 services/.mvn/settings.xml services/.mvn/maven.config
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Compute image tags for ${{ matrix.image }}
+        id: img
+        env:
+          IMAGE_PREFIX: ${{ needs.prepare.outputs.image_prefix }}
+          IMAGE_NAME: ${{ matrix.image }}
+          PRIMARY_TAG: ${{ needs.prepare.outputs.primary_tag }}
+          SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
+          PUSH_LATEST: ${{ needs.prepare.outputs.push_latest }}
+        run: |
+          IMAGE="${IMAGE_PREFIX}/${IMAGE_NAME}"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${PRIMARY_TAG}"
+            if [ "${SHA_TAG}" != "${PRIMARY_TAG}" ]; then
+              echo "${IMAGE}:${SHA_TAG}"
+            fi
+            if [ "${PUSH_LATEST}" = "true" ] && [ "${PRIMARY_TAG}" != "latest" ]; then
+              echo "${IMAGE}:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push ${{ matrix.image }} (linux/amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ steps.img.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.primary_tag }}
+          cache-from: type=gha,scope=publish-${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=publish-${{ matrix.image }}
+
+  summary:
+    name: Release Summary
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Write deployment summary
+        env:
+          IMAGE_PREFIX: ${{ needs.prepare.outputs.image_prefix }}
+          PRIMARY_TAG: ${{ needs.prepare.outputs.primary_tag }}
+          SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
+          PUSH_LATEST: ${{ needs.prepare.outputs.push_latest }}
+        run: |
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ## AquaCare GHCR Release: \`${PRIMARY_TAG}\`
+
+          Đã build và đẩy thành công toàn bộ **10 Docker images** (\`linux/amd64\`) lên **GitHub Container Registry**:
+
+          - Registry: \`${IMAGE_PREFIX}\`
+          - Primary tag: \`${PRIMARY_TAG}\`
+          - Immutable SHA tag: \`${SHA_TAG}\`
+          - Updated \`latest\`: \`${PUSH_LATEST}\`
+
+          ### Lệnh pull & cập nhật trực tiếp trên VPS (không build trên server)
+
+          \`\`\`bash
+          cd /opt/aquacare
+          sudo bash deploy/vps/scripts/deploy.sh --update --tag ${PRIMARY_TAG}
+          \`\`\`
+          EOF
