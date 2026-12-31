@@ -16,6 +16,10 @@ public record DeviceRuntimeState(
     int desiredAdcMask,
     MaskSyncStatus maskSyncStatus,
     Instant maskUpdatedAt,
+    Instant phMaskUpdatedAt,
+    Instant tdsMaskUpdatedAt,
+    Instant tempMaskUpdatedAt,
+    Instant levelMaskUpdatedAt,
     int relayBitmap,
     String currentFwVersion,
     Long lastUptimeSec,
@@ -41,6 +45,19 @@ public record DeviceRuntimeState(
 
   public boolean isRelayOn(RelayCode relay) {
     return relay.isOn(relayBitmap);
+  }
+
+  public Instant channelMaskUpdatedAt(SensorChannel channel) {
+    return switch (channel) {
+      case PH -> phMaskUpdatedAt;
+      case TDS -> tdsMaskUpdatedAt;
+      case TEMP -> tempMaskUpdatedAt;
+      case LEVEL -> levelMaskUpdatedAt;
+    };
+  }
+
+  public boolean isChannelDesiredEnabled(SensorChannel channel) {
+    return (desiredAdcMask & channelBit(channel)) != 0;
   }
 
   public Map<String, Boolean> relaysMap() {

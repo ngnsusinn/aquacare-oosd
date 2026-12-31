@@ -2,6 +2,7 @@ package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.iotdevice.domain.DeviceRuntimeState;
 import com.aquacare.iotdevice.domain.MaskSyncStatus;
+import com.aquacare.iotdevice.domain.SensorChannel;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -25,8 +26,9 @@ public class DeviceRuntimeStateRepository {
 
   private static final String COLUMNS =
       "device_mac, logical_pond_id, active_adc_mask, desired_adc_mask, mask_sync_status, "
-          + "mask_updated_at, relay_bitmap, current_fw_version, last_uptime_sec, last_rssi, "
-          + "is_online, last_heartbeat_at, offline_notified_at, status_changed_at, "
+          + "mask_updated_at, ph_mask_updated_at, tds_mask_updated_at, temp_mask_updated_at, "
+          + "level_mask_updated_at, relay_bitmap, current_fw_version, last_uptime_sec, "
+          + "last_rssi, is_online, last_heartbeat_at, offline_notified_at, status_changed_at, "
           + "binding_updated_at, created_at, updated_at";
 
   private static final RowMapper<DeviceRuntimeState> ROW_MAPPER =
@@ -142,6 +144,10 @@ public class DeviceRuntimeStateRepository {
                 + "    desired_adc_mask = ?, "
                 + "    mask_sync_status = ?, "
                 + "    mask_updated_at = NULL, "
+                + "    ph_mask_updated_at = NULL, "
+                + "    tds_mask_updated_at = NULL, "
+                + "    temp_mask_updated_at = NULL, "
+                + "    level_mask_updated_at = NULL, "
                 + "    updated_at = ? "
                 + "WHERE device_mac = ? RETURNING "
                 + COLUMNS,
@@ -175,6 +181,10 @@ public class DeviceRuntimeStateRepository {
                 + "    last_rssi = ?, "
                 + "    relay_bitmap = COALESCE(?, relay_bitmap), "
                 + "    active_adc_mask = COALESCE(?, active_adc_mask), "
+                + "    mask_sync_status = CASE "
+                + "      WHEN COALESCE(?, active_adc_mask) <> desired_adc_mask THEN 'PENDING_SYNC' "
+                + "      ELSE mask_sync_status "
+                + "    END, "
                 + "    is_online = TRUE, "
                 + "    last_heartbeat_at = ?, "
                 + "    offline_notified_at = NULL, "
@@ -187,6 +197,7 @@ public class DeviceRuntimeStateRepository {
             uptimeSec,
             new SqlParameterValue(Types.INTEGER, rssi),
             new SqlParameterValue(Types.SMALLINT, relayBitmap),
+            new SqlParameterValue(Types.SMALLINT, adcMask),
             new SqlParameterValue(Types.SMALLINT, adcMask),
             new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(receivedAt)),
             new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(statusChangedAt)),
@@ -218,21 +229,30 @@ public class DeviceRuntimeStateRepository {
 
   public DeviceRuntimeState updateDesiredMask(
       String compactMac,
+      SensorChannel channel,
       int desiredAdcMask,
       MaskSyncStatus syncStatus,
       Instant maskUpdatedAt,
       Instant updatedAt) {
+    String channelColumn = channelTimestampColumn(channel);
+    OffsetDateTime maskTs = toUtc(maskUpdatedAt);
     List<DeviceRuntimeState> rows =
         jdbc.query(
             "UPDATE iot_device_schema.device_runtime_states "
-                + "SET desired_adc_mask = ?, mask_sync_status = ?, mask_updated_at = ?, "
+                + "SET desired_adc_mask = ?, mask_sync_status = ?, "
+                + "    mask_updated_at = GREATEST(COALESCE(mask_updated_at, ?), ?), "
+                + "    "
+                + channelColumn
+                + " = ?, "
                 + "    updated_at = ? "
                 + "WHERE device_mac = ? RETURNING "
                 + COLUMNS,
             ROW_MAPPER,
             desiredAdcMask,
             syncStatus.name(),
-            new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(maskUpdatedAt)),
+            new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, maskTs),
+            new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, maskTs),
+            new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, maskTs),
             new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(updatedAt)),
             compactMac);
     if (rows.isEmpty()) {
@@ -298,6 +318,10 @@ public class DeviceRuntimeStateRepository {
         rs.getInt("desired_adc_mask"),
         syncStatus,
         toInstant(rs.getObject("mask_updated_at", OffsetDateTime.class)),
+        toInstant(rs.getObject("ph_mask_updated_at", OffsetDateTime.class)),
+        toInstant(rs.getObject("tds_mask_updated_at", OffsetDateTime.class)),
+        toInstant(rs.getObject("temp_mask_updated_at", OffsetDateTime.class)),
+        toInstant(rs.getObject("level_mask_updated_at", OffsetDateTime.class)),
         rs.getInt("relay_bitmap"),
         rs.getString("current_fw_version"),
         uptime,
@@ -309,6 +333,15 @@ public class DeviceRuntimeStateRepository {
         toInstant(rs.getObject("binding_updated_at", OffsetDateTime.class)),
         toInstant(rs.getObject("created_at", OffsetDateTime.class)),
         toInstant(rs.getObject("updated_at", OffsetDateTime.class)));
+  }
+
+  private static String channelTimestampColumn(SensorChannel channel) {
+    return switch (channel) {
+      case PH -> "ph_mask_updated_at";
+      case TDS -> "tds_mask_updated_at";
+      case TEMP -> "temp_mask_updated_at";
+      case LEVEL -> "level_mask_updated_at";
+    };
   }
 
   private static OffsetDateTime toUtc(Instant instant) {

@@ -3,9 +3,13 @@
 -- Refs: SRS FR-DEV-001, FR-POND-003, NFR-PERF-001, contracts/asyncapi.yaml v0.2.3
 
 ALTER TABLE iot_device_schema.device_runtime_states
-    ADD COLUMN IF NOT EXISTS desired_adc_mask SMALLINT NOT NULL DEFAULT 15,
-    ADD COLUMN IF NOT EXISTS mask_sync_status VARCHAR(16) NOT NULL DEFAULT 'SYNCED',
-    ADD COLUMN IF NOT EXISTS mask_updated_at  TIMESTAMPTZ NULL;
+    ADD COLUMN IF NOT EXISTS desired_adc_mask      SMALLINT NOT NULL DEFAULT 15,
+    ADD COLUMN IF NOT EXISTS mask_sync_status      VARCHAR(16) NOT NULL DEFAULT 'SYNCED',
+    ADD COLUMN IF NOT EXISTS mask_updated_at       TIMESTAMPTZ NULL,
+    ADD COLUMN IF NOT EXISTS ph_mask_updated_at    TIMESTAMPTZ NULL,
+    ADD COLUMN IF NOT EXISTS tds_mask_updated_at   TIMESTAMPTZ NULL,
+    ADD COLUMN IF NOT EXISTS temp_mask_updated_at  TIMESTAMPTZ NULL,
+    ADD COLUMN IF NOT EXISTS level_mask_updated_at TIMESTAMPTZ NULL;
 
 ALTER TABLE iot_device_schema.device_runtime_states
     DROP CONSTRAINT IF EXISTS chk_device_runtime_states_desired_adc_mask,

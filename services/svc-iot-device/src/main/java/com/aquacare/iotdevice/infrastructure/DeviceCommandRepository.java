@@ -141,6 +141,43 @@ public class DeviceCommandRepository {
     return count != null && count > 0;
   }
 
+  /**
+   * Kiểm tra đã có lệnh mới hơn cùng loại (và cùng {@code relay_code} nếu là {@code RELAY}) được
+   * tạo sau hoặc cùng thời điểm {@code createdAt} của lệnh {@code excludeCommandId} hay chưa.
+   */
+  public boolean existsNewerCommand(
+      String compactMac,
+      DeviceCommandType commandType,
+      RelayCode relayCode,
+      Instant createdAt,
+      String excludeCommandId) {
+    String sql =
+        commandType == DeviceCommandType.RELAY
+            ? "SELECT COUNT(*) FROM iot_device_schema.device_commands "
+                + "WHERE device_mac = ? AND command_type = 'RELAY' AND relay_code = ? "
+                + "AND command_id <> ? AND created_at >= ?"
+            : "SELECT COUNT(*) FROM iot_device_schema.device_commands "
+                + "WHERE device_mac = ? AND command_type = ? "
+                + "AND command_id <> ? AND created_at >= ?";
+    Integer count =
+        commandType == DeviceCommandType.RELAY
+            ? jdbc.queryForObject(
+                sql,
+                Integer.class,
+                compactMac,
+                relayCode.name(),
+                excludeCommandId,
+                new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(createdAt)))
+            : jdbc.queryForObject(
+                sql,
+                Integer.class,
+                compactMac,
+                commandType.name(),
+                excludeCommandId,
+                new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(createdAt)));
+    return count != null && count > 0;
+  }
+
   public DeviceCommand completeCommand(
       String commandId, CommandStatus status, String detail, Instant completedAt) {
     List<DeviceCommand> rows =

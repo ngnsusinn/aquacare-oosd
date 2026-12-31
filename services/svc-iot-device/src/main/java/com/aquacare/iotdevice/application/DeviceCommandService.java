@@ -6,9 +6,11 @@ import com.aquacare.iotdevice.domain.AckPayload;
 import com.aquacare.iotdevice.domain.CommandStatus;
 import com.aquacare.iotdevice.domain.DeviceCommand;
 import com.aquacare.iotdevice.domain.DeviceCommandType;
+import com.aquacare.iotdevice.domain.DeviceMac;
 import com.aquacare.iotdevice.domain.DeviceRuntimeState;
 import com.aquacare.iotdevice.domain.MaskSyncStatus;
 import com.aquacare.iotdevice.domain.RelayCode;
+import com.aquacare.iotdevice.domain.SensorChannel;
 import com.aquacare.iotdevice.domain.SensorMaskChangedEvent;
 import com.aquacare.iotdevice.infrastructure.DeviceCommandRepository;
 import com.aquacare.iotdevice.infrastructure.DeviceOutboxPublisher;
@@ -16,7 +18,9 @@ import com.aquacare.iotdevice.infrastructure.DeviceRuntimeStateRepository;
 import com.aquacare.iotdevice.infrastructure.MqttCommandPublisher;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -75,7 +79,10 @@ public class DeviceCommandService {
       DeviceCommand command, DeviceRuntimeState runtimeState, boolean shouldPublish) {}
 
   private record AckOutcome(
-      DeviceCommand command, DeviceRuntimeState runtimeState, boolean broadcast) {}
+      DeviceCommand command,
+      DeviceRuntimeState runtimeState,
+      boolean broadcastCommandResult,
+      boolean broadcastDeviceStatus) {}
 
   /**
    * Gửi lệnh bật/tắt rơ-le thủ công ({@code PUMP}/{@code AERATOR}). Lưu lệnh {@code PENDING} và
@@ -256,11 +263,14 @@ public class DeviceCommandService {
       return null;
     }
 
-    if (state.maskUpdatedAt() != null && event.occurredAt().isBefore(state.maskUpdatedAt())) {
+    Instant occurredAt = event.occurredAt().truncatedTo(ChronoUnit.MICROS);
+    Instant channelMaskUpdatedAt = state.channelMaskUpdatedAt(event.channel());
+    if (channelMaskUpdatedAt != null && occurredAt.isBefore(channelMaskUpdatedAt)) {
       commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
       commandRepository.deletePendingMaskEvent(event.eventId());
       LOG.info(
-          "Bỏ SensorMaskChanged cũ hơn mốc hiện tại eventId={} mac={}",
+          "Bỏ SensorMaskChanged cũ hơn mốc hiện tại của kênh {} eventId={} mac={}",
+          event.channel(),
           event.eventId(),
           event.deviceMac().colonSeparated());
       return null;
@@ -271,7 +281,12 @@ public class DeviceCommandService {
             state.desiredAdcMask(), event.channel(), event.samplingEnabled());
     DeviceRuntimeState updated =
         stateRepository.updateDesiredMask(
-            compactMac, nextMask, MaskSyncStatus.PENDING_SYNC, event.occurredAt(), now);
+            compactMac,
+            event.channel(),
+            nextMask,
+            MaskSyncStatus.PENDING_SYNC,
+            occurredAt,
+            now);
 
     if (!updated.online()) {
       commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
@@ -351,7 +366,9 @@ public class DeviceCommandService {
         commandRepository.deletePendingMaskEvent(evt.eventId());
         continue;
       }
-      if (current.maskUpdatedAt() != null && evt.occurredAt().isBefore(current.maskUpdatedAt())) {
+      Instant evtOccurredAt = evt.occurredAt().truncatedTo(ChronoUnit.MICROS);
+      Instant channelUpdatedAt = current.channelMaskUpdatedAt(evt.channel());
+      if (channelUpdatedAt != null && evtOccurredAt.isBefore(channelUpdatedAt)) {
         commandRepository.markMaskEventProcessedIfNew(evt.eventId(), evt.eventType(), now);
         commandRepository.deletePendingMaskEvent(evt.eventId());
         continue;
@@ -361,7 +378,12 @@ public class DeviceCommandService {
               current.desiredAdcMask(), evt.channel(), evt.samplingEnabled());
       current =
           stateRepository.updateDesiredMask(
-              compactMac, nextMask, MaskSyncStatus.PENDING_SYNC, evt.occurredAt(), now);
+              compactMac,
+              evt.channel(),
+              nextMask,
+              MaskSyncStatus.PENDING_SYNC,
+              evtOccurredAt,
+              now);
       commandRepository.markMaskEventProcessedIfNew(evt.eventId(), evt.eventType(), now);
       commandRepository.deletePendingMaskEvent(evt.eventId());
       appliedCount++;
@@ -378,6 +400,42 @@ public class DeviceCommandService {
           current.maskSyncStatus());
     }
     return current;
+  }
+
+  /**
+   * Bảo toàn các trạng thái mặt nạ kênh mới hơn thời điểm {@code unboundAt} vào {@code
+   * pending_mask_events} trước khi {@code handleMacUnbound} đặt lại mặt nạ về 15 (xử lý trường hợp
+   * {@code SensorMaskChanged} của lần gắn mới đến trước {@code MacUnbound} của lần gỡ cũ trên ba
+   * queue riêng).
+   */
+  public void preserveNewerChannelMasksBeforeUnbindTx(
+      DeviceRuntimeState state, UUID pondId, Instant unboundAt, Instant now) {
+    DeviceMac mac = DeviceMac.parseCompactFormat(state.deviceMac());
+    for (SensorChannel channel : SensorChannel.values()) {
+      Instant channelUpdatedAt = state.channelMaskUpdatedAt(channel);
+      if (channelUpdatedAt != null && channelUpdatedAt.isAfter(unboundAt)) {
+        UUID syntheticId = UUID.randomUUID();
+        SensorMaskChangedEvent preserved =
+            new SensorMaskChangedEvent(
+                syntheticId,
+                SensorMaskChangedEvent.EVENT_TYPE,
+                channelUpdatedAt.truncatedTo(ChronoUnit.MICROS),
+                CorrelationIdContext.current().orElse(syntheticId.toString()),
+                pondId,
+                mac,
+                channel,
+                state.isChannelDesiredEnabled(channel));
+        commandRepository.savePendingMaskEvent(preserved, now);
+        LOG.info(
+            "Bảo toàn mặt nạ kênh {} (samplingEnabled={}, occurredAt={}) mới hơn MacUnbound ({})"
+                + " cho MAC {} vào pending_mask_events",
+            channel,
+            preserved.samplingEnabled(),
+            channelUpdatedAt,
+            unboundAt,
+            state.colonMac());
+      }
+    }
   }
 
   /**
@@ -490,15 +548,17 @@ public class DeviceCommandService {
    */
   public void handleAck(String compactMac, AckPayload ack) {
     AckOutcome outcome = transactionTemplate.execute(status -> handleAckTx(compactMac, ack));
-    if (outcome == null || !outcome.broadcast()) {
+    if (outcome == null) {
       return;
     }
     DeviceRuntimeState state = outcome.runtimeState();
     DeviceCommand command = outcome.command();
     Instant now = command.completedAt() != null ? command.completedAt() : clock.instant();
-    liveHub.publishCommandResult(
-        command.logicalPondId(), CommandResultEvent.from(command, state, now));
-    if (state.logicalPondId() != null) {
+    if (outcome.broadcastCommandResult()) {
+      liveHub.publishCommandResult(
+          command.logicalPondId(), CommandResultEvent.from(command, state, now));
+    }
+    if (outcome.broadcastDeviceStatus() && state.logicalPondId() != null) {
       liveHub.publishDeviceStatus(state.logicalPondId(), DeviceStatusSnapshot.from(state));
     }
   }
@@ -519,9 +579,35 @@ public class DeviceCommandService {
       return null;
     }
     DeviceCommand command = cmdOpt.get();
+    Instant now = clock.instant();
+
+    if (command.status() == CommandStatus.TIMEOUT) {
+      if (canReconcileLateAck(compactMac, state, command, ack)) {
+        DeviceRuntimeState reconciled =
+            reconcileConfirmedStateTx(compactMac, state, command, ack, now);
+        LOG.info(
+            "Đối soát ACK đến muộn sau TIMEOUT cho commandId={} cmd={} mac={} relayBitmap={}"
+                + " activeAdcMask={}",
+            command.commandId(),
+            command.commandType(),
+            reconciled.colonMac(),
+            reconciled.relayBitmap(),
+            reconciled.activeAdcMask());
+        return new AckOutcome(command, reconciled, false, true);
+      }
+      LOG.info(
+          "Bỏ ACK đến muộn sau TIMEOUT (đã có lệnh mới hơn hoặc khác trạng thái) commandId={}"
+              + " ackStatus={} mac={}",
+          command.commandId(),
+          ack.status(),
+          state.colonMac());
+      return null;
+    }
+
     if (command.status().isTerminal()) {
       LOG.info(
-          "Bỏ ACK đến trễ hoặc của lệnh cũ commandId={} statusHienTai={} ackStatus={} mac={}",
+          "Bỏ ACK của lệnh đã kết thúc/bị thay thế commandId={} statusHienTai={} ackStatus={}"
+              + " mac={}",
           command.commandId(),
           command.status(),
           ack.status(),
@@ -529,41 +615,28 @@ public class DeviceCommandService {
       return null;
     }
 
-    Instant now = clock.instant();
     if (now.isAfter(command.expiresAt())) {
+      DeviceRuntimeState updatedState = state;
+      if (canReconcileLateAck(compactMac, state, command, ack)) {
+        updatedState = reconcileConfirmedStateTx(compactMac, state, command, ack, now);
+      }
       DeviceCommand timedOut =
           commandRepository.completeCommand(
               command.commandId(), CommandStatus.TIMEOUT, TIMEOUT_DETAIL, now);
       LOG.warn(
-          "Bỏ ACK đến trễ quá hạn 3s cho commandId={} (expiresAt={}, receivedAt={})",
+          "ACK đến trễ quá hạn 3s cho commandId={} (expiresAt={}, receivedAt={}); báo TIMEOUT và"
+              + " đồng bộ trạng thái thực tế relayBitmap={} activeAdcMask={}",
           command.commandId(),
           command.expiresAt(),
-          now);
-      return new AckOutcome(timedOut, state, true);
+          now,
+          updatedState.relayBitmap(),
+          updatedState.activeAdcMask());
+      return new AckOutcome(timedOut, updatedState, true, true);
     }
 
     DeviceRuntimeState updatedState = state;
     if (ack.status() == CommandStatus.APPLIED || ack.status() == CommandStatus.DUPLICATE) {
-      if (command.commandType() == DeviceCommandType.RELAY) {
-        int nextBitmap =
-            ack.relayBitmap() != null
-                ? ack.relayBitmap()
-                : command.relayCode().applyTo(state.relayBitmap(), command.desiredOn());
-        updatedState = stateRepository.updateRelayBitmap(compactMac, nextBitmap, now);
-      } else if (command.commandType() == DeviceCommandType.SET_MASK) {
-        int confirmedMask =
-            ack.adcMask() != null ? ack.adcMask() : command.desiredMask();
-        MaskSyncStatus nextSyncStatus =
-            confirmedMask == state.desiredAdcMask()
-                ? MaskSyncStatus.SYNCED
-                : MaskSyncStatus.PENDING_SYNC;
-        updatedState =
-            stateRepository.applyConfirmedMask(compactMac, confirmedMask, nextSyncStatus, now);
-        if (updatedState.logicalPondId() != null) {
-          outboxPublisher.appendSensorMaskApplied(
-              updatedState, command.commandId(), confirmedMask, now);
-        }
-      }
+      updatedState = reconcileConfirmedStateTx(compactMac, state, command, ack, now);
     }
 
     DeviceCommand completed =
@@ -576,7 +649,52 @@ public class DeviceCommandService {
         updatedState.colonMac(),
         updatedState.relayBitmap(),
         updatedState.activeAdcMask());
-    return new AckOutcome(completed, updatedState, true);
+    return new AckOutcome(completed, updatedState, true, true);
+  }
+
+  private boolean canReconcileLateAck(
+      String compactMac, DeviceRuntimeState state, DeviceCommand command, AckPayload ack) {
+    if (ack.status() != CommandStatus.APPLIED && ack.status() != CommandStatus.DUPLICATE) {
+      return false;
+    }
+    if (!Objects.equals(command.logicalPondId(), state.logicalPondId())) {
+      return false;
+    }
+    return !commandRepository.existsNewerCommand(
+        compactMac,
+        command.commandType(),
+        command.relayCode(),
+        command.createdAt(),
+        command.commandId());
+  }
+
+  private DeviceRuntimeState reconcileConfirmedStateTx(
+      String compactMac,
+      DeviceRuntimeState state,
+      DeviceCommand command,
+      AckPayload ack,
+      Instant now) {
+    if (command.commandType() == DeviceCommandType.RELAY) {
+      int nextBitmap =
+          ack.relayBitmap() != null
+              ? ack.relayBitmap()
+              : command.relayCode().applyTo(state.relayBitmap(), command.desiredOn());
+      return stateRepository.updateRelayBitmap(compactMac, nextBitmap, now);
+    }
+    if (command.commandType() == DeviceCommandType.SET_MASK) {
+      int confirmedMask = ack.adcMask() != null ? ack.adcMask() : command.desiredMask();
+      MaskSyncStatus nextSyncStatus =
+          confirmedMask == state.desiredAdcMask()
+              ? MaskSyncStatus.SYNCED
+              : MaskSyncStatus.PENDING_SYNC;
+      DeviceRuntimeState updated =
+          stateRepository.applyConfirmedMask(compactMac, confirmedMask, nextSyncStatus, now);
+      if (updated.logicalPondId() != null) {
+        outboxPublisher.appendSensorMaskApplied(updated, command.commandId(), confirmedMask, now);
+      }
+      return updated;
+    }
+    return state;
   }
 
   /**
@@ -595,7 +713,7 @@ public class DeviceCommandService {
                       cmd -> {
                         DeviceRuntimeState state =
                             stateRepository.findByMac(cmd.deviceMac()).orElse(null);
-                        return state == null ? null : new AckOutcome(cmd, state, true);
+                        return state == null ? null : new AckOutcome(cmd, state, true, true);
                       })
                   .filter(item -> item != null)
                   .toList();

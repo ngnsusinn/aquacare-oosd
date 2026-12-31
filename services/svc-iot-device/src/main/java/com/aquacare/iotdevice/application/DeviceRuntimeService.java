@@ -235,6 +235,8 @@ public class DeviceRuntimeService {
       return;
     }
 
+    deviceCommandService.preserveNewerChannelMasksBeforeUnbindTx(
+        existing, event.pondId(), event.occurredAt(), now);
     stateRepository.updateBindingResettingMask(
         targetMac,
         null,
