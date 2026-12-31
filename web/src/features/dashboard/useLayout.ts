@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { REST_API_BASE_URL } from '../../api/gateway';
-import type { Pond } from '../../api/generated';
+import type { Pond, WidgetCard } from '../../api/generated';
 import { dashboardDetails, dashboardOwner, saveDashboard, status } from '../access/session';
 import type { Pond as Summary } from '../access/model';
 import { display, equal, type Card } from './layout';
 
-type Draft = { base: Card[]; cards: Card[] };
+type Draft<T extends WidgetCard = WidgetCard> = { base: WidgetCard[]; cards: T[] };
 type Phase = 'loading' | 'ready' | 'saving' | 'pending' | 'conflict' | 'error';
 const keyFor = (id: string) => 'aquacare.layout.v1:' + REST_API_BASE_URL + ':' + dashboardOwner() + ':' + id;
 
@@ -68,7 +68,7 @@ export function useLayout(summary: Summary) {
   const key = keyFor(id);
   const [pond, setPond] = useState<Pond>();
   const [phase, setPhase] = useState<Phase>('loading');
-  const [edit, setEdit] = useState<Draft>();
+  const [edit, setEdit] = useState<Draft<Card>>();
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState<Draft>();
   const [changed, setChanged] = useState(false);

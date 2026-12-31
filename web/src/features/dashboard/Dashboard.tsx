@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { createPortal } from 'react-dom';
 import { usePondLive } from '../pond/usePondPh';
 import type { Pond } from '../access/model';
-import { code, defaults, extent, projectGrid, equal, featured, isSensor, hasSpotlight, keyOf, pack, pin, place, resize, stretch, sizes, title, type Card } from './layout';
+import { code, defaults, extent, projectGrid, equal, featured, isSensor, hasSpotlight, keyOf, pack, pin, place, removeCard, resize, stretch, sizes, title, type Card } from './layout';
 import { useLayout } from './useLayout';
 import { useGridDrag } from './useGridDrag';
 import Tile from './Tile';
@@ -80,8 +80,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   }
   function remove() {
     if (cards.length <= 1) return;
-    const all = featured(selected) ? pin(cards,selected,columns) : cards;
-    const next = pack(all.filter(c => keyOf(c) !== keyOf(selected)),columns);
+    const next = removeCard(cards,selected,columns);
     commit(next,keyOf(next[0]));
     setAnnouncement('Đã gỡ thẻ ' + title(selected));
   }
@@ -100,7 +99,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const extras = <div className="db-actions db-extra">
     {!equal(cards,pack(cards,columns)) && <button className="btn" disabled={saving}
       onClick={() => commit(pack(cards,columns))}>Xếp gọn</button>}
-    <button className="btn" disabled={saving} onClick={() => commit(pack(defaults,compact ? 2 : 4),'PH')}>Về mặc định</button>
+    <button className="btn" disabled={saving} onClick={() => commit(pack(defaults,compact ? 2 : 4),keyOf(defaults[0]))}>Về mặc định</button>
   </div>;
   const motionLabel = paused ? 'Bật chuyển động' : 'Tạm dừng chuyển động';
   return <section className="db" data-still={paused || editing} ref={grid} aria-label="Bảng điều khiển">

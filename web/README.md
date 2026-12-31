@@ -80,7 +80,7 @@ Phạm vi gồm UI-001 và UI-002 theo FR-AUTH-001 và FR-POND-001. Cổng quả
 
 UI-001 dùng dịch vụ danh tính qua Kong. Trình duyệt giữ access token trong bộ nhớ và refresh token trong `sessionStorage` theo tab. Ứng dụng làm mới phiên trước khi access token hết hạn và khi tải lại trang. Nếu phiên hết hạn, người dùng được đưa về `/login`. Dịch vụ phía máy chủ phải kiểm tra vai trò và quyền sở hữu ao.
 
-UI-002 dành cho người nuôi. Tại `/farmer`, chọn **Tạo ao**, nhập tên, mô hình nuôi và địa chỉ MAC của bo. Chọn một ao để sửa hồ sơ, gỡ hoặc gắn bo. Trên điện thoại, vuốt ngang thanh tên ao để chọn ao khác. Danh sách hiển thị **Chưa gắn bo** cho ao chưa có thiết bị và **Chưa rõ** khi chưa nhận được trạng thái hợp lệ.
+UI-002 dành cho người nuôi. Tại `/farmer`, chọn **Tạo ao**, nhập tên, mô hình nuôi và địa chỉ MAC của bo. Chọn một ao để sửa hồ sơ, gỡ hoặc gắn bo. Trên điện thoại, chạm tên ao hiện tại để mở danh sách rồi chọn ao khác. Danh sách hiển thị **Chưa gắn bo** cho ao chưa có thiết bị và **Chưa rõ** khi chưa nhận được trạng thái hợp lệ.
 
 Khi gỡ bo, web gửi MAC đã xác nhận qua `DELETE /ponds/{pondId}/mac/{expectedMac}`. Cần triển khai phiên bản `svc-pond-config` hỗ trợ endpoint này trước hoặc cùng lúc với web. Nếu liên kết thay đổi (409), web tải lại hồ sơ và yêu cầu xác nhận lại. Web không tự chuyển sang lệnh gỡ chỉ có mã ao.
 
@@ -91,7 +91,7 @@ Khi nhập MAC, dùng 12 ký tự hệ thập lục phân, có thể phân cách
 Tại `/farmer`, người nuôi theo dõi pH, nhiệt độ (°C), tổng chất rắn hòa tan (TDS, ppm) và mực nước (%) của ao đang chọn. Thẻ **Kết nối** hiển thị trạng thái bo. Công tắc **Máy bơm** và **Sục khí** chưa gửi lệnh điều khiển. Gỡ thẻ chỉ thay đổi bố cục, cảm biến vẫn lấy mẫu.
 
 - Dashboard dùng xanh navy và trắng. Mũi tên chỉ hướng vượt ngưỡng. Viền đứt kèm dấu chấm than báo lỗi đầu dò.
-- Chọn ao ở thanh trên. Khi có nhiều ao, cuộn thanh theo chiều ngang.
+- Trên điện thoại và máy tính bảng, chạm tên ao hiện tại rồi chọn ao trong danh sách. Chỉ màn hình rộng từ 1024 px mới có thanh tên ao cuộn ngang khi thiếu chỗ. Có thể mở **Tất cả ao** để chuyển ao. Từ 5 ao, danh sách hỗ trợ tìm theo tên và lọc theo trạng thái.
 - Chọn **Tùy chỉnh** rồi chạm vào một thẻ. Kéo cạnh phải để đổi chiều rộng, cạnh dưới để đổi chiều cao hoặc góc dưới bên phải để đổi cả hai. Thẻ ghim cần được bỏ ghim trước khi kéo. Dùng **Nhỏ**, **Rộng** hoặc **Lớn** để đổi kích thước. Chọn **Gỡ thẻ** để bỏ thẻ khỏi bố cục. Khi còn thẻ chưa hiển thị, nút **Thêm thẻ** mở danh sách để thêm lại.
 - Trên máy tính, kéo trực tiếp thẻ. Trên điện thoại, kéo tay nắm sáu chấm và vuốt thân thẻ để cuộn trang. Cũng có thể chọn thẻ, nhấn **Đổi chỗ** rồi chạm thẻ đích, hoặc dùng các phím mũi tên trên thẻ được chọn.
 - **Ghim** đưa một cảm biến lên đầu và đặt các cảm biến khác cạnh nó, hoặc bên dưới trên màn hình hẹp. Chọn **Bỏ ghim** để thu các cảm biến về cỡ nhỏ. Bấm **Hoàn tác** để trở về bố cục ngay trước thao tác. Thẻ ghim giữ vị trí đến khi bỏ ghim, chọn cỡ mới, gỡ thẻ hoặc ghim cảm biến khác.
@@ -186,6 +186,8 @@ npm audit --omit=dev
 ```
 
 ### Kiểm thử bảng điều khiển
+
+Trong thư mục `web`, chạy `node --test scripts/dashboard-layout.test.mjs` để kiểm tra thao tác trên các thẻ trùng mã và thiếu `id`.
 
 Để kiểm tra với dịch vụ thật, dùng tài khoản người nuôi và bo hoặc simulator có MAC đã gắn với ao.
 

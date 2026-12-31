@@ -1,7 +1,10 @@
 import type { WidgetCard } from '../../api/generated';
 import { channels } from '../pond/telemetry';
 
-export type Card = WidgetCard;
+// Object spread preserves this key through moves, resizing and undo.
+// JSON skips symbols, so neither the API nor offline drafts receive a synthetic id.
+const viewKey = Symbol('dashboardCard');
+export type Card = WidgetCard & { [viewKey]: string };
 // WidgetCard persists widgetType as a string. A position, including (0,0),
 // never identifies a pin. Keep the sensor targetCode and UUID unchanged.
 const pinnedType = 'PINNED_SENSOR';
@@ -14,7 +17,7 @@ export const labels: Record<string, string> = {
 export const code = (card: Card) => card.targetCode || card.widgetType;
 export const title = (card: Card) => labels[code(card)] ?? code(card);
 
-export const keyOf = (c: Card) => c.id ?? code(c);
+export const keyOf = (c: Card) => c[viewKey];
 export const sizes = [
   { label: 'Nhỏ', w: 1, h: 1 },
   { label: 'Rộng', w: 2, h: 1 },
@@ -46,11 +49,15 @@ export function pack(cards: Card[], columns = 4) {
 
 export const defaults = pack([...channels, 'CONNECTION', 'PUMP', 'AERATOR'].map(key => ({
   widgetType: key === 'CONNECTION' ? key : ['PUMP','AERATOR'].includes(key) ? 'RELAY' : 'SENSOR',
-  targetCode: key, x: 0, y: 0, w: key === 'CONNECTION' ? 2 : 1, h: 1,
+  [viewKey]: 'default:' + key, targetCode: key, x: 0, y: 0, w: key === 'CONNECTION' ? 2 : 1, h: 1,
 })));
 
-export function display(cards: Card[]) {
-  return cards.length ? [...cards].sort(order) : defaults;
+export function display(cards: WidgetCard[]): Card[] {
+  if (!cards.length) return defaults;
+  // Assign once per loaded layout, before sorting. Never derive keys from live grid positions.
+  return cards.map((card, index) => ({
+    ...card, [viewKey]: card.id ? 'id:' + card.id : 'local:' + index,
+  })).sort(order);
 }
 
 export function extent(cards: Card[]) {
@@ -123,7 +130,13 @@ export function hasSpotlight(cards: Card[], columns: number) {
     c.x === (columns===2 ? 0 : 2) && c.y === (columns===2 ? 3+i : i));
 }
 
-export function equal(a: Card[], b: Card[]) {
+export function removeCard(cards: Card[], selected: Card, columns: number) {
+  if (cards.length <= 1) return cards;
+  const all = featured(selected) ? unpin(cards) : cards;
+  return pack(all.filter(c => keyOf(c) !== keyOf(selected)), columns);
+}
+
+export function equal(a: WidgetCard[], b: WidgetCard[]) {
   return a.length === b.length && a.every((c, i) => {
     const other = b[i];
     return c.id === other.id && c.widgetType === other.widgetType && c.targetCode === other.targetCode
