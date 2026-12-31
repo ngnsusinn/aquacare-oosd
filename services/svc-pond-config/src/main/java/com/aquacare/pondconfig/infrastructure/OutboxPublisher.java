@@ -235,12 +235,65 @@ public class OutboxPublisher {
   /** Appends {@code ThresholdUpdated} matching contracts/asyncapi.yaml inside the active TX. */
   public void appendThresholdUpdated(
       UUID pondId, SensorChannel channel, ThresholdRule rule, Instant now) {
+    appendThresholdSnapshot(pondId, channel, rule, now, now);
+    LOGGER.info(
+        "Threshold updated: pondId={} channel={} min={} max={} holdSeconds={}",
+        pondId,
+        channel,
+        rule.getMin(),
+        rule.getMax(),
+        rule.getHoldSeconds());
+    scheduleRelayAfterCommit();
+  }
+
+  /**
+   * Appends a {@code SensorMaskChanged} snapshot without creating user audit entries; caller must
+   * invoke {@link #triggerRelayAfterCommit()} once after batching snapshots.
+   */
+  public void appendSensorMaskSnapshot(
+      UUID pondId,
+      String mac,
+      SensorChannel channel,
+      boolean enabled,
+      Instant occurredAt,
+      Instant enqueueAt) {
+    String correlation = resolveCorrelationId();
+    UUID eventId = UUID.randomUUID();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("eventId", eventId.toString());
+    payload.put("eventType", "SensorMaskChanged");
+    payload.put("occurredAt", occurredAt.toString());
+    payload.put("correlationId", correlation);
+    payload.put("pondId", pondId.toString());
+    payload.put("deviceMac", mac);
+    payload.put("channel", channel.name());
+    payload.put("samplingEnabled", enabled);
+    saveOutboxRecord(
+        eventId,
+        pondId,
+        "SensorMaskChanged",
+        "pond.sensor-mask.changed",
+        correlation,
+        serializeJson(payload),
+        enqueueAt);
+  }
+
+  /**
+   * Appends a {@code ThresholdUpdated} snapshot using {@code occurredAt} in the payload and {@code
+   * enqueueAt} for outbox scheduling; caller must invoke {@link #triggerRelayAfterCommit()} once.
+   */
+  public void appendThresholdSnapshot(
+      UUID pondId,
+      SensorChannel channel,
+      ThresholdRule rule,
+      Instant occurredAt,
+      Instant enqueueAt) {
     String correlation = resolveCorrelationId();
     UUID eventId = UUID.randomUUID();
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("eventId", eventId.toString());
     payload.put("eventType", EVENT_THRESHOLD_UPDATED);
-    payload.put("occurredAt", now.toString());
+    payload.put("occurredAt", occurredAt.toString());
     payload.put("correlationId", correlation);
     payload.put("pondId", pondId.toString());
     payload.put("channel", channel.name());
@@ -254,14 +307,10 @@ public class OutboxPublisher {
         ROUTING_THRESHOLD_UPDATED,
         correlation,
         serializeJson(payload),
-        now);
-    LOGGER.info(
-        "Threshold updated: pondId={} channel={} min={} max={} holdSeconds={}",
-        pondId,
-        channel,
-        rule.getMin(),
-        rule.getMax(),
-        rule.getHoldSeconds());
+        enqueueAt);
+  }
+
+  public void triggerRelayAfterCommit() {
     scheduleRelayAfterCommit();
   }
 }
