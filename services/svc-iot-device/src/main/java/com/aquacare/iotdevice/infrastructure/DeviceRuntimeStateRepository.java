@@ -122,6 +122,42 @@ public class DeviceRuntimeStateRepository {
     return rows.getFirst();
   }
 
+  /**
+   * Cập nhật liên kết MAC sang ao mới (hoặc gỡ về {@code NULL}) đồng thời reset {@code
+   * desired_adc_mask}, {@code mask_sync_status} và {@code mask_updated_at = NULL} để không mang
+   * mặt nạ hay trạng thái đồng bộ của ao cũ sang ao mới (FR-POND-003, OOP-41).
+   */
+  public DeviceRuntimeState updateBindingResettingMask(
+      String compactMac,
+      UUID logicalPondId,
+      Instant bindingUpdatedAt,
+      int desiredAdcMask,
+      MaskSyncStatus maskSyncStatus,
+      Instant updatedAt) {
+    List<DeviceRuntimeState> rows =
+        jdbc.query(
+            "UPDATE iot_device_schema.device_runtime_states "
+                + "SET logical_pond_id = ?, "
+                + "    binding_updated_at = ?, "
+                + "    desired_adc_mask = ?, "
+                + "    mask_sync_status = ?, "
+                + "    mask_updated_at = NULL, "
+                + "    updated_at = ? "
+                + "WHERE device_mac = ? RETURNING "
+                + COLUMNS,
+            ROW_MAPPER,
+            new SqlParameterValue(Types.OTHER, logicalPondId),
+            new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(bindingUpdatedAt)),
+            desiredAdcMask,
+            maskSyncStatus.name(),
+            new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(updatedAt)),
+            compactMac);
+    if (rows.isEmpty()) {
+      throw new IllegalStateException("Không tìm thấy trạng thái thiết bị cho MAC " + compactMac);
+    }
+    return rows.getFirst();
+  }
+
   public DeviceRuntimeState updateHeartbeat(
       String compactMac,
       String fwVersion,

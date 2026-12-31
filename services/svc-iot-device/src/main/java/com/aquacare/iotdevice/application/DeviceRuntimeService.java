@@ -122,7 +122,16 @@ public class DeviceRuntimeService {
             event.eventId());
         return;
       }
-      stateRepository.updateBinding(otherHolder.deviceMac(), null, event.occurredAt(), now);
+      stateRepository.updateBindingResettingMask(
+          otherHolder.deviceMac(),
+          null,
+          event.occurredAt(),
+          DeviceRuntimeState.DEFAULT_ADC_MASK,
+          MaskSyncStatus.SYNCED,
+          now);
+      deviceCommandService.resetPendingCommandsForBindingChangeTx(otherHolder.deviceMac(), now);
+      deviceCommandService.discardObsoletePendingMasksOnUnboundTx(
+          otherHolder.deviceMac(), event.pondId(), event.occurredAt(), now);
     }
 
     UUID previousPondId = target.logicalPondId();
@@ -143,8 +152,22 @@ public class DeviceRuntimeService {
       return;
     }
 
+    // Khi gắn MAC sang ao mới, reset desired_adc_mask về mặc định 15 (đủ 4 kênh bật) và xóa
+    // mask_updated_at của ao cũ. Nếu mặt nạ vật lý active_adc_mask hiện khác 15 (do ao cũ từng tắt
+    // kênh), đặt PENDING_SYNC để tự gửi SET_MASK(15) bật lại đủ kênh cho ao mới (FR-POND-003).
+    MaskSyncStatus initialMaskSyncStatus =
+        target.activeAdcMask() == DeviceRuntimeState.DEFAULT_ADC_MASK
+            ? MaskSyncStatus.SYNCED
+            : MaskSyncStatus.PENDING_SYNC;
     DeviceRuntimeState updated =
-        stateRepository.updateBinding(targetMac, event.pondId(), event.occurredAt(), now);
+        stateRepository.updateBindingResettingMask(
+            targetMac,
+            event.pondId(),
+            event.occurredAt(),
+            DeviceRuntimeState.DEFAULT_ADC_MASK,
+            initialMaskSyncStatus,
+            now);
+    deviceCommandService.resetPendingCommandsForBindingChangeTx(targetMac, now);
     updated = deviceCommandService.applyPendingMasksOnMacBoundTx(updated, now);
 
     if (previousPondId != null) {
@@ -212,7 +235,14 @@ public class DeviceRuntimeService {
       return;
     }
 
-    stateRepository.updateBinding(targetMac, null, event.occurredAt(), now);
+    stateRepository.updateBindingResettingMask(
+        targetMac,
+        null,
+        event.occurredAt(),
+        DeviceRuntimeState.DEFAULT_ADC_MASK,
+        MaskSyncStatus.SYNCED,
+        now);
+    deviceCommandService.resetPendingCommandsForBindingChangeTx(targetMac, now);
     deviceCommandService.discardObsoletePendingMasksOnUnboundTx(
         targetMac, event.pondId(), event.occurredAt(), now);
     publishStatusAfterCommit(event.pondId(), DeviceStatusSnapshot.unbound(event.pondId(), now));

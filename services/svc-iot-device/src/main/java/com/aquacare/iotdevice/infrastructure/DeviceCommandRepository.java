@@ -118,6 +118,16 @@ public class DeviceCommandRepository {
         compactMac);
   }
 
+  public int supersedeAllPendingCommands(String compactMac, Instant now) {
+    return jdbc.update(
+        "UPDATE iot_device_schema.device_commands "
+            + "SET status = 'SUPERSEDED', detail = 'Bị hủy do đổi hoặc gỡ liên kết bo mạch', "
+            + "    completed_at = ? "
+            + "WHERE device_mac = ? AND status = 'PENDING'",
+        new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(now)),
+        compactMac);
+  }
+
   public boolean hasActivePendingMaskCommand(String compactMac, int desiredMask, Instant now) {
     Integer count =
         jdbc.queryForObject(

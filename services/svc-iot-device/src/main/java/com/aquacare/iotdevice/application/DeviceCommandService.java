@@ -309,6 +309,14 @@ public class DeviceCommandService {
   }
 
   /**
+   * Hủy (chuyển sang {@code SUPERSEDED}) mọi lệnh {@code PENDING} cũ của MAC khi bo bị gỡ hoặc đổi
+   * sang ao khác để ACK trễ của ao cũ không ghi đè trạng thái ao mới.
+   */
+  public void resetPendingCommandsForBindingChangeTx(String compactMac, Instant now) {
+    commandRepository.supersedeAllPendingCommands(compactMac, now);
+  }
+
+  /**
    * Xả toàn bộ {@code pending_mask_events} khớp {@code (device_mac, pond_id)} trong cùng giao dịch
    * {@code handleMacBound}, đồng thời loại bỏ các sự kiện chờ đã lỗi thời của ao cũ.
    */
