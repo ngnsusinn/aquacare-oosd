@@ -39,6 +39,8 @@ export * from './PostWarehouseOrdersScan200Response';
 export * from './PostWarehouseOrdersScanRequest';
 export * from './PutPondMacRequest';
 export * from './Registration';
+export * from './RelayCommandResponse';
+export * from './RelayCommandResponseRelays';
 export * from './RelaySchedule';
 export * from './RelaySchedules';
 export * from './SensorChannel';

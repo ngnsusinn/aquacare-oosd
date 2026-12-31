@@ -18,7 +18,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 /**
  * Ghi các sự kiện miền của {@code svc-iot-device} vào {@code iot_device_schema.outbox_events}
- * trong cùng giao dịch nghiệp vụ (Transactional Outbox, AsyncAPI 2.6, TON-01-03, OOP-42, OOP-43).
+ * trong cùng giao dịch nghiệp vụ (Transactional Outbox, AsyncAPI 2.6, TON-01-03, OOP-41, OOP-42, OOP-43).
  */
 @Component
 public class DeviceOutboxPublisher {
@@ -28,6 +28,8 @@ public class DeviceOutboxPublisher {
   public static final String AGGREGATE_TYPE_DEVICE = "DEVICE";
   public static final String ROUTING_DEVICE_OFFLINE = "device.offline";
   public static final String EVENT_DEVICE_OFFLINE = "DeviceOffline";
+  public static final String ROUTING_SENSOR_MASK_APPLIED = "device.sensor-mask.applied";
+  public static final String EVENT_SENSOR_MASK_APPLIED = "SensorMaskApplied";
 
   public static final String AGGREGATE_TYPE_TELEMETRY = "TELEMETRY";
   public static final String ROUTING_TELEMETRY_INGESTED = "device.telemetry.ingested";
@@ -65,6 +67,27 @@ public class DeviceOutboxPublisher {
         EVENT_DEVICE_OFFLINE,
         ROUTING_DEVICE_OFFLINE,
         occurredAt,
+        body);
+  }
+
+  /**
+   * Ghi sự kiện {@code SensorMaskApplied} ({@code device.sensor-mask.applied}) qua Outbox khi bo
+   * xác nhận ACK cho lệnh {@code SET_MASK} (OOP-41, contracts/asyncapi.yaml v0.2.2).
+   */
+  public UUID appendSensorMaskApplied(
+      DeviceRuntimeState state, String commandId, int adcMask, Instant appliedAt) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("pondId", state.logicalPondId().toString());
+    body.put("deviceMac", state.colonMac());
+    body.put("adcMask", adcMask);
+    body.put("commandId", commandId);
+    body.put("appliedAt", appliedAt.toString());
+    return appendEvent(
+        AGGREGATE_TYPE_DEVICE,
+        state.deviceMac(),
+        EVENT_SENSOR_MASK_APPLIED,
+        ROUTING_SENSOR_MASK_APPLIED,
+        appliedAt,
         body);
   }
 

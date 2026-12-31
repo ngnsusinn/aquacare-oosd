@@ -1,6 +1,7 @@
 package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
+import com.aquacare.iotdevice.application.DeviceCommandService;
 import com.aquacare.iotdevice.application.ThresholdEventService;
 import com.aquacare.iotdevice.domain.SensorMaskChangedEvent;
 import com.aquacare.iotdevice.domain.ThresholdUpdatedEvent;
@@ -20,7 +21,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * Consumer RabbitMQ nhận {@code pond.threshold.updated} và {@code pond.sensor-mask.changed} từ
- * {@code svc-pond-config} để đồng bộ {@code threshold_projection} (OOP-43).
+ * {@code svc-pond-config}. Queue {@code svc-iot-device.pond.sensor-mask.changed} dùng chung để đồng
+ * bộ {@code threshold_projection} (OOP-43) và gửi lệnh {@code SET_MASK} xuống bo mạch (OOP-41).
  */
 @Component
 public class ThresholdEventListener {
@@ -29,10 +31,15 @@ public class ThresholdEventListener {
 
   private final ObjectMapper json;
   private final ThresholdEventService thresholdEventService;
+  private final DeviceCommandService deviceCommandService;
 
-  public ThresholdEventListener(ObjectMapper json, ThresholdEventService thresholdEventService) {
+  public ThresholdEventListener(
+      ObjectMapper json,
+      ThresholdEventService thresholdEventService,
+      DeviceCommandService deviceCommandService) {
     this.json = json;
     this.thresholdEventService = thresholdEventService;
+    this.deviceCommandService = deviceCommandService;
   }
 
   @RabbitListener(queues = AmqpConfig.THRESHOLD_UPDATED_QUEUE)
@@ -52,7 +59,10 @@ public class ThresholdEventListener {
         SensorMaskChangedEvent.EVENT_TYPE,
         SensorMaskChangedEvent::from,
         SensorMaskChangedEvent::correlationId,
-        thresholdEventService::handleSensorMaskChanged);
+        event -> {
+          thresholdEventService.handleSensorMaskChanged(event);
+          deviceCommandService.handleSensorMaskChanged(event);
+        });
   }
 
   private <T> void handle(

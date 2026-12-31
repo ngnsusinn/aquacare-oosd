@@ -18,6 +18,7 @@ public class MqttConfig {
   static final String TELEMETRY_TOPIC = "aquacare/nodes/+/telemetry";
   static final String HEARTBEAT_TOPIC = "aquacare/nodes/+/heartbeat";
   static final String OFFLINE_SYNC_TOPIC = "aquacare/nodes/+/offline-sync";
+  static final String ACK_TOPIC = "aquacare/nodes/+/ack";
 
   @Bean
   MqttPahoClientFactory mqttClientFactory(IotProperties properties) {
@@ -37,9 +38,22 @@ public class MqttConfig {
   }
 
   @Bean
+  MqttPahoMessageHandler mqttCommandOutboundHandler(
+      MqttPahoClientFactory factory, IotProperties properties) {
+    // Dùng clientId riêng (-cmd) để tránh xung đột phiên MQTT với adapter inbound.
+    MqttPahoMessageHandler handler =
+        new MqttPahoMessageHandler(properties.mqtt().clientId() + "-cmd", factory);
+    handler.setAsync(false);
+    handler.setDefaultQos(1);
+    handler.setDefaultRetained(false);
+    handler.setCompletionTimeout(properties.command().mqttPublishTimeoutMs());
+    return handler;
+  }
+
+  @Bean
   MqttPahoMessageHandler mqttOfflineSyncOutboundHandler(
       MqttPahoClientFactory factory, IotProperties properties) {
-    // Dùng clientId riêng (-sync-ack) để không xung đột phiên MQTT với inbound adapter.
+    // Dùng clientId riêng (-sync-ack) để không xung đột phiên MQTT với inbound adapter và -cmd.
     MqttPahoMessageHandler handler =
         new MqttPahoMessageHandler(properties.mqtt().clientId() + "-sync-ack", factory);
     handler.setAsync(false);
@@ -55,16 +69,18 @@ public class MqttConfig {
       IotProperties properties,
       MqttTelemetryListener telemetryListener,
       MqttHeartbeatListener heartbeatListener,
-      MqttOfflineSyncListener offlineSyncListener) {
+      MqttOfflineSyncListener offlineSyncListener,
+      MqttAckListener ackListener) {
     MqttPahoMessageDrivenChannelAdapter adapter =
         new MqttPahoMessageDrivenChannelAdapter(
             properties.mqtt().clientId(),
             factory,
             TELEMETRY_TOPIC,
             HEARTBEAT_TOPIC,
-            OFFLINE_SYNC_TOPIC);
-    // Telemetry QoS 1, Heartbeat QoS 0, Offline-sync QoS 1 (contracts/asyncapi.yaml).
-    adapter.setQos(1, 0, 1);
+            OFFLINE_SYNC_TOPIC,
+            ACK_TOPIC);
+    // Telemetry QoS 1, Heartbeat QoS 0, Offline-sync QoS 1, ACK QoS 1 (contracts/asyncapi.yaml).
+    adapter.setQos(1, 0, 1, 1);
     DefaultPahoMessageConverter converter = new DefaultPahoMessageConverter();
     converter.setPayloadAsBytes(true);
     adapter.setConverter(converter);
@@ -77,6 +93,8 @@ public class MqttConfig {
                 heartbeatListener.onMessage(headers, payload);
               } else if (topic != null && topic.endsWith("/offline-sync")) {
                 offlineSyncListener.onMessage(headers, payload);
+              } else if (topic != null && topic.endsWith("/ack")) {
+                ackListener.onMessage(headers, payload);
               } else {
                 telemetryListener.onMessage(headers, payload);
               }

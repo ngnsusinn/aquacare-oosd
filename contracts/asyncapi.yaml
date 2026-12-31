@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: AquaCare Events & Device Messaging
-  version: 0.2.2
+  version: 0.2.3
   description: |
     Hợp đồng bất đồng bộ của AquaCare cho Sprint 1–4, gồm ba phần:
 
@@ -86,6 +86,17 @@ channels:
       operationId: subscribePondSensorMaskChanged
       summary: svc-iot-device tiêu thụ, gửi SET_MASK xuống bo mạch và ngừng so ngưỡng kênh đó
       message: { $ref: '#/components/messages/SensorMaskChanged' }
+  device.sensor-mask.applied:
+    servers: [event-bus]
+    description: Bo mạch đã xác nhận áp dụng mặt nạ kênh ADC (ACK APPLIED/DUPLICATE cho lệnh SET_MASK).
+    publish:
+      operationId: publishDeviceSensorMaskApplied
+      summary: svc-iot-device phát qua Outbox sau khi nhận ACK SET_MASK từ bo mạch
+      message: { $ref: '#/components/messages/SensorMaskApplied' }
+    subscribe:
+      operationId: subscribeDeviceSensorMaskApplied
+      summary: svc-pond-config cập nhật syncStatus của các kênh cảm biến sang SYNCED
+      message: { $ref: '#/components/messages/SensorMaskApplied' }
   pond.threshold.updated:
     servers: [event-bus]
     description: Ngưỡng cảnh báo của một kênh thay đổi.
@@ -276,11 +287,12 @@ channels:
       message: { $ref: '#/components/messages/WsAuthRequest' }
     subscribe:
       operationId: subscribeWsLiveEvents
-      summary: Server đẩy số đo 4 kênh kèm lỗi và trạng thái kết nối thiết bị
+      summary: Server đẩy số đo 4 kênh kèm lỗi, trạng thái thiết bị/rơ-le/mặt nạ và kết quả lệnh
       message:
         oneOf:
           - { $ref: '#/components/messages/WsTelemetry' }
           - { $ref: '#/components/messages/WsDeviceStatus' }
+          - { $ref: '#/components/messages/WsCommandResult' }
 
 components:
   parameters:
@@ -391,6 +403,24 @@ components:
               deviceMac: { type: string }
               channel: { $ref: '#/components/schemas/SensorChannel' }
               samplingEnabled: { type: boolean }
+    SensorMaskApplied:
+      name: SensorMaskApplied
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/EventEnvelope'
+          - type: object
+            required: [pondId, deviceMac, adcMask, commandId, appliedAt]
+            properties:
+              eventType: { const: SensorMaskApplied }
+              pondId: { type: string, format: uuid }
+              deviceMac: { $ref: '#/components/schemas/MacAddress' }
+              adcMask:
+                type: integer
+                minimum: 0
+                maximum: 15
+                description: 'Mặt nạ ADC đã xác nhận trên bo (bit0 PH, bit1 TDS, bit2 TEMP, bit3 LEVEL)'
+              commandId: { type: string, minLength: 1 }
+              appliedAt: { type: string, format: date-time }
     ThresholdUpdated:
       payload:
         allOf:
@@ -563,6 +593,16 @@ components:
           uptimeSec: { type: integer }
           fwVersion: { type: string }
           rssi: { type: integer }
+          relayBitmap:
+            type: integer
+            minimum: 0
+            maximum: 255
+            description: 'Tùy chọn: trạng thái rơ-le thực tế trên bo (bit0 PUMP, bit1 AERATOR, bit2 FEEDER)'
+          adcMask:
+            type: integer
+            minimum: 0
+            maximum: 15
+            description: 'Tùy chọn: mặt nạ lấy mẫu ADC đang áp dụng trên bo (bit0 PH, bit1 TDS, bit2 TEMP, bit3 LEVEL)'
     MqttOfflineBatch:
       payload:
         type: object
@@ -688,6 +728,16 @@ components:
           pulsesDone: { type: integer }
           localMinterm: { type: integer }
           detail: { type: string }
+          relayBitmap:
+            type: integer
+            minimum: 0
+            maximum: 255
+            description: 'Tùy chọn: bitmap rơ-le thực tế sau khi xử lý lệnh (bit0 PUMP, bit1 AERATOR, bit2 FEEDER)'
+          adcMask:
+            type: integer
+            minimum: 0
+            maximum: 15
+            description: 'Tùy chọn: mặt nạ ADC thực tế sau khi xử lý lệnh SET_MASK'
 
     WsAuthRequest:
       name: WsAuthRequest
@@ -775,5 +825,82 @@ components:
           rssi: { type: [integer, 'null'] }
           uptimeSec: { type: [integer, 'null'] }
           statusChangedAt: { type: [string, 'null'], format: date-time }
+          updatedAt: { type: string, format: date-time }
+          activeAdcMask:
+            type: integer
+            minimum: 0
+            maximum: 15
+            description: Mặt nạ kênh ADC đã xác nhận gần nhất trên bo
+          desiredAdcMask:
+            type: integer
+            minimum: 0
+            maximum: 15
+            description: Mặt nạ kênh ADC mong muốn gần nhất theo cấu hình ao
+          maskSyncStatus:
+            type: string
+            enum: [SYNCED, PENDING_SYNC]
+            description: Trạng thái đồng bộ mặt nạ cảm biến xuống bo
+          relayBitmap:
+            type: integer
+            minimum: 0
+            maximum: 255
+            description: 'Bitmap trạng thái rơ-le đã xác nhận gần nhất (bit0 PUMP, bit1 AERATOR)'
+          relays:
+            type: object
+            required: [PUMP, AERATOR]
+            properties:
+              PUMP: { type: boolean }
+              AERATOR: { type: boolean }
+            additionalProperties: false
+    WsCommandResult:
+      name: WsCommandResult
+      title: Kết quả thực thi lệnh rơ-le và mặt nạ kênh
+      description: >-
+        Server đẩy khi lệnh RELAY/SET_MASK bắt đầu gửi (PENDING), khi bo trả ACK (APPLIED,
+        REJECTED_LOCAL, DUPLICATE) hoặc khi quá hạn 3 giây không có ACK (TIMEOUT, hoàn trả trạng
+        thái đã xác nhận gần nhất).
+      payload:
+        type: object
+        required:
+          - type
+          - commandId
+          - cmd
+          - pondId
+          - deviceMac
+          - status
+          - relayBitmap
+          - relays
+          - activeAdcMask
+          - desiredAdcMask
+          - maskSyncStatus
+          - updatedAt
+        properties:
+          type: { const: command_result }
+          commandId: { type: string }
+          cmd: { type: string, enum: [RELAY, SET_MASK] }
+          pondId: { type: string, format: uuid }
+          deviceMac:
+            type: string
+            pattern: '^([0-9A-F]{2}:){5}[0-9A-F]{2}$'
+          status:
+            type: string
+            enum: [PENDING, APPLIED, REJECTED_LOCAL, DUPLICATE, TIMEOUT, SUPERSEDED]
+          relay:
+            type: [string, 'null']
+            enum: [PUMP, AERATOR, null]
+          desiredOn: { type: [boolean, 'null'] }
+          confirmedOn: { type: [boolean, 'null'] }
+          relayBitmap: { type: integer, minimum: 0, maximum: 255 }
+          relays:
+            type: object
+            required: [PUMP, AERATOR]
+            properties:
+              PUMP: { type: boolean }
+              AERATOR: { type: boolean }
+            additionalProperties: false
+          activeAdcMask: { type: integer, minimum: 0, maximum: 15 }
+          desiredAdcMask: { type: integer, minimum: 0, maximum: 15 }
+          maskSyncStatus: { type: string, enum: [SYNCED, PENDING_SYNC] }
+          detail: { type: [string, 'null'] }
           updatedAt: { type: string, format: date-time }
 

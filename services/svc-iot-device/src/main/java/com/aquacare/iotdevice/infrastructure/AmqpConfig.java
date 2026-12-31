@@ -16,7 +16,8 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * Khai báo exchange, queue và DLQ trên RabbitMQ theo chuẩn AsyncAPI 2.6 ({@code
- * <service>.<event>.dlq}).
+ * <service>.<event>.dlq}). Queue {@code svc-iot-device.pond.sensor-mask.changed} dùng chung cho cả
+ * {@code threshold_projection} (OOP-43) và lệnh MQTT {@code SET_MASK} (OOP-41).
  */
 @Configuration
 public class AmqpConfig {

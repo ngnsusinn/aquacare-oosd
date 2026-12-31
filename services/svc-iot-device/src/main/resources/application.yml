@@ -58,6 +58,11 @@ aquacare:
     detector-enabled: ${HEARTBEAT_DETECTOR_ENABLED:true}
   threshold:
     max-future-skew-seconds: ${THRESHOLD_MAX_FUTURE_SKEW_SECONDS:300}
+  command:
+    ack-timeout-ms: ${COMMAND_ACK_TIMEOUT_MS:3000}
+    timeout-check-interval-ms: ${COMMAND_TIMEOUT_CHECK_INTERVAL_MS:250}
+    mqtt-publish-timeout-ms: ${COMMAND_MQTT_PUBLISH_TIMEOUT_MS:2000}
+    timeout-detector-enabled: ${COMMAND_TIMEOUT_DETECTOR_ENABLED:true}
   outbox:
     exchange: ${OUTBOX_EXCHANGE:aquacare.events}
     poll-delay-ms: ${OUTBOX_POLL_DELAY_MS:500}

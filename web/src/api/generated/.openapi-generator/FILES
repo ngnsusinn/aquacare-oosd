@@ -46,6 +46,8 @@ models/PostWarehouseOrdersScan200Response.ts
 models/PostWarehouseOrdersScanRequest.ts
 models/PutPondMacRequest.ts
 models/Registration.ts
+models/RelayCommandResponse.ts
+models/RelayCommandResponseRelays.ts
 models/RelaySchedule.ts
 models/RelaySchedules.ts
 models/SensorChannel.ts
