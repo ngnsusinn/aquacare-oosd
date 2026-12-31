@@ -1,16 +1,20 @@
 package com.aquacare.iotdevice.application;
 
+import com.aquacare.iotdevice.IotProperties;
 import com.aquacare.iotdevice.domain.SensorChannel;
 import com.aquacare.iotdevice.domain.ThresholdProjection;
 import com.aquacare.iotdevice.domain.ThresholdProjection.BreachState;
 import com.aquacare.iotdevice.infrastructure.DeviceOutboxPublisher;
 import com.aquacare.iotdevice.infrastructure.ThresholdProjectionRepository;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
@@ -21,16 +25,21 @@ import org.springframework.stereotype.Service;
 @Service
 public class ThresholdEvaluator {
 
+  private static final Logger LOG = LoggerFactory.getLogger(ThresholdEvaluator.class);
+
   private final ThresholdProjectionRepository repository;
   private final DeviceOutboxPublisher outboxPublisher;
+  private final IotProperties properties;
   private final Clock clock;
 
   public ThresholdEvaluator(
       ThresholdProjectionRepository repository,
       DeviceOutboxPublisher outboxPublisher,
+      IotProperties properties,
       Clock clock) {
     this.repository = repository;
     this.outboxPublisher = outboxPublisher;
+    this.properties = properties;
     this.clock = clock;
   }
 
@@ -43,6 +52,7 @@ public class ThresholdEvaluator {
       return;
     }
     Instant now = clock.instant();
+    Duration maxFutureSkew = properties.threshold().maxFutureSkew();
     for (SensorChannel channel : SensorChannel.values()) {
       Double value = readings.get(channel);
       if (value == null) {
@@ -53,7 +63,34 @@ public class ThresholdEvaluator {
         continue;
       }
       ThresholdProjection projection = maybeProjection.get();
-      EvaluationResult result = evaluateTransition(projection, value, recordedAt);
+      EvaluationResult result =
+          evaluateTransition(projection, value, recordedAt, now, maxFutureSkew);
+      if (result.skipReason() == SkipReason.FUTURE_TIMESTAMP) {
+        LOG.warn(
+            "Bỏ đánh giá ngưỡng cho pondId={} channel={}: recordedAt={} vượt quá giờ máy chủ"
+                + " ({}) + {}s",
+            pondId,
+            channel,
+            recordedAt,
+            now,
+            maxFutureSkew.toSeconds());
+      } else if (result.skipReason() == SkipReason.STALE_SAMPLE) {
+        LOG.warn(
+            "Bỏ đánh giá ngưỡng cho pondId={} channel={}: mẫu đến trễ recordedAt={} <"
+                + " lastEvaluatedAt={}",
+            pondId,
+            channel,
+            recordedAt,
+            projection.lastEvaluatedAt());
+      } else if (result.recoveredFromFuture()) {
+        LOG.warn(
+            "Tự phục hồi mốc lastEvaluatedAt tương lai cho pondId={} channel={}: stored={} ->"
+                + " evaluating recordedAt={}",
+            pondId,
+            channel,
+            projection.lastEvaluatedAt(),
+            result.evaluatedAt());
+      }
       if (!result.updated()) {
         continue;
       }
@@ -80,27 +117,52 @@ public class ThresholdEvaluator {
 
   /** Tính chuyển trạng thái thuần để tái dùng và kiểm chứng độc lập với CSDL. */
   static EvaluationResult evaluateTransition(
-      ThresholdProjection projection, double value, Instant recordedAt) {
-    // Khớp độ chính xác micro giây của TIMESTAMPTZ trong PostgreSQL khi so sánh lastEvaluatedAt.
-    Instant at = recordedAt.truncatedTo(ChronoUnit.MICROS);
-    if (!projection.canEvaluate()
-        || (projection.lastEvaluatedAt() != null && at.isBefore(projection.lastEvaluatedAt()))) {
-      return EvaluationResult.ignored();
+      ThresholdProjection projection,
+      double value,
+      Instant recordedAt,
+      Instant now,
+      Duration maxFutureSkew) {
+    if (!projection.canEvaluate()) {
+      return EvaluationResult.ignored(SkipReason.CANNOT_EVALUATE);
     }
+    // Khớp độ chính xác micro giây của TIMESTAMPTZ trong PostgreSQL khi so sánh mốc thời gian.
+    Instant at = recordedAt.truncatedTo(ChronoUnit.MICROS);
+    Instant maxAllowed = now.truncatedTo(ChronoUnit.MICROS).plus(maxFutureSkew);
+    if (at.isAfter(maxAllowed)) {
+      return EvaluationResult.ignored(SkipReason.FUTURE_TIMESTAMP);
+    }
+
+    Instant storedLast = projection.lastEvaluatedAt();
+    boolean futurePoisoned = storedLast != null && storedLast.isAfter(maxAllowed);
+    if (!futurePoisoned && storedLast != null && at.isBefore(storedLast)) {
+      return EvaluationResult.ignored(SkipReason.STALE_SAMPLE);
+    }
+
     boolean outOfRange = value < projection.minThreshold() || value > projection.maxThreshold();
     boolean currentlyBreached = projection.breachState() == BreachState.BREACHED;
     if (outOfRange == currentlyBreached) {
-      return new EvaluationResult(true, projection.breachState(), null, at, Transition.NONE);
+      return new EvaluationResult(
+          true, projection.breachState(), null, at, Transition.NONE, SkipReason.NONE,
+          futurePoisoned);
     }
-    Instant pendingSince = projection.pendingSince() != null ? projection.pendingSince() : at;
+
+    Instant storedPending = projection.pendingSince();
+    boolean validPending =
+        !futurePoisoned && storedPending != null && !storedPending.isAfter(maxAllowed);
+    Instant pendingSince = validPending ? storedPending : at;
     Instant triggerAt = pendingSince.plusSeconds(projection.holdSeconds());
     if (at.isBefore(triggerAt)) {
       return new EvaluationResult(
-          true, projection.breachState(), pendingSince, at, Transition.NONE);
+          true, projection.breachState(), pendingSince, at, Transition.NONE, SkipReason.NONE,
+          futurePoisoned);
     }
     return outOfRange
-        ? new EvaluationResult(true, BreachState.BREACHED, null, at, Transition.BREACHED)
-        : new EvaluationResult(true, BreachState.NORMAL, null, at, Transition.RECOVERED);
+        ? new EvaluationResult(
+            true, BreachState.BREACHED, null, at, Transition.BREACHED, SkipReason.NONE,
+            futurePoisoned)
+        : new EvaluationResult(
+            true, BreachState.NORMAL, null, at, Transition.RECOVERED, SkipReason.NONE,
+            futurePoisoned);
   }
 
   enum Transition {
@@ -109,15 +171,25 @@ public class ThresholdEvaluator {
     RECOVERED
   }
 
+  enum SkipReason {
+    NONE,
+    CANNOT_EVALUATE,
+    FUTURE_TIMESTAMP,
+    STALE_SAMPLE
+  }
+
   record EvaluationResult(
       boolean updated,
       BreachState nextState,
       Instant nextPendingSince,
       Instant evaluatedAt,
-      Transition transition) {
+      Transition transition,
+      SkipReason skipReason,
+      boolean recoveredFromFuture) {
 
-    static EvaluationResult ignored() {
-      return new EvaluationResult(false, BreachState.NORMAL, null, null, Transition.NONE);
+    static EvaluationResult ignored(SkipReason reason) {
+      return new EvaluationResult(
+          false, BreachState.NORMAL, null, null, Transition.NONE, reason, false);
     }
   }
 }

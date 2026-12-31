@@ -26,7 +26,8 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
 3. **Đánh giá ngưỡng cảnh báo & chống dao động (OOP-43 / S3-10):**
    - Tiêu thụ lũy đẳng `pond.threshold.updated` (`ThresholdUpdated`) qua queue `svc-iot-device.pond.threshold.updated` (+ `.dlq`) và `pond.sensor-mask.changed` (`SensorMaskChanged`) qua queue `svc-iot-device.pond.sensor-mask.changed` (+ `.dlq`), lưu vào `iot_device_schema.threshold_projection` (`V4__create_threshold_projection.sql`).
    - Khi cập nhật ngưỡng, giữ nguyên `is_sampling_enabled` và bỏ qua sự kiện có `occurredAt` cũ hơn; chỉ xóa `pending_since` khi `min`, `max` hoặc `hold_seconds` thực sự đổi. Khi nhận `SensorMaskChanged(false)`, ngừng so ngưỡng và đặt lại `breach_state = NORMAL`, `pending_since = NULL`.
-   - Đánh giá chống dao động (`hold_seconds`) đối xứng hai chiều theo `recordedAt` (cắt theo micro giây khớp `TIMESTAMPTZ`) chỉ trên kênh đang bật và có mẫu hợp lệ (kênh `Hide` vẫn so, kênh `Disable` và mẫu `fault_code` không so). Ghi `ThresholdBreached` (`device.threshold.breached`) và `ThresholdRecovered` (`device.threshold.recovered`) vào `outbox_events` với `aggregate_type = "THRESHOLD"`, `aggregate_id = "{pondId}:{channel}"`.
+   - Đánh giá chống dao động (`hold_seconds`) đối xứng hai chiều theo `recordedAt` (cắt theo micro giây khớp `TIMESTAMPTZ`) chỉ trên kênh đang bật và có mẫu hợp lệ (kênh `Hide` vẫn so, kênh `Disable` và mẫu `fault_code` không so). Bỏ đánh giá (kèm log `WARN`, không đẩy `last_evaluated_at`) nếu `recordedAt` vượt quá giờ máy chủ cộng `THRESHOLD_MAX_FUTURE_SKEW_SECONDS` (mặc định `300s`); nếu `last_evaluated_at` đã bị lệch tương lai trước đó thì tự phục hồi khi nhận mẫu hợp lệ. Ghi `ThresholdBreached` (`device.threshold.breached`) và `ThresholdRecovered` (`device.threshold.recovered`) vào `outbox_events` với `aggregate_type = "THRESHOLD"`, `aggregate_id = "{pondId}:{channel}"`.
+   - `V5__index_outbox_pending_aggregate.sql` thêm partial index `(aggregate_type, aggregate_id, sequence_no ASC) WHERE status = 'PENDING'` cho truy vấn `lockNextPendingBatch`; lỗi mất kết nối RabbitMQ không tính vào `OUTBOX_MAX_RETRIES` nên sự kiện không bị đẩy sang `FAILED` khi broker dừng lâu.
    - Lưu ý cho `OOP-41` (`S3-02`): tái dùng queue `svc-iot-device.pond.sensor-mask.changed` hiện có khi bổ sung lệnh MQTT `SET_MASK` + ACK (không tạo queue thứ hai trùng tên).
 4. **Giám sát Heartbeat & Phát hiện Offline trong 90 giây (FR-DEV-002, NFR-REL-003):**
    - Subscribe `aquacare/nodes/+/heartbeat` (QoS 0), kiểm tra payload `MqttHeartbeat` (`uptimeSec`, `fwVersion`, `rssi`).
@@ -59,7 +60,7 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
 
 Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
 Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
-Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql` và `V4__create_threshold_projection.sql`.
+Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql`, `V4__create_threshold_projection.sql` và `V5__index_outbox_pending_aggregate.sql`.
 
 Từ thư mục gốc của repo, chạy:
 
@@ -82,6 +83,7 @@ Kiểm tra `http://localhost:8083/health/ready`.
 | `HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`) |
 | `HEARTBEAT_REBOOT_TOLERANCE_SECONDS` | `5` (phải `>= 0`) |
 | `HEARTBEAT_DETECTOR_ENABLED` | `true` |
+| `THRESHOLD_MAX_FUTURE_SKEW_SECONDS` | `300` (phải `>= 0`) |
 | `OUTBOX_EXCHANGE`, `OUTBOX_POLL_DELAY_MS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_MAX_RETRIES`, `OUTBOX_BASE_RETRY_DELAY_SECONDS`, `OUTBOX_MAX_RETRY_DELAY_SECONDS`, `OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS`, `OUTBOX_RELAY_ENABLED` | `aquacare.events`, `500`, `50`, `50`, `2`, `60`, `5000`, `true` |
 | `SERVER_PORT` | `8083` |
 
