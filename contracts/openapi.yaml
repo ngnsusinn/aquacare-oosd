@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AquaCare Public API (qua api-gateway)
-  version: 0.2.3
+  version: 0.2.4
   description: |
     Hợp đồng REST Bắc – Nam giữa SPA React và 7 microservices, đi qua `api-gateway` (Kong).
     Hợp đồng Sprint 1 và các phần mở rộng cho Sprint 2–4.
@@ -419,7 +419,9 @@ paths:
         Gửi lại trả kết quả ban đầu, không áp dụng lại thay đổi. Dùng GET để đọc trạng thái mới nhất.
         Dùng lại khóa với nội dung khác trả 409 IDEMPOTENCY_KEY_REUSED.
         `isHidden` chỉ đổi giao diện. Thay đổi lấy mẫu phát `SensorMaskChanged`
-        để `svc-iot-device` gửi lệnh `SET_MASK` xuống STM32. Đổi `threshold` phát `ThresholdUpdated`.
+        để `svc-iot-device` gửi lệnh `SET_MASK` xuống STM32. Đổi `threshold` phát
+        `ThresholdUpdated` (không yêu cầu bo mạch đã gắn; giữ nguyên `holdSeconds` nếu bỏ trống).
+        `notifyChannels` cập nhật kênh thông báo độc lập và không phát `ThresholdUpdated`.
       requestBody:
         required: true
         content:
@@ -436,7 +438,7 @@ paths:
                 threshold: { $ref: '#/components/schemas/ThresholdRule' }
                 notifyChannels:
                   type: array
-                  items: { type: string, enum: [WEB_PUSH, EMAIL, MESSAGING] }
+                  items: { $ref: '#/components/schemas/NotifyChannel' }
       responses:
         '200':
           description: OK, trả trạng thái kênh (có thể là PENDING_SYNC nếu bo mạch đang offline)
@@ -447,7 +449,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: 'Thiếu xác nhận tắt PH/TEMP, chưa gắn bo hoặc trùng khóa với nội dung khác' }
-        '422': { description: 'Thiếu hoặc sai UUID Idempotency-Key, kênh hoặc nội dung không hợp lệ' }
+        '422': { description: 'Thiếu hoặc sai UUID Idempotency-Key, kênh, notifyChannels hoặc ngưỡng không hợp lệ (min >= max, holdSeconds < 0 hoặc ngoài dải PH 0-14, TDS 0-1000, TEMP 0-60, LEVEL 0-100)' }
 
   /ponds/{pondId}/telemetry:
     parameters: [ { $ref: '#/components/parameters/PondId' } ]
@@ -1072,7 +1074,10 @@ components:
       properties:
         min: { type: number }
         max: { type: number }
-        holdSeconds: { type: integer, minimum: 0, default: 60 }
+        holdSeconds: { type: integer, minimum: 0 }
+    NotifyChannel:
+      type: string
+      enum: [WEB_PUSH, EMAIL, MESSAGING]
     SensorChannelConfig:
       type: object
       properties:
@@ -1081,6 +1086,9 @@ components:
         isSamplingEnabled: { type: boolean }
         syncStatus: { type: string, enum: [APPLIED, PENDING_SYNC] }
         threshold: { $ref: '#/components/schemas/ThresholdRule' }
+        notifyChannels:
+          type: array
+          items: { $ref: '#/components/schemas/NotifyChannel' }
     WidgetCard:
       type: object
       required: [widgetType, x, y, w, h]

@@ -2,11 +2,13 @@ package com.aquacare.pondconfig.application;
 
 import com.aquacare.pondconfig.domain.DashboardLayout;
 import com.aquacare.pondconfig.domain.MacAddress;
+import com.aquacare.pondconfig.domain.NotifyChannel;
 import com.aquacare.pondconfig.domain.Pond;
 import com.aquacare.pondconfig.domain.PondProfileFactory;
 import com.aquacare.pondconfig.domain.PondProvisioningBundle;
 import com.aquacare.pondconfig.domain.PondRepository;
 import com.aquacare.pondconfig.domain.SensorChannelConfig;
+import com.aquacare.pondconfig.domain.ThresholdRule;
 import com.aquacare.pondconfig.domain.WidgetCard;
 import com.aquacare.pondconfig.infrastructure.ActuatorConfigRepository;
 import com.aquacare.pondconfig.infrastructure.DashboardRepository;
@@ -15,6 +17,7 @@ import com.aquacare.pondconfig.infrastructure.MacProjectionRepository;
 import com.aquacare.pondconfig.infrastructure.OutboxPublisher;
 import com.aquacare.pondconfig.infrastructure.SensorChannelConfigRepository;
 import com.aquacare.pondconfig.infrastructure.SensorPatchRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -46,6 +49,8 @@ public class PondService {
 
   private final SensorPatchRepository patches;
 
+  private final ObjectMapper objectMapper;
+
   public PondService(
       SensorPatchRepository patches,
       DashboardRepository dashboards,
@@ -54,7 +59,8 @@ public class PondService {
       ActuatorConfigRepository actuatorConfigRepository,
       MacProjectionRepository macProjectionRepository,
       PondProfileFactory pondProfileFactory,
-      OutboxPublisher outboxPublisher) {
+      OutboxPublisher outboxPublisher,
+      ObjectMapper objectMapper) {
     this.patches = patches;
     this.dashboards = dashboards;
     this.pondRepository = pondRepository;
@@ -63,6 +69,7 @@ public class PondService {
     this.macProjectionRepository = macProjectionRepository;
     this.pondProfileFactory = pondProfileFactory;
     this.outboxPublisher = outboxPublisher;
+    this.objectMapper = objectMapper;
   }
 
   @Transactional(readOnly = true)
@@ -118,6 +125,10 @@ public class PondService {
     sensorConfigRepository.saveAll(bundle.sensors());
     actuatorConfigRepository.saveAll(bundle.actuators());
     outboxPublisher.appendMacBound(savedPond.getId(), deviceMac, ownerUserId, "POND_CREATED", now);
+    for (SensorChannelConfig sensor : sortSensors(bundle.sensors())) {
+      outboxPublisher.appendThresholdUpdated(
+          savedPond.getId(), sensor.getChannelCode(), sensor.getThreshold(), now);
+    }
 
     return new PondDetails(savedPond, sortSensors(bundle.sensors()), List.of());
   }
@@ -169,6 +180,12 @@ public class PondService {
     // Flush immediately so DB unique constraint uq_ponds_device_mac guards concurrent bindings.
     savePondAndFlush(pond);
     outboxPublisher.appendMacBound(pond.getId(), deviceMac, ownerUserId, "MAC_BOUND", now);
+    for (SensorChannelConfig sensor : loadSortedSensors(pond.getId())) {
+      if (!sensor.isSamplingEnabled()) {
+        outboxPublisher.appendSensorMaskSnapshot(
+            pond.getId(), deviceMac, sensor.getChannelCode(), false, now, now);
+      }
+    }
   }
 
   @Transactional
@@ -279,7 +296,9 @@ public class PondService {
         .findFirst()
         .orElseThrow(() -> new PondValidationException("Ao chưa có cấu hình kênh này."));
     Instant now = Instant.now();
-    if (change.enabled() != null && change.enabled() != sensor.isSamplingEnabled()) {
+    boolean samplingChanged =
+        change.enabled() != null && change.enabled() != sensor.isSamplingEnabled();
+    if (samplingChanged) {
       if (!change.enabled() && change.affectsSafety() && !change.confirmed()) {
         throw new SensorConflictException(
             "SAFETY_CONFIRMATION_REQUIRED", "Cần xác nhận thay đổi hồ sơ an toàn cho ăn.");
@@ -287,6 +306,8 @@ public class PondService {
       if (pond.getDeviceMac() == null) {
         throw new SensorConflictException("NO_BOUND_DEVICE", "Hãy gắn bo trước khi đổi lấy mẫu.");
       }
+    }
+    if (samplingChanged) {
       sensor.changeSampling(change.enabled(), now);
       outboxPublisher.appendSensorChange(
           pondId, pond.getDeviceMac(), actor, change.channel(), change.enabled(), now);
@@ -294,7 +315,25 @@ public class PondService {
     if (change.hidden() != null && change.hidden() != sensor.isHidden()) {
       sensor.changeVisibility(change.hidden(), now);
     }
-    SensorPatchResult result = SensorPatchResult.from(sensor);
+    if (change.threshold() != null) {
+      SensorChange.ThresholdPatch patch = change.threshold();
+      int nextHold =
+          patch.holdSeconds() != null
+              ? patch.holdSeconds()
+              : sensor.getThreshold().getHoldSeconds();
+      ThresholdRule nextRule = new ThresholdRule(patch.min(), patch.max(), nextHold);
+      if (!nextRule.sameRule(sensor.getThreshold())) {
+        sensor.changeThreshold(nextRule, now);
+        outboxPublisher.appendThresholdUpdated(pondId, change.channel(), nextRule, now);
+      }
+    }
+    List<NotifyChannel> effectiveChannels =
+        NotifyChannelJson.decode(objectMapper, sensor.getNotifyChannelsJson());
+    if (change.notifyChannels() != null && !change.notifyChannels().equals(effectiveChannels)) {
+      effectiveChannels = List.copyOf(change.notifyChannels());
+      sensor.changeNotifyChannels(NotifyChannelJson.encode(objectMapper, effectiveChannels), now);
+    }
+    SensorPatchResult result = SensorPatchResult.from(sensor, effectiveChannels);
     patches.save(actor, pondId, key, change, result);
     return result;
   }

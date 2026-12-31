@@ -2,6 +2,7 @@ package com.aquacare.pondconfig.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
 import com.aquacare.pondconfig.domain.SensorChannel;
+import com.aquacare.pondconfig.domain.ThresholdRule;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -24,9 +25,11 @@ public class OutboxPublisher {
   public static final String AGGREGATE_TYPE_POND = "POND";
   public static final String ROUTING_MAC_BOUND = "pond.mac.bound";
   public static final String ROUTING_MAC_UNBOUND = "pond.mac.unbound";
+  public static final String ROUTING_THRESHOLD_UPDATED = "pond.threshold.updated";
   public static final String ROUTING_AUDIT_SENSITIVE_ACTION = "audit.sensitive-action.performed";
   public static final String EVENT_MAC_BOUND = "MacBound";
   public static final String EVENT_MAC_UNBOUND = "MacUnbound";
+  public static final String EVENT_THRESHOLD_UPDATED = "ThresholdUpdated";
   public static final String EVENT_SENSITIVE_ACTION = "SensitiveActionPerformed";
   public static final String AUDIT_ACTION_MAC_BOUND = "MAC_BOUND";
   public static final String AUDIT_ACTION_MAC_UNBOUND = "MAC_UNBOUND";
@@ -220,6 +223,94 @@ public class OutboxPublisher {
       audit.put("confirmedDisable", !enabled);
       writeAudit(pondId, actor, "SAFETY_PROFILE_CHANGED", correlation, now, UUID.randomUUID(), audit);
     }
+    LOGGER.info(
+        "Sensor mask changed: actorUserId={} pondId={} channel={} samplingEnabled={}",
+        actor,
+        pondId,
+        channel,
+        enabled);
+    scheduleRelayAfterCommit();
+  }
+
+  /** Appends {@code ThresholdUpdated} matching contracts/asyncapi.yaml inside the active TX. */
+  public void appendThresholdUpdated(
+      UUID pondId, SensorChannel channel, ThresholdRule rule, Instant now) {
+    appendThresholdSnapshot(pondId, channel, rule, now, now);
+    LOGGER.info(
+        "Threshold updated: pondId={} channel={} min={} max={} holdSeconds={}",
+        pondId,
+        channel,
+        rule.getMin(),
+        rule.getMax(),
+        rule.getHoldSeconds());
+    scheduleRelayAfterCommit();
+  }
+
+  /**
+   * Appends a {@code SensorMaskChanged} snapshot without creating user audit entries; caller must
+   * invoke {@link #triggerRelayAfterCommit()} once after batching snapshots.
+   */
+  public void appendSensorMaskSnapshot(
+      UUID pondId,
+      String mac,
+      SensorChannel channel,
+      boolean enabled,
+      Instant occurredAt,
+      Instant enqueueAt) {
+    String correlation = resolveCorrelationId();
+    UUID eventId = UUID.randomUUID();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("eventId", eventId.toString());
+    payload.put("eventType", "SensorMaskChanged");
+    payload.put("occurredAt", occurredAt.toString());
+    payload.put("correlationId", correlation);
+    payload.put("pondId", pondId.toString());
+    payload.put("deviceMac", mac);
+    payload.put("channel", channel.name());
+    payload.put("samplingEnabled", enabled);
+    saveOutboxRecord(
+        eventId,
+        pondId,
+        "SensorMaskChanged",
+        "pond.sensor-mask.changed",
+        correlation,
+        serializeJson(payload),
+        enqueueAt);
+  }
+
+  /**
+   * Appends a {@code ThresholdUpdated} snapshot using {@code occurredAt} in the payload and {@code
+   * enqueueAt} for outbox scheduling; caller must invoke {@link #triggerRelayAfterCommit()} once.
+   */
+  public void appendThresholdSnapshot(
+      UUID pondId,
+      SensorChannel channel,
+      ThresholdRule rule,
+      Instant occurredAt,
+      Instant enqueueAt) {
+    String correlation = resolveCorrelationId();
+    UUID eventId = UUID.randomUUID();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("eventId", eventId.toString());
+    payload.put("eventType", EVENT_THRESHOLD_UPDATED);
+    payload.put("occurredAt", occurredAt.toString());
+    payload.put("correlationId", correlation);
+    payload.put("pondId", pondId.toString());
+    payload.put("channel", channel.name());
+    payload.put("min", rule.getMin());
+    payload.put("max", rule.getMax());
+    payload.put("holdSeconds", rule.getHoldSeconds());
+    saveOutboxRecord(
+        eventId,
+        pondId,
+        EVENT_THRESHOLD_UPDATED,
+        ROUTING_THRESHOLD_UPDATED,
+        correlation,
+        serializeJson(payload),
+        enqueueAt);
+  }
+
+  public void triggerRelayAfterCommit() {
     scheduleRelayAfterCommit();
   }
 }
