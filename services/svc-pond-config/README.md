@@ -26,6 +26,8 @@ Kênh hỗ trợ gồm PH, TEMP, TDS và LEVEL. Trường bị bỏ qua giữ gi
 | Tắt PH hoặc TEMP | `{"isSamplingEnabled":false,"confirmSafetyProfileChange":true}` | Yêu cầu người dùng xác nhận trước khi gửi |
 | Tắt TDS hoặc LEVEL | `{"isSamplingEnabled":false}` | Không cần xác nhận hồ sơ |
 | Bật lại | `{"isSamplingEnabled":true}` | Giữ nguyên hiển thị |
+| Cài ngưỡng | `{"threshold":{"min":6.8,"max":7.8,"holdSeconds":60}}` | Phát `ThresholdUpdated`, không cần gắn bo |
+| Đổi kênh thông báo | `{"notifyChannels":["WEB_PUSH","EMAIL"]}` | Lưu chuẩn hóa, không phát `ThresholdUpdated` |
 
 Khi tắt PH hoặc TEMP, giao diện cần giải thích kênh đó sẽ bị loại khỏi kiểm tra
 an toàn cho ăn. Nếu thiếu xác nhận, API trả 409 SAFETY_CONFIRMATION_REQUIRED
@@ -37,8 +39,16 @@ ghi PENDING_SYNC và một SensorMaskChanged với routing key pond.sensor-mask.
 Khóa ao tuần tự hóa các thay đổi. Gửi lại cùng trạng thái không thêm sự kiện.
 Mỗi lần tắt có audit SENSOR_DISABLED. Đổi lấy mẫu PH/TEMP có thêm audit
 SAFETY_PROFILE_CHANGED cho cả hai chiều. Consumer cần khử trùng theo eventId
-khi RabbitMQ phát lại. Gửi lệnh và ACK thuộc S3-02. Ngưỡng và notifyChannels
-thuộc S3-10, hiện bị từ chối với 422 trong API này.
+khi RabbitMQ phát lại. Gửi lệnh và ACK thuộc S3-02.
+
+### Ngưỡng cảnh báo và kênh thông báo (OOP-43 / S3-10)
+
+- `threshold` chấp nhận `min`, `max` (số hữu hạn, `min < max`) và `holdSeconds` (tùy chọn, số nguyên `>= 0`; bỏ trống thì giữ giá trị hiện tại). Dải đo theo SRS v1.4: `PH` `0–14`, `TDS` `0–1000 ppm`, `TEMP` `0–60 °C`, `LEVEL` `0–100 %`. Sai dải, `min >= max`, `holdSeconds < 0` hoặc gửi `null`/trường lạ trả `422`.
+- Khi `threshold` thực sự đổi, ghi `ThresholdUpdated` (`pond.threshold.updated`) qua Outbox trong cùng giao dịch; không yêu cầu bo mạch đã gắn và không đổi `syncStatus`. Khi tạo ao mới (`POST /api/v1/ponds`), hệ thống cũng phát 4 sự kiện `ThresholdUpdated` mặc định từ `PondProfileFactory`.
+- **Đồng bộ một lần cho ao tạo trước `OOP-43`:** Flyway V5 tạo `projection_sync_state` (`iot_threshold_projection_v1`). `ThresholdProjectionBackfill` luôn chờ RabbitMQ có sẵn cả hai queue `svc-iot-device.pond.threshold.updated` và `svc-iot-device.pond.sensor-mask.changed` (kể cả khi CSDL đang trống), rồi ghi một lần `SensorMaskChanged(false)` (không ghi audit) cho mọi kênh đang tắt có gắn bo và `ThresholdUpdated` cho mọi kênh dùng `occurredAt = sensor_configs.updated_at` (giới hạn không vượt quá giờ máy chủ) để không ghi đè cập nhật mới hơn. Khi gắn bo (`PUT /ponds/{pondId}/mac`), hệ thống cũng phát lại `SensorMaskChanged(false)` (không ghi audit) cho các kênh đang tắt. Nếu cần đồng bộ lại sau khi tạo mới `iot_device_schema`, đặt `UPDATE pond_config_schema.projection_sync_state SET completed_at = NULL WHERE sync_name = 'iot_threshold_projection_v1';` rồi khởi động lại service.
+- Lỗi mất kết nối RabbitMQ trong `OutboxRelayProcessor` không tăng `retry_count` và không chuyển sự kiện sang `FAILED` (tránh mất `ThresholdUpdated` / `SensorMaskChanged` khi broker dừng lâu).
+- `notifyChannels` chấp nhận mảng các giá trị `WEB_PUSH`, `EMAIL`, `MESSAGING` (cho phép `[]`), tự khử trùng và sắp xếp chuẩn hóa theo thứ tự enum để ổn định `Idempotency-Key`. Phản hồi `SensorChannelConfig` (`GET /ponds`, `GET /ponds/{pondId}`, `PATCH`) đã trả thêm `notifyChannels` (bỏ qua khi phát lại bản ghi V4 cũ của OOP-37 chưa có trường này).
+- Bản ghi cũ của OOP-37 trong `sensor_patch_results` (V4) tiếp tục tương thích ngược vì các trường mới (`threshold`, `notifyChannels`) dùng `NON_NULL` khi tuần tự hóa JSONB.
 
 ## PUT /ponds/{pondId}/layout
 

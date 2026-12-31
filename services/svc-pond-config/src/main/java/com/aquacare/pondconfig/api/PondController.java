@@ -130,9 +130,7 @@ public class PondController {
     UUID actor = userResolver.requireUserId(jwt);
     SensorPatchResult result =
         pondService.changeSensor(pondId, actor, requestParser.parseSensor(channel, body), key);
-    return new SensorChannelConfigResponse(
-        result.channel(), result.hidden(), result.enabled(), result.status(),
-        new ThresholdRuleResponse(result.min(), result.max(), result.holdSeconds()));
+    return pondMapper.toSensorResponse(result);
   }
 
   @PutMapping(path = "/{pondId}/layout", consumes = MediaType.APPLICATION_JSON_VALUE)

@@ -14,7 +14,29 @@ import org.springframework.util.Assert;
  * cập nhật từ sự kiện RabbitMQ {@code pond.mac.bound} và {@code pond.mac.unbound} (OOP-29).
  */
 @ConfigurationProperties("aquacare")
-public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
+public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat, Threshold threshold) {
+
+  @ConstructorBinding
+  public IotProperties {
+    if (ws == null) {
+      ws = new Ws(List.of());
+    }
+    if (heartbeat == null) {
+      heartbeat =
+          new Heartbeat(
+              Heartbeat.DEFAULT_OFFLINE_TIMEOUT_SECONDS,
+              Heartbeat.DEFAULT_CHECK_INTERVAL_MS,
+              Heartbeat.DEFAULT_REBOOT_TOLERANCE_SECONDS,
+              true);
+    }
+    if (threshold == null) {
+      threshold = new Threshold(Threshold.DEFAULT_MAX_FUTURE_SKEW_SECONDS);
+    }
+  }
+
+  public IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
+    this(mqtt, ws, heartbeat, null);
+  }
 
   public record Mqtt(String url, String username, String password, String clientId) {
     public Mqtt {
@@ -108,17 +130,19 @@ public record IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
     }
   }
 
-  public IotProperties {
-    if (ws == null) {
-      ws = new Ws(List.of());
+  public record Threshold(@DefaultValue("300") long maxFutureSkewSeconds) {
+
+    public static final long DEFAULT_MAX_FUTURE_SKEW_SECONDS = 300L;
+
+    @ConstructorBinding
+    public Threshold {
+      Assert.isTrue(
+          maxFutureSkewSeconds >= 0L,
+          "aquacare.threshold.max-future-skew-seconds must be >= 0");
     }
-    if (heartbeat == null) {
-      heartbeat =
-          new Heartbeat(
-              Heartbeat.DEFAULT_OFFLINE_TIMEOUT_SECONDS,
-              Heartbeat.DEFAULT_CHECK_INTERVAL_MS,
-              Heartbeat.DEFAULT_REBOOT_TOLERANCE_SECONDS,
-              true);
+
+    public Duration maxFutureSkew() {
+      return Duration.ofSeconds(maxFutureSkewSeconds);
     }
   }
 }

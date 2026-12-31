@@ -11,6 +11,7 @@ export * from './FirmwareRelease';
 export * from './GateBlocked';
 export * from './HardwarePackage';
 export * from './ModelError';
+export * from './NotifyChannel';
 export * from './Order';
 export * from './OtaJob';
 export * from './PatchPondsSensorsRequest';
