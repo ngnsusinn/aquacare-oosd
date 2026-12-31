@@ -187,8 +187,6 @@ npm audit --omit=dev
 
 ### Kiểm thử bảng điều khiển
 
-Trong thư mục `web`, chạy `node --test scripts/dashboard-layout.test.mjs` để kiểm tra thao tác trên các thẻ trùng mã và thiếu `id`.
-
 Để kiểm tra với dịch vụ thật, dùng tài khoản người nuôi và bo hoặc simulator có MAC đã gắn với ao.
 
 1. Kéo thẻ bằng tay nắm trên điện thoại, đổi cỡ rồi lưu. Tải lại, chuyển ao và đăng nhập trên thiết bị khác để đối chiếu từng bố cục.
