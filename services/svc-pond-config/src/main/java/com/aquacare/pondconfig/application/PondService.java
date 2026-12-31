@@ -180,6 +180,12 @@ public class PondService {
     // Flush immediately so DB unique constraint uq_ponds_device_mac guards concurrent bindings.
     savePondAndFlush(pond);
     outboxPublisher.appendMacBound(pond.getId(), deviceMac, ownerUserId, "MAC_BOUND", now);
+    for (SensorChannelConfig sensor : loadSortedSensors(pond.getId())) {
+      if (!sensor.isSamplingEnabled()) {
+        outboxPublisher.appendSensorMaskSnapshot(
+            pond.getId(), deviceMac, sensor.getChannelCode(), false, now, now);
+      }
+    }
   }
 
   @Transactional
