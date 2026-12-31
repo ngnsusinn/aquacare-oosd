@@ -1065,7 +1065,7 @@ components:
       properties:
         min: { type: number }
         max: { type: number }
-        holdSeconds: { type: integer, minimum: 0, default: 60 }
+        holdSeconds: { type: integer, minimum: 0 }
     NotifyChannel:
       type: string
       enum: [WEB_PUSH, EMAIL, MESSAGING]
