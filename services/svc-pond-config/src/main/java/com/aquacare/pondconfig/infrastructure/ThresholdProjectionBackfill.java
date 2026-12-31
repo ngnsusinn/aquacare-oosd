@@ -86,8 +86,7 @@ public class ThresholdProjectionBackfill {
         completed.set(true);
         return;
       }
-      long sensorCount = sensorConfigRepository.count();
-      if (sensorCount > 0L && !consumerQueuesReady()) {
+      if (!consumerQueuesReady()) {
         return;
       }
       Boolean finished = transactionTemplate.execute(status -> runLockedBackfill());
@@ -165,9 +164,9 @@ public class ThresholdProjectionBackfill {
               sensor.getPondId(), mac, sensor.getChannelCode(), false, snapshotAt, now);
           disabledMaskCount++;
         } else {
-          LOGGER.warn(
-              "Skipped SensorMaskChanged backfill for unbound pondId={} channel={}"
-                  + " (isSamplingEnabled=false)",
+          LOGGER.info(
+              "Deferred SensorMaskChanged(false) backfill for unbound pondId={} channel={} until a"
+                  + " device is bound",
               sensor.getPondId(),
               sensor.getChannelCode());
         }
