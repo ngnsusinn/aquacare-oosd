@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AquaCare Public API (qua api-gateway)
-  version: 0.2.4
+  version: 0.2.5
   description: |
     Hợp đồng REST Bắc – Nam giữa SPA React và 7 microservices, đi qua `api-gateway` (Kong).
     Hợp đồng Sprint 1 và các phần mở rộng cho Sprint 2–4.
@@ -533,7 +533,11 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
-        '504': { description: Bo mạch không phản hồi trong 3 giây }
+        '503':
+          description: Broker MQTT tạm thời không khả dụng, không thể gửi lệnh xuống bo mạch (MQTT_UNAVAILABLE)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /devices/firmware-releases:
     get:
       operationId: getFirmwareReleases

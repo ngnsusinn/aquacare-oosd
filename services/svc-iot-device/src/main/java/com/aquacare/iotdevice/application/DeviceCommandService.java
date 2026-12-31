@@ -7,9 +7,9 @@ import com.aquacare.iotdevice.domain.CommandStatus;
 import com.aquacare.iotdevice.domain.DeviceCommand;
 import com.aquacare.iotdevice.domain.DeviceCommandType;
 import com.aquacare.iotdevice.domain.DeviceRuntimeState;
-import com.aquacare.iotdevice.domain.MaskChangeCommandEvent;
 import com.aquacare.iotdevice.domain.MaskSyncStatus;
 import com.aquacare.iotdevice.domain.RelayCode;
+import com.aquacare.iotdevice.domain.SensorMaskChangedEvent;
 import com.aquacare.iotdevice.infrastructure.DeviceCommandRepository;
 import com.aquacare.iotdevice.infrastructure.DeviceOutboxPublisher;
 import com.aquacare.iotdevice.infrastructure.DeviceRuntimeStateRepository;
@@ -198,8 +198,12 @@ public class DeviceCommandService {
   /**
    * Nhận sự kiện {@code SensorMaskChanged} từ {@code svc-pond-config}, cập nhật mặt nạ mong muốn
    * sang {@code PENDING_SYNC}, gửi ngay {@code SET_MASK} nếu bo online hoặc giữ lại chờ bo online.
+   *
+   * <p>Chỉ ghi dấu {@code command_processed_events} sau khi đã xác nhận trạng thái MAC khớp {@code
+   * pondId} và đã áp dụng; nếu sự kiện tới trước {@code MacBound}, ném ngoại lệ để RabbitMQ thử lại
+   * mà không đánh mất lệnh {@code SET_MASK}.
    */
-  public void handleSensorMaskChanged(MaskChangeCommandEvent event) {
+  public void handleSensorMaskChanged(SensorMaskChangedEvent event) {
     MaskDispatchPlan plan =
         transactionTemplate.execute(status -> prepareSensorMaskChangeTx(event));
     if (plan == null) {
@@ -208,33 +212,57 @@ public class DeviceCommandService {
     executeMaskDispatchPlan(plan);
   }
 
-  private MaskDispatchPlan prepareSensorMaskChangeTx(MaskChangeCommandEvent event) {
-    Instant now = clock.instant();
-    if (!commandRepository.markMaskEventProcessedIfNew(
-        event.eventId(), event.eventType(), now)) {
+  private MaskDispatchPlan prepareSensorMaskChangeTx(SensorMaskChangedEvent event) {
+    if (commandRepository.isMaskEventProcessed(event.eventId())) {
       LOG.info("Bỏ sự kiện SensorMaskChanged trùng lặp eventId={}", event.eventId());
       return null;
     }
 
+    Instant now = clock.instant();
     String compactMac = event.deviceMac().compact();
     Optional<DeviceRuntimeState> existingOpt = stateRepository.findByMacForUpdate(compactMac);
     if (existingOpt.isEmpty()) {
       LOG.warn(
-          "Bỏ SensorMaskChanged eventId={} vì chưa có trạng thái cho MAC {}",
+          "Trì hoãn SensorMaskChanged eventId={} vì chưa có trạng thái cho MAC {} (chờ MacBound)",
           event.eventId(),
           event.deviceMac().colonSeparated());
-      return null;
+      throw new IllegalStateException(
+          "Chưa có device_runtime_states cho MAC "
+              + event.deviceMac().colonSeparated()
+              + " để xử lý SensorMaskChanged eventId="
+              + event.eventId());
     }
+
     DeviceRuntimeState state = existingOpt.get();
     if (!event.pondId().equals(state.logicalPondId())) {
+      if (state.bindingUpdatedAt() != null && !event.occurredAt().isAfter(state.bindingUpdatedAt())) {
+        commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
+        LOG.info(
+            "Bỏ SensorMaskChanged cũ eventId={} vì MAC {} đã đổi/gỡ liên kết tại {} (không còn"
+                + " gắn pondId={})",
+            event.eventId(),
+            event.deviceMac().colonSeparated(),
+            state.bindingUpdatedAt(),
+            event.pondId());
+        return null;
+      }
       LOG.warn(
-          "Bỏ SensorMaskChanged eventId={} vì MAC {} không còn gắn với pondId={}",
+          "Trì hoãn SensorMaskChanged eventId={} vì MAC {} chưa cập nhật gắn với pondId={} (chờ"
+              + " MacBound)",
           event.eventId(),
           event.deviceMac().colonSeparated(),
           event.pondId());
-      return null;
+      throw new IllegalStateException(
+          "MAC "
+              + event.deviceMac().colonSeparated()
+              + " chưa gắn với pondId="
+              + event.pondId()
+              + " khi nhận SensorMaskChanged eventId="
+              + event.eventId());
     }
+
     if (state.maskUpdatedAt() != null && event.occurredAt().isBefore(state.maskUpdatedAt())) {
+      commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
       LOG.info(
           "Bỏ SensorMaskChanged cũ hơn mốc hiện tại eventId={} mac={}",
           event.eventId(),
@@ -250,6 +278,7 @@ public class DeviceCommandService {
             compactMac, nextMask, MaskSyncStatus.PENDING_SYNC, event.occurredAt(), now);
 
     if (!updated.online()) {
+      commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
       LOG.info(
           "Bo {} đang offline: giữ SET_MASK (desiredAdcMask={}) ở trạng thái PENDING_SYNC",
           updated.colonMac(),
@@ -277,6 +306,7 @@ public class DeviceCommandService {
             now.plus(properties.command().ackTimeout()),
             null);
     commandRepository.insert(command);
+    commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
     return new MaskDispatchPlan(command, updated, true);
   }
 

@@ -1,4 +1,4 @@
--- V4__device_commands_and_mask_sync.sql
+-- V6__device_commands_and_mask_sync.sql
 -- Task: OOP-41 [S3-02] | Service: svc-iot-device | Schema: iot_device_schema
 -- Refs: SRS FR-DEV-001, FR-POND-003, NFR-PERF-001, contracts/asyncapi.yaml v0.2.2
 

@@ -141,6 +141,9 @@ public class DeviceRuntimeService {
       publishStatusAfterCommit(previousPondId, DeviceStatusSnapshot.unbound(previousPondId, now));
     }
     publishStatusAfterCommit(event.pondId(), DeviceStatusSnapshot.from(updated));
+    if (updated.online() && updated.maskSyncStatus() == MaskSyncStatus.PENDING_SYNC) {
+      dispatchPendingMaskAfterCommit(targetMac);
+    }
     LOG.info(
         "Đã cập nhật ánh xạ MAC {} -> pondId={} (eventId={})",
         event.deviceMac().colonSeparated(),

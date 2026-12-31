@@ -159,6 +159,16 @@ public class DeviceCommandRepository {
         nowUtc);
   }
 
+  public boolean isMaskEventProcessed(UUID eventId) {
+    Integer count =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM iot_device_schema.command_processed_events "
+                + "WHERE event_id = ?",
+            Integer.class,
+            new SqlParameterValue(Types.OTHER, eventId));
+    return count != null && count > 0;
+  }
+
   public boolean markMaskEventProcessedIfNew(UUID eventId, String eventType, Instant now) {
     int inserted =
         jdbc.update(
