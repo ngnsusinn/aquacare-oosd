@@ -56,6 +56,8 @@ aquacare:
     offline-check-interval-ms: ${HEARTBEAT_OFFLINE_CHECK_INTERVAL_MS:5000}
     reboot-tolerance-seconds: ${HEARTBEAT_REBOOT_TOLERANCE_SECONDS:5}
     detector-enabled: ${HEARTBEAT_DETECTOR_ENABLED:true}
+  threshold:
+    max-future-skew-seconds: ${THRESHOLD_MAX_FUTURE_SKEW_SECONDS:300}
   outbox:
     exchange: ${OUTBOX_EXCHANGE:aquacare.events}
     poll-delay-ms: ${OUTBOX_POLL_DELAY_MS:500}
