@@ -1,6 +1,6 @@
 # Hợp đồng giao tiếp AquaCare
 
-Bản **0.2.0** giữ các giao tiếp Sprint 1 và bổ sung hợp đồng cho Sprint 2–4 (OOP-25). `openapi.yaml` bản **0.2.1** thêm giá trị `CAMERA_ERROR` cho `endReason` của phiên cho ăn (OOP-34), bản **0.2.2** thêm thao tác gỡ bo theo MAC đã xác nhận (OOP-30), bản **0.2.3** hoàn thiện API lịch sử số đo và cho phép `TelemetryPoint.value` là `null` khi có `faultCode` (OOP-38). `asyncapi.yaml` bản **0.2.1** bổ sung kênh WebSocket `/ws/v1/ponds/{pondId}/live` và mô tả gói MQTT chỉ báo lỗi, cho phép `readings.<kênh> = null` khi kênh đó có mã lỗi (OOP-38). Quy trình thay đổi hợp đồng nằm ở [SRS, Phụ lục D.2](../docs/SRS.md).
+Bản **0.2.0** giữ các giao tiếp Sprint 1 và bổ sung hợp đồng cho Sprint 2–4 (OOP-25). `openapi.yaml` bản **0.2.1** thêm giá trị `CAMERA_ERROR` cho `endReason` của phiên cho ăn (OOP-34), bản **0.2.2** thêm thao tác gỡ bo theo MAC đã xác nhận (OOP-30), bản **0.2.3** hoàn thiện API lịch sử số đo và cho phép `TelemetryPoint.value` là `null` khi có `faultCode` (OOP-38). `asyncapi.yaml` bản **0.2.2** bổ sung bản tin xác nhận lô đồng bộ bù `MqttOfflineSyncAck` (`cmd: OFFLINE_SYNC_ACK`, theo `batchId`) trên `aquacare/nodes/{mac}/commands` (QoS 1) sau khi `svc-iot-device` đã commit CSDL và bổ sung `faults` tùy chọn trong `MqttOfflineBatch` (OOP-42). Bản **0.2.1** bổ sung kênh WebSocket `/ws/v1/ponds/{pondId}/live` và mô tả gói MQTT chỉ báo lỗi, cho phép `readings.<kênh> = null` khi kênh đó có mã lỗi (OOP-38). Quy trình thay đổi hợp đồng nằm ở [SRS, Phụ lục D.2](../docs/SRS.md).
 
 | Tệp | Phạm vi |
 |---|---|

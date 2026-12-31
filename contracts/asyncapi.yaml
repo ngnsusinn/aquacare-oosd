@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: AquaCare Events & Device Messaging
-  version: 0.2.1
+  version: 0.2.2
   description: |
     Hợp đồng bất đồng bộ của AquaCare cho Sprint 1–4, gồm ba phần:
 
@@ -237,6 +237,7 @@ channels:
           - { $ref: '#/components/messages/MqttFeeder' }
           - { $ref: '#/components/messages/MqttSafetyParams' }
           - { $ref: '#/components/messages/MqttOta' }
+          - { $ref: '#/components/messages/MqttOfflineSyncAck' }
   aquacare/nodes/{mac}/ack:
     servers: [mqtt-broker]
     parameters:
@@ -577,7 +578,11 @@ components:
               properties:
                 seq: { type: integer }
                 recordedAt: { type: string, format: date-time }
-                readings: { type: object, additionalProperties: { type: number } }
+                readings: { type: object, additionalProperties: { type: [number, 'null'] } }
+                faults:
+                  type: object
+                  description: Mã lỗi đầu dò theo kênh (PH, TDS, TEMP, LEVEL), tối đa 64 ký tự
+                  additionalProperties: { type: string, minLength: 1, maxLength: 64 }
                 feederEvent:
                   type: object
                   description: Xung cho ăn do lịch hẹn giờ chạy lúc mất mạng (đã xả hoặc bị chặn)
@@ -655,6 +660,24 @@ components:
           url: { type: string }
           sha256: { type: string }
           targetMcu: { type: string, enum: [ESP32, STM32_BUNDLE] }
+    MqttOfflineSyncAck:
+      name: MqttOfflineSyncAck
+      title: Xác nhận đã lưu lô đồng bộ bù theo batchId
+      description: >-
+        svc-iot-device chỉ phát bản tin này trên aquacare/nodes/{mac}/commands (QoS 1) sau khi giao
+        dịch lưu iot_device_schema.telemetry_logs và offline_sync_batches đã commit thành công. Nếu
+        lô đã được xác nhận trước đó (gửi lại cùng batchId), dịch vụ vẫn trả lại xác nhận mà không
+        ghi trùng bản ghi (FR-DEV-002, NFR-REL-002, NFR-REL-004, OOP-42).
+      payload:
+        type: object
+        required: [cmd, batchId, status, acceptedRecords, duplicateRecords, confirmedAt]
+        properties:
+          cmd: { const: OFFLINE_SYNC_ACK }
+          batchId: { type: string, minLength: 1, maxLength: 128 }
+          status: { type: string, enum: [CONFIRMED] }
+          acceptedRecords: { type: integer, minimum: 0 }
+          duplicateRecords: { type: integer, minimum: 0 }
+          confirmedAt: { type: string, format: date-time }
     MqttAck:
       payload:
         type: object

@@ -1,12 +1,13 @@
-# svc-iot-device (OOP-7, OOP-29, OOP-38, OOP-43)
+# svc-iot-device (OOP-7, OOP-29, OOP-38, OOP-42, OOP-43)
 
 Cửa ngõ duy nhất giữa hệ thống và bo mạch IoT (`iot_device_schema`).
 
 ```
 svc-pond-config ──RabbitMQ (pond.mac.bound / unbound)────────────> svc-iot-device ──> iot_device_schema.device_runtime_states
 svc-pond-config ──RabbitMQ (pond.threshold.updated / sensor-mask)> svc-iot-device ──> iot_device_schema.threshold_projection
-bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosquitto ──> svc-iot-device
-                                                                               ├──> iot_device_schema.telemetry_logs
+bo mạch / giả lập ──MQTT (telemetry QoS1, offline-sync QoS1, heartbeat QoS0)──> Mosquitto ──> svc-iot-device
+                                                                               ├──> iot_device_schema.telemetry_logs & offline_sync_batches
+                                                                               ├──> Mosquitto (aquacare/nodes/{mac}/commands: OFFLINE_SYNC_ACK)
                                                                                ├──> iot_device_schema.outbox_events ──> RabbitMQ (device.offline, device.telemetry.ingested, device.threshold.breached / recovered)
                                                                                └──> WebSocket /ws/v1/ponds/{pondId}/live (telemetry & device_status)
 ```
@@ -21,7 +22,7 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
 2. **Thu nhận Telemetry & lịch sử số đo (OOP-7, OOP-38):**
    - Subscribe `aquacare/nodes/+/telemetry` (QoS 1), kiểm tra payload `MqttTelemetry`. Kênh lạ ngoài `PH`, `TDS`, `TEMP`, `LEVEL` bị bỏ qua; `faults` chỉ nhận khóa thuộc 4 kênh với mã lỗi không rỗng, tối đa 64 ký tự.
    - Nếu một kênh vừa có số đo vừa có mã lỗi, mã lỗi thắng: `measured_value = NULL`, `fault_code = <mã lỗi>` (FR-MON-001); `readings.<kênh> = null` cũng được chấp nhận khi kênh đó có mã lỗi trong `faults`. Gói chỉ có `faults` vẫn được lưu và đẩy WebSocket, nhưng không phát `TelemetryIngested`.
-   - Lưu từng kênh vào `telemetry_logs` với khóa lũy đẳng `{mac}:{seq}:{channel_code}`, ghi `TelemetryIngested` (`device.telemetry.ingested`) cùng kết quả đánh giá ngưỡng vào `iot_device_schema.outbox_events` trong cùng giao dịch (`TON-01-03`), rồi đẩy WebSocket `type: "telemetry"` sau khi commit (kèm `isOfflineSynced: false` và `faults` nếu có). `TelemetryIngested` chỉ phát khi gói có ít nhất một kênh số đo hợp lệ; `deviceMac` giữ định dạng 12 ký tự hex để tương thích consumer cũ.
+   - Lưu từng kênh vào `telemetry_logs` với khóa lũy đẳng `{mac}:{seq}:{channel_code}` và `record_seq` (bảo vệ khử trùng hai chiều với `offline-sync` bằng `UNIQUE INDEX` `uq_telemetry_logs_mac_channel_recorded_at_seq`), ghi `TelemetryIngested` (`device.telemetry.ingested`) cùng kết quả đánh giá ngưỡng vào `iot_device_schema.outbox_events` trong cùng giao dịch (`TON-01-03`), rồi đẩy WebSocket `type: "telemetry"` sau khi commit (kèm `isOfflineSynced: false` và `faults` nếu có). `TelemetryIngested` chỉ phát khi gói có ít nhất một kênh số đo hợp lệ; `deviceMac` giữ định dạng 12 ký tự hex để tương thích consumer cũ.
    - Cung cấp `GET /api/v1/ponds/{pondId}/telemetry` để đọc lịch sử số đo (xem mục riêng bên dưới).
 3. **Đánh giá ngưỡng cảnh báo & chống dao động (OOP-43 / S3-10):**
    - Tiêu thụ lũy đẳng `pond.threshold.updated` (`ThresholdUpdated`) qua queue `svc-iot-device.pond.threshold.updated` (+ `.dlq`) và `pond.sensor-mask.changed` (`SensorMaskChanged`) qua queue `svc-iot-device.pond.sensor-mask.changed` (+ `.dlq`), lưu vào `iot_device_schema.threshold_projection` (`V4__create_threshold_projection.sql`).
@@ -34,7 +35,13 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
    - Lưu `last_heartbeat_at`, `current_fw_version`, `last_uptime_sec`, `last_rssi` và chuyển `is_online = true`.
    - Chặn các gói heartbeat đến trễ/trùng lặp/đảo thứ tự (cũ hơn `last_heartbeat_at` hoặc `uptimeSec <= last_uptime_sec` không khớp kịch bản khởi động lại) để tránh nhấp nháy trạng thái hoặc gia hạn `last_heartbeat_at` ngoài ý muốn.
    - Bộ quét định kỳ chuyển các thiết bị có `last_heartbeat_at` quá 90 giây sang `Offline` một cách nguyên tử, ghi đúng **một** sự kiện `DeviceOffline` (`device.offline`) vào `iot_device_schema.outbox_events` trong cùng giao dịch rồi relay lên RabbitMQ (bật Publisher Confirms + FIFO theo `aggregate_id`), đồng thời đẩy `device_status` lên WebSocket. Khi có heartbeat mới trở lại, thiết bị chuyển lại `Online`.
-5. **Cung cấp trạng thái kết nối cho Web (FR-MON-001):**
+5. **Nhận đồng bộ bù ngoại tuyến không trùng (OOP-42 / S3-06, FR-DEV-002, NFR-REL-002, NFR-REL-004):**
+   - Subscribe `aquacare/nodes/+/offline-sync` (QoS 1), kiểm tra chặt payload `MqttOfflineBatch` (`batchId`, `records[]`, tùy chọn `overflowed`, `readings`, `faults`, `feederEvent`). Chấp nhận hợp lệ bản ghi chỉ có `faults` không có `readings`, và chấp nhận an toàn bản ghi chỉ có `feederEvent` mà không làm rớt cả lô; lô sai định dạng chỉ ghi cảnh báo và bỏ qua (không làm mất lô khác, không xác nhận).
+   - Khử trùng nguyên tử hai chiều giữa `offline-sync` và live `telemetry` theo `(MAC, recordedAt micro-giây, seq, channel)` qua `UNIQUE INDEX uq_telemetry_logs_mac_channel_recorded_at_seq` (`V6__create_offline_sync_batches.sql`) cùng bảng lũy đẳng `iot_device_schema.offline_sync_batches (device_mac, batch_id)`.
+   - Chèn theo từng chunk multi-row `INSERT ... VALUES ... ON CONFLICT DO NOTHING RETURNING *` với `is_offline_synced = true` và đúng `recorded_at` gốc từ bo mạch (hiển thị đúng vị trí thời gian trên `GET /api/v1/ponds/{pondId}/telemetry`), đồng thời ghi hàng loạt `TelemetryIngested(isOfflineSynced = true, correlationId = batchId)` vào `outbox_events` trong cùng giao dịch.
+   - **Chỉ phát bản tin xác nhận `MqttOfflineSyncAck` (`cmd: "OFFLINE_SYNC_ACK"`, theo `batchId`) lên `aquacare/nodes/{mac}/commands` (QoS 1) sau khi giao dịch CSDL commit thành công.** Khi CSDL lỗi hoặc MAC chưa gắn ao, tuyệt đối không xác nhận lô.
+   - Tuyệt đối không chạy `ThresholdEvaluator` (không phát cảnh báo vượt ngưỡng trễ) cho số đo đồng bộ bù.
+6. **Cung cấp trạng thái kết nối cho Web (FR-MON-001):**
    - **WebSocket `/ws/v1/ponds/{pondId}/live`:** ngay sau bản tin `auth` hợp lệ, gửi ảnh chụp `type: "device_status"` (`ONLINE` / `OFFLINE` / `UNBOUND`), và tiếp tục đẩy mỗi khi nhận heartbeat, phát hiện Offline hoặc đổi liên kết MAC.
 
 ## API lịch sử số đo (OOP-38 / LOI-02-02)
@@ -60,7 +67,7 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, heartbeat QoS0)──> Mosqu
 
 Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
 Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
-Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql`, `V4__create_threshold_projection.sql` và `V5__index_outbox_pending_aggregate.sql`.
+Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql`, `V4__create_threshold_projection.sql`, `V5__index_outbox_pending_aggregate.sql` và `V6__create_offline_sync_batches.sql`.
 
 Từ thư mục gốc của repo, chạy:
 
@@ -154,5 +161,6 @@ Nếu bo mạch chưa gắn ao khi mất kết nối, trường `pondId` đượ
 ## Giới hạn hiện tại
 
 - WebSocket `/ws/v1/ponds/{pondId}/live` đã kiểm tra chữ ký RS256 JWT, `exp`, `iss`, vai trò `CUSTOMER` và quyền sở hữu ao qua `svc-pond-config` (OOP-27).
-- `DeviceOffline` (`aggregate_type = DEVICE`), `TelemetryIngested` (`aggregate_type = TELEMETRY`, sửa `TON-01-03`), `ThresholdBreached` và `ThresholdRecovered` (`aggregate_type = THRESHOLD`) đều đi qua Transactional Outbox (`iot_device_schema.outbox_events`) tách `aggregate_type` để không chặn FIFO lẫn nhau.
-- API lịch sử chỉ đọc `telemetry_logs`; việc ghi nhận đồng bộ bù (`is_offline_synced = true`) thuộc OOP-42 và gửi lệnh MQTT `SET_MASK` / ACK thuộc OOP-41 (queue `svc-iot-device.pond.sensor-mask.changed` đã được OOP-43 khai báo sẵn để cập nhật `threshold_projection`).
+- `DeviceOffline` (`aggregate_type = DEVICE`), `TelemetryIngested` (`aggregate_type = TELEMETRY`, sửa `TON-01-03`, gồm cả luồng live và đồng bộ bù `isOfflineSynced = true`), `ThresholdBreached` và `ThresholdRecovered` (`aggregate_type = THRESHOLD`) đều đi qua Transactional Outbox (`iot_device_schema.outbox_events`) tách `aggregate_type` để không chặn FIFO lẫn nhau.
+- Đồng bộ bù ngoại tuyến (`is_offline_synced = true`, khử trùng hai chiều theo `(MAC, recordedAt, seq)`, xác nhận `OFFLINE_SYNC_ACK` theo `batchId`) đã được triển khai ở OOP-42 (`V6__create_offline_sync_batches.sql`); bản ghi `feederEvent` trong lô bù hiện được chấp nhận an toàn và sẽ lưu xung cho ăn từ Sprint 5.
+- Gửi lệnh MQTT `RELAY` / `SET_MASK` và theo dõi ACK thuộc OOP-41 (queue `svc-iot-device.pond.sensor-mask.changed` đã được OOP-43 khai báo sẵn để cập nhật `threshold_projection`).
