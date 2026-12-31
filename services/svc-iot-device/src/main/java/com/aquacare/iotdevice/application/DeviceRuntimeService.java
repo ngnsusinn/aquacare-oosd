@@ -127,15 +127,25 @@ public class DeviceRuntimeService {
 
     UUID previousPondId = target.logicalPondId();
     if (event.pondId().equals(previousPondId)) {
+      DeviceRuntimeState current = target;
       if (target.bindingUpdatedAt() == null
           || event.occurredAt().isAfter(target.bindingUpdatedAt())) {
-        stateRepository.updateBinding(targetMac, event.pondId(), event.occurredAt(), now);
+        current =
+            stateRepository.updateBinding(targetMac, event.pondId(), event.occurredAt(), now);
+      }
+      DeviceRuntimeState synced = deviceCommandService.applyPendingMasksOnMacBoundTx(current, now);
+      if (synced.maskSyncStatus() == MaskSyncStatus.PENDING_SYNC) {
+        publishStatusAfterCommit(event.pondId(), DeviceStatusSnapshot.from(synced));
+        if (synced.online()) {
+          dispatchPendingMaskAfterCommit(targetMac);
+        }
       }
       return;
     }
 
     DeviceRuntimeState updated =
         stateRepository.updateBinding(targetMac, event.pondId(), event.occurredAt(), now);
+    updated = deviceCommandService.applyPendingMasksOnMacBoundTx(updated, now);
 
     if (previousPondId != null) {
       publishStatusAfterCommit(previousPondId, DeviceStatusSnapshot.unbound(previousPondId, now));
@@ -181,6 +191,8 @@ public class DeviceRuntimeService {
       if (existing.bindingUpdatedAt() == null
           || event.occurredAt().isAfter(existing.bindingUpdatedAt())) {
         stateRepository.updateBinding(targetMac, null, event.occurredAt(), now);
+        deviceCommandService.discardObsoletePendingMasksOnUnboundTx(
+            targetMac, event.pondId(), event.occurredAt(), now);
         LOG.info(
             "Ghi nhận mốc gỡ ánh xạ MacUnbound cho MAC {} (chưa gắn ao) tại occurredAt={}"
                 + " (eventId={})",
@@ -201,6 +213,8 @@ public class DeviceRuntimeService {
     }
 
     stateRepository.updateBinding(targetMac, null, event.occurredAt(), now);
+    deviceCommandService.discardObsoletePendingMasksOnUnboundTx(
+        targetMac, event.pondId(), event.occurredAt(), now);
     publishStatusAfterCommit(event.pondId(), DeviceStatusSnapshot.unbound(event.pondId(), now));
     LOG.info(
         "Đã gỡ ánh xạ MAC {} khỏi pondId={} (eventId={})",

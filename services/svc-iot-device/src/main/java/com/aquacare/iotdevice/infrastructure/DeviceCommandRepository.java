@@ -3,7 +3,10 @@ package com.aquacare.iotdevice.infrastructure;
 import com.aquacare.iotdevice.domain.CommandStatus;
 import com.aquacare.iotdevice.domain.DeviceCommand;
 import com.aquacare.iotdevice.domain.DeviceCommandType;
+import com.aquacare.iotdevice.domain.DeviceMac;
 import com.aquacare.iotdevice.domain.RelayCode;
+import com.aquacare.iotdevice.domain.SensorChannel;
+import com.aquacare.iotdevice.domain.SensorMaskChangedEvent;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -31,6 +34,9 @@ public class DeviceCommandRepository {
           + "created_at, expires_at, completed_at";
 
   private static final RowMapper<DeviceCommand> ROW_MAPPER = DeviceCommandRepository::mapRow;
+
+  private static final RowMapper<SensorMaskChangedEvent> PENDING_MASK_MAPPER =
+      DeviceCommandRepository::mapPendingMaskRow;
 
   private final JdbcTemplate jdbc;
 
@@ -179,6 +185,82 @@ public class DeviceCommandRepository {
             eventType,
             new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(now)));
     return inserted > 0;
+  }
+
+  public void savePendingMaskEvent(SensorMaskChangedEvent event, Instant receivedAt) {
+    jdbc.update(
+        "INSERT INTO iot_device_schema.pending_mask_events "
+            + "(event_id, logical_pond_id, device_mac, channel_code, sampling_enabled, "
+            + "correlation_id, occurred_at, received_at) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING",
+        new SqlParameterValue(Types.OTHER, event.eventId()),
+        new SqlParameterValue(Types.OTHER, event.pondId()),
+        event.deviceMac().compact(),
+        event.channel().name(),
+        event.samplingEnabled(),
+        event.correlationId(),
+        new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(event.occurredAt())),
+        new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(receivedAt)));
+  }
+
+  public List<SensorMaskChangedEvent> findPendingMaskEventsForUpdate(
+      String compactMac, UUID pondId) {
+    return jdbc.query(
+        "SELECT event_id, logical_pond_id, device_mac, channel_code, sampling_enabled, "
+            + "correlation_id, occurred_at "
+            + "FROM iot_device_schema.pending_mask_events "
+            + "WHERE device_mac = ? AND logical_pond_id = ? "
+            + "ORDER BY occurred_at ASC FOR UPDATE",
+        PENDING_MASK_MAPPER,
+        compactMac,
+        new SqlParameterValue(Types.OTHER, pondId));
+  }
+
+  public List<SensorMaskChangedEvent> findObsoletePendingMaskEventsForOtherPondsForUpdate(
+      String compactMac, UUID boundPondId, Instant boundAt) {
+    return jdbc.query(
+        "SELECT event_id, logical_pond_id, device_mac, channel_code, sampling_enabled, "
+            + "correlation_id, occurred_at "
+            + "FROM iot_device_schema.pending_mask_events "
+            + "WHERE device_mac = ? AND logical_pond_id <> ? AND occurred_at <= ? "
+            + "ORDER BY occurred_at ASC FOR UPDATE",
+        PENDING_MASK_MAPPER,
+        compactMac,
+        new SqlParameterValue(Types.OTHER, boundPondId),
+        new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(boundAt)));
+  }
+
+  public List<SensorMaskChangedEvent> findObsoletePendingMaskEventsForUnboundForUpdate(
+      String compactMac, UUID unboundPondId, Instant unboundAt) {
+    return jdbc.query(
+        "SELECT event_id, logical_pond_id, device_mac, channel_code, sampling_enabled, "
+            + "correlation_id, occurred_at "
+            + "FROM iot_device_schema.pending_mask_events "
+            + "WHERE device_mac = ? AND logical_pond_id = ? AND occurred_at <= ? "
+            + "ORDER BY occurred_at ASC FOR UPDATE",
+        PENDING_MASK_MAPPER,
+        compactMac,
+        new SqlParameterValue(Types.OTHER, unboundPondId),
+        new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(unboundAt)));
+  }
+
+  public void deletePendingMaskEvent(UUID eventId) {
+    jdbc.update(
+        "DELETE FROM iot_device_schema.pending_mask_events WHERE event_id = ?",
+        new SqlParameterValue(Types.OTHER, eventId));
+  }
+
+  private static SensorMaskChangedEvent mapPendingMaskRow(ResultSet rs, int rowNum)
+      throws SQLException {
+    return new SensorMaskChangedEvent(
+        rs.getObject("event_id", UUID.class),
+        SensorMaskChangedEvent.EVENT_TYPE,
+        toInstant(rs.getObject("occurred_at", OffsetDateTime.class)),
+        rs.getString("correlation_id"),
+        rs.getObject("logical_pond_id", UUID.class),
+        DeviceMac.parseCompactFormat(rs.getString("device_mac")),
+        SensorChannel.valueOf(rs.getString("channel_code")),
+        rs.getBoolean("sampling_enabled"));
   }
 
   private static DeviceCommand mapRow(ResultSet rs, int rowNum) throws SQLException {

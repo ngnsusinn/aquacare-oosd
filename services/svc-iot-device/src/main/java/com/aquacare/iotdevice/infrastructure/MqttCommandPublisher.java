@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.integration.mqtt.outbound.MqttPahoMessageHandler;
 import org.springframework.integration.mqtt.support.MqttHeaders;
 import org.springframework.messaging.Message;
@@ -25,7 +26,9 @@ public class MqttCommandPublisher {
   private final MqttPahoMessageHandler outboundHandler;
   private final ObjectMapper json;
 
-  public MqttCommandPublisher(MqttPahoMessageHandler mqttCommandOutboundHandler, ObjectMapper json) {
+  public MqttCommandPublisher(
+      @Qualifier("mqttCommandOutboundHandler") MqttPahoMessageHandler mqttCommandOutboundHandler,
+      ObjectMapper json) {
     this.outboundHandler = mqttCommandOutboundHandler;
     this.json = json;
   }

@@ -1,6 +1,6 @@
--- V6__device_commands_and_mask_sync.sql
+-- V7__device_commands_and_mask_sync.sql
 -- Task: OOP-41 [S3-02] | Service: svc-iot-device | Schema: iot_device_schema
--- Refs: SRS FR-DEV-001, FR-POND-003, NFR-PERF-001, contracts/asyncapi.yaml v0.2.2
+-- Refs: SRS FR-DEV-001, FR-POND-003, NFR-PERF-001, contracts/asyncapi.yaml v0.2.3
 
 ALTER TABLE iot_device_schema.device_runtime_states
     ADD COLUMN IF NOT EXISTS desired_adc_mask SMALLINT NOT NULL DEFAULT 15,
@@ -75,12 +75,36 @@ CREATE TABLE IF NOT EXISTS iot_device_schema.command_processed_events (
     )
 );
 
+-- Hộp thư chờ bền vững (inbox/pending) cho SensorMaskChanged đến trước MacBound:
+-- đảm bảo không mất SET_MASK vào DLQ khi MacBound đến muộn hoặc service restart, và giữ
+-- device_runtime_states luôn nhất quán với threshold_projection.
+CREATE TABLE IF NOT EXISTS iot_device_schema.pending_mask_events (
+    event_id         UUID         PRIMARY KEY,
+    logical_pond_id  UUID         NOT NULL,
+    device_mac       VARCHAR(17)  NOT NULL,
+    channel_code     VARCHAR(16)  NOT NULL,
+    sampling_enabled BOOLEAN      NOT NULL,
+    correlation_id   VARCHAR(128) NOT NULL,
+    occurred_at      TIMESTAMPTZ  NOT NULL,
+    received_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_pending_mask_events_mac_format CHECK (
+        device_mac ~ '^[0-9A-F]{12}$'
+    ),
+    CONSTRAINT chk_pending_mask_events_channel CHECK (
+        channel_code IN ('PH', 'TDS', 'TEMP', 'LEVEL')
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_mask_events_mac_pond_occurred
+    ON iot_device_schema.pending_mask_events (device_mac, logical_pond_id, occurred_at ASC);
+
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'svc_iot_device') THEN
         GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
             iot_device_schema.device_commands,
-            iot_device_schema.command_processed_events
+            iot_device_schema.command_processed_events,
+            iot_device_schema.pending_mask_events
         TO svc_iot_device;
     END IF;
 END $$;
