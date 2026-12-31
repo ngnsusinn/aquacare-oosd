@@ -1,7 +1,6 @@
 package com.aquacare.iotdevice.domain;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -13,19 +12,23 @@ import java.util.Set;
  *
  * @param batchId định danh lũy đẳng của lô (1..128 ký tự)
  * @param overflowed cờ báo bộ đệm vòng trên bo đã từng ghi đè mẫu cũ
- * @param records danh sách bản ghi hợp lệ đã khử trùng nội bộ theo {@code (seq, recordedAt)}
+ * @param records danh sách bản ghi cảm biến hợp lệ đã khử trùng nội bộ theo {@code (seq,
+ *     recordedAtMicros)}
+ * @param feederOnlyRecords số bản ghi hợp lệ chỉ chứa {@code feederEvent} (không có số đo/lỗi cảm
+ *     biến; không làm rớt lô)
  * @param intraBatchDuplicates số bản ghi trùng lặp ngay bên trong lô
  */
 public record OfflineSyncBatch(
     String batchId,
     boolean overflowed,
     List<TelemetryRecord> records,
+    int feederOnlyRecords,
     int intraBatchDuplicates) {
 
   public static final int MAX_BATCH_ID_LENGTH = 128;
   public static final int MAX_RECORDS_PER_BATCH = 5_000;
 
-  private record RecordKey(long seq, Instant recordedAt) {}
+  private record RecordKey(long seq, long recordedAtEpochMicros) {}
 
   public static OfflineSyncBatch from(JsonNode root) {
     if (root == null || !root.isObject()) {
@@ -61,26 +64,32 @@ public record OfflineSyncBatch(
 
     List<TelemetryRecord> uniqueRecords = new ArrayList<>(recordsNode.size());
     Set<RecordKey> seen = new HashSet<>(recordsNode.size());
+    int feederOnly = 0;
     int intraDuplicates = 0;
     for (int i = 0; i < recordsNode.size(); i++) {
-      TelemetryRecord parsed;
+      TelemetryRecord.OfflineEntry entry;
       try {
-        parsed = TelemetryRecord.from(recordsNode.get(i));
+        entry = TelemetryRecord.fromOfflineItem(recordsNode.get(i));
       } catch (IllegalArgumentException ex) {
         throw new IllegalArgumentException("records[" + i + "]: " + ex.getMessage(), ex);
       }
-      RecordKey key = new RecordKey(parsed.seq(), parsed.recordedAt());
-      if (seen.add(key)) {
-        uniqueRecords.add(parsed);
-      } else {
+      RecordKey key =
+          new RecordKey(entry.seq(), TelemetryRecord.toEpochMicros(entry.recordedAt()));
+      if (!seen.add(key)) {
         intraDuplicates++;
+        continue;
+      }
+      if (entry.telemetry() != null) {
+        uniqueRecords.add(entry.telemetry());
+      } else if (entry.hasFeederEvent()) {
+        feederOnly++;
       }
     }
     return new OfflineSyncBatch(
-        batchId, overflowed, List.copyOf(uniqueRecords), intraDuplicates);
+        batchId, overflowed, List.copyOf(uniqueRecords), feederOnly, intraDuplicates);
   }
 
   public int totalRecordCount() {
-    return records.size() + intraBatchDuplicates;
+    return records.size() + feederOnlyRecords + intraBatchDuplicates;
   }
 }

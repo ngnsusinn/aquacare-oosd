@@ -1,4 +1,4 @@
--- V4__create_offline_sync_batches.sql
+-- V6__create_offline_sync_batches.sql
 -- Task: OOP-42 [S3-06] | Service: svc-iot-device | Schema: iot_device_schema
 -- Refs: SRS FR-DEV-002, NFR-REL-002, NFR-REL-004, contracts/asyncapi.yaml v0.2.2
 
@@ -22,8 +22,18 @@ CREATE TABLE IF NOT EXISTS iot_device_schema.offline_sync_batches (
     )
 );
 
-CREATE INDEX IF NOT EXISTS idx_telemetry_logs_mac_channel_recorded_at
-    ON iot_device_schema.telemetry_logs (device_mac, channel_code, recorded_at);
+-- Lưu seq của bản ghi để bảo vệ khử trùng hai chiều (live <-> offline-sync) ở cấp UNIQUE index
+-- mà vẫn giữ tương thích ngược khóa idempotency_key {mac}:{seq}:{channel} của luồng live OOP-7.
+ALTER TABLE iot_device_schema.telemetry_logs
+    ADD COLUMN IF NOT EXISTS record_seq BIGINT;
+
+UPDATE iot_device_schema.telemetry_logs
+   SET record_seq = split_part(idempotency_key, ':', 2)::BIGINT
+ WHERE record_seq IS NULL
+   AND split_part(idempotency_key, ':', 2) ~ '^-?[0-9]+$';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_telemetry_logs_mac_channel_recorded_at_seq
+    ON iot_device_schema.telemetry_logs (device_mac, channel_code, recorded_at, record_seq);
 
 DO $$
 BEGIN

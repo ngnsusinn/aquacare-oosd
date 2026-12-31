@@ -7,7 +7,9 @@ import com.aquacare.iotdevice.domain.TelemetryRecord;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
@@ -16,7 +18,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 /**
  * Ghi các sự kiện miền của {@code svc-iot-device} vào {@code iot_device_schema.outbox_events}
- * trong cùng giao dịch nghiệp vụ (Transactional Outbox, AsyncAPI 2.6, TON-01-03, OOP-43).
+ * trong cùng giao dịch nghiệp vụ (Transactional Outbox, AsyncAPI 2.6, TON-01-03, OOP-42, OOP-43).
  */
 @Component
 public class DeviceOutboxPublisher {
@@ -71,19 +73,65 @@ public class DeviceOutboxPublisher {
    */
   public UUID appendTelemetryIngested(
       UUID pondId, String compactMac, TelemetryRecord record, Instant occurredAt) {
-    Map<String, Object> body = new LinkedHashMap<>();
-    body.put("pondId", pondId.toString());
-    body.put("deviceMac", compactMac);
-    body.put("recordedAt", record.recordedAt().toString());
-    body.put("isOfflineSynced", false);
-    body.put("readings", record.readings());
     return appendEvent(
         AGGREGATE_TYPE_TELEMETRY,
         compactMac,
         EVENT_TELEMETRY_INGESTED,
         ROUTING_TELEMETRY_INGESTED,
         occurredAt,
-        body);
+        telemetryIngestedBody(pondId, compactMac, record, false));
+  }
+
+  /**
+   * Ghi hàng loạt {@code TelemetryIngested} (kèm {@code isOfflineSynced} và giữ nguyên {@code
+   * correlationId} từ MDC như {@code batchId}) vào {@code outbox_events} trong cùng giao dịch lưu
+   * lô đồng bộ bù (OOP-42).
+   */
+  public void appendTelemetryIngestedBatch(
+      UUID pondId,
+      String compactMac,
+      List<TelemetryRecord> records,
+      boolean isOfflineSynced,
+      Instant occurredAt) {
+    if (records == null || records.isEmpty()) {
+      return;
+    }
+    String mdcCorrelationId = CorrelationIdContext.current().orElse(null);
+    List<DeviceOutboxEvent> batch = new ArrayList<>(records.size());
+    for (TelemetryRecord record : records) {
+      if (record.readings().isEmpty()) {
+        continue;
+      }
+      UUID eventId = UUID.randomUUID();
+      String correlationId = mdcCorrelationId != null ? mdcCorrelationId : eventId.toString();
+      Map<String, Object> payload = new LinkedHashMap<>();
+      payload.put("eventId", eventId.toString());
+      payload.put("eventType", EVENT_TELEMETRY_INGESTED);
+      payload.put("occurredAt", occurredAt.toString());
+      payload.put("correlationId", correlationId);
+      payload.putAll(telemetryIngestedBody(pondId, compactMac, record, isOfflineSynced));
+      batch.add(
+          new DeviceOutboxEvent(
+              eventId,
+              null,
+              AGGREGATE_TYPE_TELEMETRY,
+              compactMac,
+              EVENT_TELEMETRY_INGESTED,
+              ROUTING_TELEMETRY_INGESTED,
+              correlationId,
+              serializeJson(payload),
+              OutboxStatus.PENDING,
+              0,
+              null,
+              occurredAt,
+              occurredAt,
+              null));
+    }
+    if (batch.isEmpty()) {
+      return;
+    }
+    outboxRepository.insertBatch(batch);
+    scheduleRelayAfterCommit();
   }
 
   /** Ghi {@code ThresholdBreached} vào outbox theo khóa tổng hợp {@code pondId:channel}. */
@@ -123,6 +171,17 @@ public class DeviceOutboxPublisher {
         ROUTING_THRESHOLD_RECOVERED,
         occurredAt,
         body);
+  }
+
+  private static Map<String, Object> telemetryIngestedBody(
+      UUID pondId, String compactMac, TelemetryRecord record, boolean isOfflineSynced) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("pondId", pondId.toString());
+    body.put("deviceMac", compactMac);
+    body.put("recordedAt", record.recordedAt().toString());
+    body.put("isOfflineSynced", isOfflineSynced);
+    body.put("readings", record.readings());
+    return body;
   }
 
   private UUID appendEvent(
