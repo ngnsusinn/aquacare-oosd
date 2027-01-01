@@ -102,13 +102,28 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     if (!mac || data.pondId !== pondId || normalize(data.deviceMac) !== normalize(mac)) return;
     if (data.type === 'device_status') {
       online = data.online === true && data.status === 'ONLINE';
+      const late = data.reconciledRelayAck as Frame | undefined;
       for (const relay of ['PUMP','AERATOR'] as const) {
-        // Only the initial snapshot of each socket can refresh a known position.
-        if (!needsSnapshot && value[relay].on !== undefined) continue;
+        // A heartbeat also carries a bitmap. Only an attributed reconciliation
+        // may update a known relay between initial snapshots.
+        const reconciled = late?.relay === relay &&
+          (late.status === 'APPLIED' || late.status === 'DUPLICATE');
+        if (!reconciled && !needsSnapshot && value[relay].on !== undefined) continue;
         const states = data.relays as Frame | undefined;
+        const bit = relay === 'PUMP' ? 1 : 2;
         const on = states?.[relay] ?? (typeof data.relayBitmap === 'number'
-          ? Boolean(data.relayBitmap & (relay === 'PUMP' ? 1 : 2)) : undefined);
+          ? Boolean(data.relayBitmap & bit) : undefined);
         const time = Date.parse(String(data.updatedAt));
+        if (reconciled) {
+          if (typeof late.commandId !== 'string' || !late.commandId.trim()) continue;
+          if (!Number.isFinite(time) || time <= (confirmed[relay]?.time ?? -Infinity)) continue;
+          const bitmap = data.relayBitmap;
+          if (bitmap != null && (typeof bitmap !== 'number' || !Number.isInteger(bitmap) ||
+              bitmap < 0 || bitmap > 255 || Boolean(bitmap & bit) !== on)) continue;
+          result(relay, { commandId: late.commandId, status: late.status,
+            confirmedOn: on, updatedAt: data.updatedAt });
+          continue;
+        }
         if (time < (confirmed[relay]?.time ?? -Infinity)) continue;
         if (typeof on !== 'boolean') {
           if (!value[relay].busy && value[relay].on !== undefined) update(relay, {});
