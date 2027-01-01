@@ -33,7 +33,8 @@ export function controller(pondId: string, mac: string, publish: (value: Control
   let needsSnapshot = true;
   // Keep correlation for late HTTP/ACK responses. Only busy requests own the switch.
   const flights = new Map<Relay, Flight>();
-  const confirmedAt = { PUMP: -Infinity, AERATOR: -Infinity };
+  // Board state can advance while the local switch is still locked.
+  const confirmed: Partial<Record<Relay, { on: boolean; time: number }>> = {};
   let maskStamp = -Infinity;
   let revision = 0;
 
@@ -41,14 +42,21 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     value = { ...value, [relay]: state };
     publish(value);
   }
-  function finish(relay: Relay, error?: string, on = value[relay].on) {
+  function observe(relay: Relay, on: boolean, time: number) {
+    const previous = confirmed[relay]?.time ?? -Infinity;
+    if (time < previous) return;
+    confirmed[relay] = { on, time: Number.isFinite(time) ? time : previous };
+  }
+
+  function finish(relay: Relay, error?: string, keepForLateAck = false) {
     clearTimeout(flights.get(relay)?.timer);
-    flights.delete(relay);
-    update(relay, { on, error });
+    if (!keepForLateAck) flights.delete(relay);
+    const on = confirmed[relay]?.on ?? value[relay].on;
+    // A different confirmed position supersedes the old command's error.
+    update(relay, { on, error: on === value[relay].on ? error : undefined });
   }
   function timeout(relay: Relay) {
-    clearTimeout(flights.get(relay)?.timer);
-    update(relay, { on: value[relay].on, error: 'Không phản hồi' });
+    finish(relay, 'Không phản hồi', true);
   }
   function result(relay: Relay, data: Frame) {
     const job = flights.get(relay);
@@ -58,7 +66,12 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     if (applied && typeof data.confirmedOn !== 'boolean') return;
     const busy = value[relay].busy;
     const time = Date.parse(String(data.updatedAt));
-    const fresh = Number.isFinite(time) && time > confirmedAt[relay];
+    const fresh = Number.isFinite(time) && time > (confirmed[relay]?.time ?? -Infinity);
+    // Record foreign ACKs even before the POST returns, but never let them
+    // resolve a pending command. Correlation still requires its commandId.
+    if (applied && fresh && typeof data.confirmedOn === 'boolean') {
+      observe(relay, data.confirmedOn, time);
+    }
     // A fast board can acknowledge before fetch resolves with the command id.
     if (job && !job.id && (busy || !applied || !fresh)) {
       const previous = job.early.get(id);
@@ -71,8 +84,10 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     if (applied && typeof data.confirmedOn === 'boolean') {
       // After timeout a newer ACK from another tab supersedes the old request.
       if (!matches && !fresh) return;
-      if (Number.isFinite(time)) confirmedAt[relay] = Math.max(confirmedAt[relay], time);
-      finish(relay, undefined, data.confirmedOn);
+      if (matches && !Number.isFinite(time)) {
+        observe(relay, data.confirmedOn, time);
+      }
+      finish(relay);
       return;
     }
     if (!busy || !matches) return;
@@ -89,18 +104,18 @@ export function controller(pondId: string, mac: string, publish: (value: Control
       online = data.online === true && data.status === 'ONLINE';
       for (const relay of ['PUMP','AERATOR'] as const) {
         // Only the initial snapshot of each socket can refresh a known position.
-        if (value[relay].busy || (!needsSnapshot && value[relay].on !== undefined)) continue;
+        if (!needsSnapshot && value[relay].on !== undefined) continue;
         const states = data.relays as Frame | undefined;
         const on = states?.[relay] ?? (typeof data.relayBitmap === 'number'
           ? Boolean(data.relayBitmap & (relay === 'PUMP' ? 1 : 2)) : undefined);
         const time = Date.parse(String(data.updatedAt));
-        if (time < confirmedAt[relay]) continue;
+        if (time < (confirmed[relay]?.time ?? -Infinity)) continue;
         if (typeof on !== 'boolean') {
-          if (value[relay].on !== undefined) update(relay, {});
+          if (!value[relay].busy && value[relay].on !== undefined) update(relay, {});
           continue;
         }
-        if (Number.isFinite(time)) confirmedAt[relay] = time;
-        finish(relay, undefined, on);
+        observe(relay, on, time);
+        if (!value[relay].busy) finish(relay);
       }
       needsSnapshot = false;
     } else if (data.type === 'command_result' && data.cmd === 'RELAY') {
