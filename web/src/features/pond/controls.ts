@@ -31,6 +31,7 @@ export function controller(pondId: string, mac: string, publish: (value: Control
   let value = idle;
   let online = false;
   const flights = new Map<Relay, Flight>();
+  const confirmedAt = { PUMP: -Infinity, AERATOR: -Infinity };
   let maskStamp = -Infinity;
   let revision = 0;
 
@@ -46,19 +47,28 @@ export function controller(pondId: string, mac: string, publish: (value: Control
   function result(relay: Relay, data: Frame) {
     const job = flights.get(relay);
     const id = data.commandId;
-    if (!job || typeof id !== 'string' || !id || data.status === 'PENDING') return;
+    if (typeof id !== 'string' || !id || data.status === 'PENDING') return;
+    const applied = data.status === 'APPLIED' || data.status === 'DUPLICATE';
+    if (applied && typeof data.confirmedOn !== 'boolean') return;
     // A fast board can acknowledge before fetch resolves with the command id.
-    if (!job.id) {
+    if (job && !job.id) {
       const previous = job.early.get(id);
       if (previous?.status === 'APPLIED' || previous?.status === 'DUPLICATE') return;
       if (previous || job.early.size < 32) job.early.set(id, data);
       return;
     }
-    if (job.id !== id) return;
-    if (data.status === 'APPLIED' || data.status === 'DUPLICATE') {
-      if (typeof data.confirmedOn !== 'boolean') return;
+    // A local request owns this relay until resolved, including late ACKs after timeout.
+    if (job && job.id !== id) return;
+    if (applied && typeof data.confirmedOn === 'boolean') {
+      const time = Date.parse(String(data.updatedAt));
+      // Other tabs share the board. Only a fresh confirmed result may replace our snapshot.
+      if (!job && (!Number.isFinite(time) || time <= confirmedAt[relay])) return;
+      if (Number.isFinite(time)) confirmedAt[relay] = Math.max(confirmedAt[relay], time);
       finish(relay, undefined, data.confirmedOn);
-    } else if (data.status === 'TIMEOUT') {
+      return;
+    }
+    if (!job) return;
+    if (data.status === 'TIMEOUT') {
       clearTimeout(job.timer);
       update(relay, { on: value[relay].on, error: 'Không phản hồi' });
     } else if (data.status === 'REJECTED_LOCAL' || data.status === 'SUPERSEDED') {
@@ -77,6 +87,8 @@ export function controller(pondId: string, mac: string, publish: (value: Control
         const on = states?.[relay] ?? (typeof data.relayBitmap === 'number'
           ? Boolean(data.relayBitmap & (relay === 'PUMP' ? 1 : 2)) : undefined);
         if (typeof on !== 'boolean') continue;
+        const time = Date.parse(String(data.updatedAt));
+        if (Number.isFinite(time)) confirmedAt[relay] = time;
         update(relay, { on });
       }
     } else if (data.type === 'command_result' && data.cmd === 'RELAY') {
@@ -93,7 +105,7 @@ export function controller(pondId: string, mac: string, publish: (value: Control
       const desired = data.desiredAdcMask;
       const changed = typeof active === 'number' && typeof desired === 'number' && value.mask != null
         ? (active ^ desired) | (active ^ value.mask) : 15;
-      const invalidBits = (value.invalidBits ?? 0) | (changed || 15);
+      const invalidBits = (value.invalidBits ?? 0) | changed;
       if (invalidBits !== value.invalidBits) {
         value = { ...value, invalidBits };
         publish(value);
