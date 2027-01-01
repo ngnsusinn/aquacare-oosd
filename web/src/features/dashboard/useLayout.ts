@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { REST_API_BASE_URL } from '../../api/gateway';
-import type { Pond, WidgetCard } from '../../api/generated';
+import type { Pond, WidgetCard, SensorChannelConfig } from '../../api/generated';
 import { dashboardDetails, dashboardOwner, saveDashboard, status } from '../access/session';
 import type { Pond as Summary } from '../access/model';
 import { display, equal, type Card } from './layout';
@@ -168,6 +168,9 @@ export function useLayout(summary: Summary) {
   const base = pond?.layout ?? summary.layout ?? [];
   const cards = edit?.cards ?? display(pending?.cards ?? base);
   return {
+    updateSensor: (sensor: SensorChannelConfig) => setPond(current => current && ({
+      ...current, sensors: current.sensors?.map(s => s.channel === sensor.channel ? sensor : s),
+    })),
     cards, phase, message, changed, editing: !!edit, sensors: pond?.sensors ?? summary.sensors,
     loaded: !!pond || !!pending || Array.isArray(summary.layout) || !!summary.sensors, pending: !!pending,
     begin: () => { version.current++; setMessage(''); setEdit({ base, cards }); },

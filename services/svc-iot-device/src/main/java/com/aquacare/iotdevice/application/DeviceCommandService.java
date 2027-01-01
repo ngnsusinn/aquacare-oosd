@@ -20,6 +20,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -82,7 +83,7 @@ public class DeviceCommandService {
       DeviceCommand command,
       DeviceRuntimeState runtimeState,
       boolean broadcastCommandResult,
-      boolean broadcastDeviceStatus) {}
+      CommandStatus lateAckStatus) {}
 
   /**
    * Gửi lệnh bật/tắt rơ-le thủ công ({@code PUMP}/{@code AERATOR}). Lưu lệnh {@code PENDING} và
@@ -544,7 +545,7 @@ public class DeviceCommandService {
   /**
    * Xử lý bản tin ACK từ {@code aquacare/nodes/{mac}/ack}. Khóa thứ tự cố định
    * ({@code device_runtime_states} -> {@code device_commands}) để tránh deadlock; bỏ qua ACK của
-   * lệnh cũ/đã kết thúc và ACK đến trễ quá hạn 3 giây.
+   * lệnh cũ. ACK muộn hợp lệ chỉ đối soát trạng thái bo, giữ nguyên kết quả TIMEOUT.
    */
   public void handleAck(String compactMac, AckPayload ack) {
     AckOutcome outcome = transactionTemplate.execute(status -> handleAckTx(compactMac, ack));
@@ -558,8 +559,21 @@ public class DeviceCommandService {
       liveHub.publishCommandResult(
           command.logicalPondId(), CommandResultEvent.from(command, state, now));
     }
-    if (outcome.broadcastDeviceStatus() && state.logicalPondId() != null) {
-      liveHub.publishDeviceStatus(state.logicalPondId(), DeviceStatusSnapshot.from(state));
+    if (state.logicalPondId() != null) {
+      DeviceStatusSnapshot snapshot = DeviceStatusSnapshot.from(state);
+      if (outcome.lateAckStatus() != null && command.commandType() == DeviceCommandType.RELAY) {
+        // Only this event carries evidence of a late ACK. Never persist it on heartbeats.
+        Map<String, Object> payload = LiveTelemetryHub.deviceStatusPayload(snapshot);
+        payload.put(
+            "reconciledRelayAck",
+            Map.of(
+                "commandId", command.commandId(),
+                "relay", command.relayCode().name(),
+                "status", outcome.lateAckStatus().name()));
+        liveHub.publish(state.logicalPondId(), payload);
+      } else {
+        liveHub.publishDeviceStatus(state.logicalPondId(), snapshot);
+      }
     }
   }
 
@@ -593,7 +607,7 @@ public class DeviceCommandService {
             reconciled.colonMac(),
             reconciled.relayBitmap(),
             reconciled.activeAdcMask());
-        return new AckOutcome(command, reconciled, false, true);
+        return new AckOutcome(command, reconciled, false, ack.status());
       }
       LOG.info(
           "Bỏ ACK đến muộn sau TIMEOUT (đã có lệnh mới hơn hoặc khác trạng thái) commandId={}"
@@ -617,7 +631,8 @@ public class DeviceCommandService {
 
     if (now.isAfter(command.expiresAt())) {
       DeviceRuntimeState updatedState = state;
-      if (canReconcileLateAck(compactMac, state, command, ack)) {
+      boolean reconcile = canReconcileLateAck(compactMac, state, command, ack);
+      if (reconcile) {
         updatedState = reconcileConfirmedStateTx(compactMac, state, command, ack, now);
       }
       DeviceCommand timedOut =
@@ -631,7 +646,7 @@ public class DeviceCommandService {
           now,
           updatedState.relayBitmap(),
           updatedState.activeAdcMask());
-      return new AckOutcome(timedOut, updatedState, true, true);
+      return new AckOutcome(timedOut, updatedState, true, reconcile ? ack.status() : null);
     }
 
     DeviceRuntimeState updatedState = state;
@@ -649,7 +664,7 @@ public class DeviceCommandService {
         updatedState.colonMac(),
         updatedState.relayBitmap(),
         updatedState.activeAdcMask());
-    return new AckOutcome(completed, updatedState, true, true);
+    return new AckOutcome(completed, updatedState, true, null);
   }
 
   private boolean canReconcileLateAck(
@@ -713,7 +728,7 @@ public class DeviceCommandService {
                       cmd -> {
                         DeviceRuntimeState state =
                             stateRepository.findByMac(cmd.deviceMac()).orElse(null);
-                        return state == null ? null : new AckOutcome(cmd, state, true, true);
+                        return state == null ? null : new AckOutcome(cmd, state, true, null);
                       })
                   .filter(item -> item != null)
                   .toList();

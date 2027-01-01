@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, useId } from 'react';
 import Swimmers, { type Swimmer } from '../../components/water/Swimmers';
 import Wave from '../../components/water/Wave';
 import type { SensorChannelConfig } from '../../api/generated';
@@ -18,6 +18,22 @@ const paths: Record<string,string> = {
   PUMP: 'M5 8h9a6 6 0 0 1 0 12H5zM9 8V4h10v4M2 12h3m-3 4h3m9-5a3 3 0 1 0 .1 0',
   AERATOR: 'M2 19q3-3 7 0t7 0q3-3 6 0M8 10a3 3 0 1 0 .1 0M16 3a4 4 0 1 0 .1 0',
 };
+const indicators = {
+  running: 'M12 10a2 2 0 1 0 .01 0M12 7V2a7 7 0 0 1 6 5ZM17 12h5a7 7 0 0 1-5 6ZM12 17v5a7 7 0 0 1-6-5ZM7 12H2a7 7 0 0 1 5-6Z',
+  stopped: 'M6 6h12v12H6Z',
+  busy: 'M12 3a9 9 0 1 1-9 9',
+  warning: 'M12 3 2 21h20ZM12 10v4m0 3v.2',
+  off: 'M3 3l18 18M9 3a9 9 0 0 1 12 12M5 6a9 9 0 0 0 13 13',
+  sync: 'M3 10a9 9 0 0 1 16-4l2 3m0-5v5h-5M21 14a9 9 0 0 1-16 4l-2-3m0 5v-5h5',
+};
+
+function Indicator({ kind }: { kind: keyof typeof indicators }) {
+  return <svg className="db-indicator" data-kind-icon={kind} width="18" height="18" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={indicators[kind]}/>
+  </svg>;
+}
+
 const clock = new Intl.DateTimeFormat('vi-VN', {
   timeZone: 'Asia/Ho_Chi_Minh', hour:'2-digit', minute:'2-digit', second:'2-digit',
 });
@@ -27,6 +43,8 @@ const states = {
 };
 
 type Props = {
+  pendingChannels: Channel[];
+  editing: boolean; configure?: (channel: Channel) => void;
   card: Card; live: ReturnType<typeof usePondLive>; mac?: string; sensors?: SensorChannelConfig[];
 };
 
@@ -63,7 +81,8 @@ function Waterline({ level }: { level: boolean }) {
   </div>;
 }
 
-export default function Tile({ card, live, mac, sensors }: Props) {
+export default function Tile({ card, live, mac, sensors, configure, editing, pendingChannels }: Props) {
+  const description = useId();
   const key = code(card);
   const heading = <h4><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" aria-hidden="true"><path d={paths[key]}/></svg>{title(card)}</h4>;
@@ -81,15 +100,45 @@ export default function Tile({ card, live, mac, sensors }: Props) {
     <strong><i aria-hidden="true" className={mac && live.online ? 'db-on' : ''}/>{status}</strong>
     <small>{live.lastHeartbeatAt != null && mac ? 'Liên lạc cuối lúc ' + clock.format(live.lastHeartbeatAt) : 'Chưa liên lạc'}</small>
   </div>;
-  if (key === 'PUMP' || key === 'AERATOR') return <div className="db-content db-switch">
-    {heading}<button type="button" disabled aria-label={title(card) + ' chưa hỗ trợ điều khiển'}><span/></button>
-    <small>Chưa hỗ trợ</small>
-  </div>;
+  if (key === 'PUMP' || key === 'AERATOR') {
+    const { on, busy, error } = live.controls[key];
+    const unavailable = !mac ? 'Chưa gắn bo' : live.online === false ? 'Bo offline · Không thể gửi lệnh'
+      : !live.online || on === undefined ? 'Chờ trạng thái bo' : '';
+    const message = unavailable || (busy ? 'Đang chuyển…' : error || (on ? 'Đang chạy' : 'Đang dừng'));
+    const icon = unavailable ? 'off' : busy ? 'busy' : error ? 'warning' : on ? 'running' : 'stopped';
+    const retry = !editing && !unavailable && !busy && error === 'Không phản hồi';
+    return <div className="db-content db-switch">
+      {heading}
+      <button type="button" role="switch" aria-label={title(card)} aria-checked={on ?? false}
+        data-unknown={on === undefined} aria-describedby={description} aria-busy={!!busy}
+        disabled={editing || !!busy || !!unavailable} onClick={() => live.toggle?.(key)}><span/></button>
+      <small id={description} role="status">
+        <span className="db-state"><Indicator kind={icon}/>{message}</span>
+        {retry && <span className="db-retry">Nhấn công tắc để thử lại</span>}
+      </small>
+    </div>;
+  }
   const channel = channels.find(c => c === key);
   if (!channel) return <div className="db-content">{heading}<small>Thẻ chưa được hỗ trợ</small></div>;
+  const sensor = sensors?.find(s => s.channel === key);
+  const menu = configure && sensor ? <button className="db-configure" type="button" aria-haspopup="dialog"
+    aria-label={'Cài đặt ' + title(card)} title="Ẩn thẻ hoặc bật, tắt cảm biến"
+    onClick={() => configure(channel)}>•••</button> : null;
+  const head = <div className="db-sensor-head">{heading}{menu}</div>;
+  const waiting = pendingChannels.includes(channel);
+  if (sensor?.isSamplingEnabled === false || waiting || (editing && sensor?.isHidden)) {
+    return <div className="db-content db-reading">
+      {head}
+      <b className="db-state">
+        {waiting ? <Indicator kind="sync"/> : !sensor?.isSamplingEnabled && <Indicator kind="off"/>}
+        {sensor?.isHidden ? 'Thẻ ẩn' : sensor?.isSamplingEnabled === false ? waiting ? 'Đang tắt' : 'Đã tắt' : 'Đang bật'}
+      </b>
+      <small role="status">{waiting ? 'Chờ đồng bộ (Pending Sync)' : sensor?.isSamplingEnabled === false ? 'Ngừng lấy mẫu' : 'Vẫn lấy mẫu'}</small>
+    </div>;
+  }
   const sample = mac && live.online !== false ? live.samples[channel] : undefined;
   const [digits, unit] = formats[channel];
-  const range = sensors?.find(s => s.channel === key)?.threshold;
+  const range = sensor?.threshold;
   const value = sample?.value;
   const direction = value != null && range && value < range.min ? 'low'
     : value != null && range && value > range.max ? 'high' : undefined;
@@ -98,7 +147,7 @@ export default function Tile({ card, live, mac, sensors }: Props) {
   const fault = value === null;
   const state = fault ? ' db-fault' : direction ? ' db-warning' : '';
   return <div className={'db-content db-reading' + state}>
-    {heading}
+    {head}
     {card.w > 1 && value != null && <Waterline level={key === 'LEVEL'}/>}
     {value != null ? <strong><span className="db-number">{value.toFixed(digits)}</span> <span className="db-unit">{unit}</span></strong>
       : <b>{fault ? 'Lỗi đầu dò' : !mac || live.online === false ? status : states[live.connection]}</b>}

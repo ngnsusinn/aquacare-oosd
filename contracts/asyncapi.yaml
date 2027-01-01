@@ -840,6 +840,17 @@ components:
             type: string
             enum: [SYNCED, PENDING_SYNC]
             description: Trạng thái đồng bộ mặt nạ cảm biến xuống bo
+          reconciledRelayAck:
+            type: object
+            description: >-
+              Chỉ có trên bản tin đối soát ACK rơ-le muộn hợp lệ sau TIMEOUT.
+              Trạng thái thực tế lấy từ relays hoặc relayBitmap của chính bản tin này.
+              Không gửi lại trường này trong heartbeat hay snapshot khi kết nối.
+            required: [commandId, relay, status]
+            properties:
+              commandId: { type: string, minLength: 1 }
+              relay: { type: string, enum: [PUMP, AERATOR] }
+              status: { type: string, enum: [APPLIED, DUPLICATE] }
           relayBitmap:
             type: integer
             minimum: 0

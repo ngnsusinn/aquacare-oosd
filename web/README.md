@@ -88,7 +88,7 @@ Khi nhập MAC, dùng 12 ký tự hệ thập lục phân, có thể phân cách
 
 ### Bảng điều khiển ao (UI-003)
 
-Tại `/farmer`, người nuôi theo dõi pH, nhiệt độ (°C), tổng chất rắn hòa tan (TDS, ppm) và mực nước (%) của ao đang chọn. Thẻ **Kết nối** hiển thị trạng thái bo. Công tắc **Máy bơm** và **Sục khí** chưa gửi lệnh điều khiển. Gỡ thẻ chỉ thay đổi bố cục, cảm biến vẫn lấy mẫu.
+Tại `/farmer`, người nuôi theo dõi pH, nhiệt độ (°C), tổng chất rắn hòa tan (TDS, ppm) và mực nước (%) của ao đang chọn. Thẻ **Kết nối** hiển thị trạng thái bo. Gỡ thẻ chỉ thay đổi bố cục, cảm biến vẫn lấy mẫu.
 
 - Dashboard dùng xanh navy và trắng. Mũi tên chỉ hướng vượt ngưỡng. Viền đứt kèm dấu chấm than báo lỗi đầu dò.
 - Trên điện thoại và máy tính bảng, chạm tên ao hiện tại rồi chọn ao trong danh sách. Chỉ màn hình rộng từ 1024 px mới có thanh tên ao cuộn ngang khi thiếu chỗ. Có thể mở **Tất cả ao** để chuyển ao. Từ 5 ao, danh sách hỗ trợ tìm theo tên và lọc theo trạng thái.
@@ -96,6 +96,19 @@ Tại `/farmer`, người nuôi theo dõi pH, nhiệt độ (°C), tổng chất
 - Trên máy tính, kéo trực tiếp thẻ. Trên điện thoại, kéo tay nắm sáu chấm và vuốt thân thẻ để cuộn trang. Cũng có thể chọn thẻ, nhấn **Đổi chỗ** rồi chạm thẻ đích, hoặc dùng các phím mũi tên trên thẻ được chọn.
 - **Ghim** đưa một cảm biến lên đầu và đặt các cảm biến khác cạnh nó, hoặc bên dưới trên màn hình hẹp. Chọn **Bỏ ghim** để thu các cảm biến về cỡ nhỏ. Bấm **Hoàn tác** để trở về bố cục ngay trước thao tác. Thẻ ghim giữ vị trí đến khi bỏ ghim, chọn cỡ mới, gỡ thẻ hoặc ghim cảm biến khác.
 - **Xếp gọn** xuất hiện khi có khoảng trống có thể lấp. **Về mặc định** đặt lại bảy thẻ. **Hủy** bỏ các thay đổi chưa lưu. Chọn **Lưu bố cục** trước khi chuyển sang ao khác.
+
+#### OOP-45 · Điều khiển cảm biến và thiết bị (UI-004, UI-007)
+
+Trên thẻ cảm biến, bấm **•••** để mở cài đặt khi không chỉnh bố cục.
+
+- **Ẩn thẻ** chỉ đổi hiển thị của kênh trong ao. Cảm biến đang bật tiếp tục lấy mẫu và ghi dữ liệu. Nếu nhiều thẻ cùng hiển thị một kênh, tất cả cùng ẩn. Trong **Thẻ ẩn**, chọn tên kênh rồi **Hiện thẻ** để khôi phục. Muốn bỏ riêng một thẻ, dùng **Tùy chỉnh → Gỡ thẻ**.
+- **Tắt cảm biến** yêu cầu bo ngừng đo. Chọn **Bật cảm biến** để lấy mẫu lại. Khi bo offline, web vẫn gửi cấu hình đến máy chủ và hiển thị **Pending Sync** trong lúc chờ bo đồng bộ. Nếu chính trình duyệt mất mạng, web báo lỗi gửi.
+- Khi tắt pH hoặc nhiệt độ, đọc hồ sơ an toàn cho ăn mới trước khi chọn **Xác nhận tắt**. `NO_PH` bỏ kiểm tra pH, `NO_TEMP` bỏ kiểm tra nhiệt độ và `NO_TEMP_NO_PH` bỏ cả hai. Chọn **Hủy** hoặc nhấn Esc để thoát mà không gửi yêu cầu.
+- Trên thẻ **Máy bơm** hoặc **Sục khí**, chạm công tắc để gửi lệnh. Khi **Đang chuyển**, công tắc giữ vị trí cũ. Bo offline thì không thể gửi lệnh. Nếu sau 3 giây chưa có ACK, web báo **Không phản hồi**. Kiểm tra thiết bị trước khi thử lại vì ACK có thể đến muộn.
+
+Web dùng `PATCH /ponds/{pondId}/sensors/{channel}` cho từng thay đổi riêng và `POST /ponds/{pondId}/relays/{relay}` cho rơ-le qua Kong. Mỗi thao tác có một `Idempotency-Key`. HTTP 202 chỉ xác nhận đã nhận lệnh. Web lấy trạng thái ban đầu từ `device_status` và đối chiếu `command_result` theo ao, MAC, rơ-le và mã lệnh trên WebSocket của ao.
+
+Khi thử với [bộ giả lập OOP-36](../tools/node-simulator/README.md), dùng ao thử và MAC tương ứng. So sánh số đo trước và sau khi ẩn thẻ, hủy tắt pH rồi kiểm tra không có PATCH. Tắt kênh khi bo offline rồi nối lại để đối chiếu mặt nạ. Thử cả hai công tắc với ACK bình thường, `--no-ack` và `--ack-delay 4`.
 
 #### Dữ liệu và đồng bộ
 
