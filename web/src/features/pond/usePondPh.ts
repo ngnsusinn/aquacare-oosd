@@ -128,6 +128,7 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
       setState({ ...initial, connection: code === 1007 ? 'badPond' : 'denied' });
       return;
     }
+    controls.disconnect();
     setState(previous => ({ ...previous, connection: 'lost', samples: {}, online: undefined }));
     retry = window.setTimeout(connect, delay);
     delay = Math.min(4000, delay * 2);

@@ -30,6 +30,8 @@ export function controller(pondId: string, mac: string, publish: (value: Control
   send: (relay: Relay, on: boolean) => Promise<RelayCommandResponse>, failure: (e: unknown) => string) {
   let value = idle;
   let online = false;
+  let needsSnapshot = true;
+  // Keep correlation for late HTTP/ACK responses. Only busy requests own the switch.
   const flights = new Map<Relay, Flight>();
   const confirmedAt = { PUMP: -Infinity, AERATOR: -Infinity };
   let maskStamp = -Infinity;
@@ -44,33 +46,38 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     flights.delete(relay);
     update(relay, { on, error });
   }
+  function timeout(relay: Relay) {
+    clearTimeout(flights.get(relay)?.timer);
+    update(relay, { on: value[relay].on, error: 'Không phản hồi' });
+  }
   function result(relay: Relay, data: Frame) {
     const job = flights.get(relay);
     const id = data.commandId;
     if (typeof id !== 'string' || !id || data.status === 'PENDING') return;
     const applied = data.status === 'APPLIED' || data.status === 'DUPLICATE';
     if (applied && typeof data.confirmedOn !== 'boolean') return;
+    const busy = value[relay].busy;
+    const time = Date.parse(String(data.updatedAt));
+    const fresh = Number.isFinite(time) && time > confirmedAt[relay];
     // A fast board can acknowledge before fetch resolves with the command id.
-    if (job && !job.id) {
+    if (job && !job.id && (busy || !applied || !fresh)) {
       const previous = job.early.get(id);
       if (previous?.status === 'APPLIED' || previous?.status === 'DUPLICATE') return;
       if (previous || job.early.size < 32) job.early.set(id, data);
       return;
     }
-    // A local request owns this relay until resolved, including late ACKs after timeout.
-    if (job && job.id !== id) return;
+    const matches = job?.id === id;
+    if (busy && !matches) return;
     if (applied && typeof data.confirmedOn === 'boolean') {
-      const time = Date.parse(String(data.updatedAt));
-      // Other tabs share the board. Only a fresh confirmed result may replace our snapshot.
-      if (!job && (!Number.isFinite(time) || time <= confirmedAt[relay])) return;
+      // After timeout a newer ACK from another tab supersedes the old request.
+      if (!matches && !fresh) return;
       if (Number.isFinite(time)) confirmedAt[relay] = Math.max(confirmedAt[relay], time);
       finish(relay, undefined, data.confirmedOn);
       return;
     }
-    if (!job) return;
+    if (!busy || !matches) return;
     if (data.status === 'TIMEOUT') {
-      clearTimeout(job.timer);
-      update(relay, { on: value[relay].on, error: 'Không phản hồi' });
+      timeout(relay);
     } else if (data.status === 'REJECTED_LOCAL' || data.status === 'SUPERSEDED') {
       finish(relay, data.status === 'SUPERSEDED' ? 'Lệnh đã được thay thế' : 'Bo từ chối lệnh. Kiểm tra thiết bị.');
     }
@@ -81,16 +88,21 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     if (data.type === 'device_status') {
       online = data.online === true && data.status === 'ONLINE';
       for (const relay of ['PUMP','AERATOR'] as const) {
-        // Bootstrap only. Even after timeout, only a matching ACK confirms a local command.
-        if (value[relay].on !== undefined || flights.has(relay)) continue;
+        // Only the initial snapshot of each socket can refresh a known position.
+        if (value[relay].busy || (!needsSnapshot && value[relay].on !== undefined)) continue;
         const states = data.relays as Frame | undefined;
         const on = states?.[relay] ?? (typeof data.relayBitmap === 'number'
           ? Boolean(data.relayBitmap & (relay === 'PUMP' ? 1 : 2)) : undefined);
-        if (typeof on !== 'boolean') continue;
         const time = Date.parse(String(data.updatedAt));
+        if (time < confirmedAt[relay]) continue;
+        if (typeof on !== 'boolean') {
+          if (value[relay].on !== undefined) update(relay, {});
+          continue;
+        }
         if (Number.isFinite(time)) confirmedAt[relay] = time;
-        update(relay, { on });
+        finish(relay, undefined, on);
       }
+      needsSnapshot = false;
     } else if (data.type === 'command_result' && data.cmd === 'RELAY') {
       if (data.relay === 'PUMP' || data.relay === 'AERATOR') result(data.relay, data);
       return;
@@ -130,7 +142,7 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     flights.set(relay, job);
     // The HTTP round trip counts towards the same three-second deadline.
     job.timer = setTimeout(() => {
-      if (flights.get(relay) === job) update(relay, { on, error: 'Không phản hồi' });
+      if (flights.get(relay) === job) timeout(relay);
     }, 3000);
     update(relay, { on, busy: true });
     try {
@@ -149,10 +161,14 @@ export function controller(pondId: string, mac: string, publish: (value: Control
       if (flights.get(relay) === job) finish(relay, failure(error));
     }
   }
-  function close() {
+  function disconnect() {
     online = false;
+    needsSnapshot = true;
+  }
+  function close() {
+    disconnect();
     flights.forEach(job => clearTimeout(job.timer));
     flights.clear();
   }
-  return { receive, toggle, close };
+  return { receive, toggle, disconnect, close };
 }
