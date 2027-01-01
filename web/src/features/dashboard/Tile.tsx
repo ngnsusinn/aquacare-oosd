@@ -1,4 +1,3 @@
-import { pending } from '../pond/controls';
 import { Fragment, useId } from 'react';
 import Swimmers, { type Swimmer } from '../../components/water/Swimmers';
 import Wave from '../../components/water/Wave';
@@ -44,6 +43,7 @@ const states = {
 };
 
 type Props = {
+  pendingChannels: Channel[];
   editing: boolean; configure?: (channel: Channel) => void;
   card: Card; live: ReturnType<typeof usePondLive>; mac?: string; sensors?: SensorChannelConfig[];
 };
@@ -81,7 +81,7 @@ function Waterline({ level }: { level: boolean }) {
   </div>;
 }
 
-export default function Tile({ card, live, mac, sensors, configure, editing }: Props) {
+export default function Tile({ card, live, mac, sensors, configure, editing, pendingChannels }: Props) {
   const description = useId();
   const key = code(card);
   const heading = <h4><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -125,7 +125,7 @@ export default function Tile({ card, live, mac, sensors, configure, editing }: P
     aria-label={'Cài đặt ' + title(card)} title="Ẩn thẻ hoặc bật, tắt cảm biến"
     onClick={() => configure(channel)}>•••</button> : null;
   const head = <div className="db-sensor-head">{heading}{menu}</div>;
-  const waiting = sensor && pending(sensor, live.controls.mask);
+  const waiting = pendingChannels.includes(channel);
   if (sensor?.isSamplingEnabled === false || waiting || (editing && sensor?.isHidden)) {
     return <div className="db-content db-reading">
       {head}

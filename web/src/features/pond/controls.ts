@@ -2,13 +2,17 @@ import type { SensorChannelConfig, SensorChannel, RelayCommandResponse } from '.
 
 export type Relay = 'PUMP' | 'AERATOR';
 type Switch = { on?: boolean; busy?: boolean; error?: string };
-export type Controls = { PUMP: Switch; AERATOR: Switch; mask?: number };
+export type Controls = { PUMP: Switch; AERATOR: Switch; mask?: number; maskRevision?: number; invalidBits?: number };
 export const idle: Controls = { PUMP: {}, AERATOR: {} };
 export const bits = { PH: 1, TDS: 2, TEMP: 4, LEVEL: 8 };
 
-export function pending(sensor: SensorChannelConfig, mask?: number) {
+export function pending(sensor: SensorChannelConfig, controls: Controls, after = 0) {
   if (sensor.syncStatus !== 'PENDING_SYNC') return false;
-  return mask == null || !sensor.channel || Boolean(mask & bits[sensor.channel]) !== sensor.isSamplingEnabled;
+  const { mask, maskRevision } = controls;
+  if (!maskRevision || maskRevision <= after) return true;
+  if (mask == null || !sensor.channel) return true;
+  const bit = bits[sensor.channel];
+  return Boolean((controls.invalidBits ?? 0) & bit) || Boolean(mask & bit) !== sensor.isSamplingEnabled;
 }
 
 export function safety(channel: SensorChannel, sensors: SensorChannelConfig[]) {
@@ -27,7 +31,8 @@ export function controller(pondId: string, mac: string, publish: (value: Control
   let value = idle;
   let online = false;
   const flights = new Map<Relay, Flight>();
-  const stamp = { PUMP: -Infinity, AERATOR: -Infinity };
+  let maskStamp = -Infinity;
+  let revision = 0;
 
   function update(relay: Relay, state: Switch) {
     value = { ...value, [relay]: state };
@@ -41,23 +46,22 @@ export function controller(pondId: string, mac: string, publish: (value: Control
   function result(relay: Relay, data: Frame) {
     const job = flights.get(relay);
     const id = data.commandId;
-    if (typeof id !== 'string' || !id || data.status === 'PENDING') return;
+    if (!job || typeof id !== 'string' || !id || data.status === 'PENDING') return;
     // A fast board can acknowledge before fetch resolves with the command id.
-    if (job && !job.id) {
-      if (job.early.size < 32) job.early.set(id, data);
+    if (!job.id) {
+      const previous = job.early.get(id);
+      if (previous?.status === 'APPLIED' || previous?.status === 'DUPLICATE') return;
+      if (previous || job.early.size < 32) job.early.set(id, data);
       return;
     }
-    if (job && job.id !== id) return;
-    const time = Date.parse(String(data.updatedAt));
+    if (job.id !== id) return;
     if (data.status === 'APPLIED' || data.status === 'DUPLICATE') {
       if (typeof data.confirmedOn !== 'boolean') return;
-      if (time < stamp[relay]) return;
-      if (Number.isFinite(time)) stamp[relay] = time;
       finish(relay, undefined, data.confirmedOn);
-    } else if (job && data.status === 'TIMEOUT') {
+    } else if (data.status === 'TIMEOUT') {
       clearTimeout(job.timer);
       update(relay, { on: value[relay].on, error: 'Không phản hồi' });
-    } else if (job && (data.status === 'REJECTED_LOCAL' || data.status === 'SUPERSEDED')) {
+    } else if (data.status === 'REJECTED_LOCAL' || data.status === 'SUPERSEDED') {
       finish(relay, data.status === 'SUPERSEDED' ? 'Lệnh đã được thay thế' : 'Bo từ chối lệnh. Kiểm tra thiết bị.');
     }
   }
@@ -66,28 +70,45 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     if (!mac || data.pondId !== pondId || normalize(data.deviceMac) !== normalize(mac)) return;
     if (data.type === 'device_status') {
       online = data.online === true && data.status === 'ONLINE';
-      const time = Date.parse(String(data.updatedAt));
       for (const relay of ['PUMP','AERATOR'] as const) {
-        // A status broadcast must not complete an in-flight command.
-        if (value[relay].busy || time < stamp[relay]) continue;
+        // Bootstrap only. Even after timeout, only a matching ACK confirms a local command.
+        if (value[relay].on !== undefined || flights.has(relay)) continue;
         const states = data.relays as Frame | undefined;
         const on = states?.[relay] ?? (typeof data.relayBitmap === 'number'
           ? Boolean(data.relayBitmap & (relay === 'PUMP' ? 1 : 2)) : undefined);
         if (typeof on !== 'boolean') continue;
-        if (Number.isFinite(time)) stamp[relay] = time;
-        if (on !== value[relay].on) finish(relay, undefined, on);
+        update(relay, { on });
       }
     } else if (data.type === 'command_result' && data.cmd === 'RELAY') {
       if (data.relay === 'PUMP' || data.relay === 'AERATOR') result(data.relay, data);
       return;
-    } else if (data.type !== 'command_result' || data.cmd !== 'SET_MASK' ||
-      (data.status !== 'APPLIED' && data.status !== 'DUPLICATE')) return;
-    const mask = data.activeAdcMask;
-    if (typeof mask === 'number' && Number.isInteger(mask) && mask >= 0 && mask <= 15 &&
-        data.maskSyncStatus === 'SYNCED' && mask === data.desiredAdcMask && mask !== value.mask) {
-      value = { ...value, mask };
-      publish(value);
+    } else if (data.type !== 'command_result' || data.cmd !== 'SET_MASK') return;
+
+    const time = Date.parse(String(data.updatedAt));
+    if (time < maskStamp) return;
+    if (data.maskSyncStatus === 'PENDING_SYNC') {
+      if (Number.isFinite(time)) maskStamp = time;
+      // Invalidate changed channels without undoing a prior sync on unrelated ones.
+      const active = data.activeAdcMask;
+      const desired = data.desiredAdcMask;
+      const changed = typeof active === 'number' && typeof desired === 'number' && value.mask != null
+        ? (active ^ desired) | (active ^ value.mask) : 15;
+      const invalidBits = (value.invalidBits ?? 0) | (changed || 15);
+      if (invalidBits !== value.invalidBits) {
+        value = { ...value, invalidBits };
+        publish(value);
+      }
+      return;
     }
+    if (data.type === 'device_status' ? !online :
+      data.status !== 'APPLIED' && data.status !== 'DUPLICATE') return;
+    const mask = data.activeAdcMask;
+    if (typeof mask !== 'number' || !Number.isInteger(mask) || mask < 0 || mask > 15 ||
+        data.maskSyncStatus !== 'SYNCED' || mask !== data.desiredAdcMask) return;
+    if (time === maskStamp && data.type === 'device_status') return;
+    if (Number.isFinite(time)) maskStamp = time;
+    value = { ...value, mask, maskRevision: ++revision, invalidBits: 0 };
+    publish(value);
   }
 
   async function toggle(relay: Relay) {
@@ -95,6 +116,10 @@ export function controller(pondId: string, mac: string, publish: (value: Control
     if (!online || busy || on === undefined) return;
     const job: Flight = { early: new Map() };
     flights.set(relay, job);
+    // The HTTP round trip counts towards the same three-second deadline.
+    job.timer = setTimeout(() => {
+      if (flights.get(relay) === job) update(relay, { on, error: 'Không phản hồi' });
+    }, 3000);
     update(relay, { on, busy: true });
     try {
       const reply = await send(relay, !on);
@@ -107,11 +132,6 @@ export function controller(pondId: string, mac: string, publish: (value: Control
       job.id = reply.commandId;
       const early = job.early.get(job.id);
       job.early.clear();
-      // Use the server interval rather than assuming synchronized browser and server clocks.
-      const duration = reply.timeoutAt.getTime() - reply.requestedAt.getTime();
-      job.timer = setTimeout(() => {
-        if (flights.get(relay) === job) update(relay, { on, error: 'Không phản hồi' });
-      }, duration > 0 ? Math.min(3000, duration) : 3000);
       if (early) result(relay, early);
     } catch (error) {
       if (flights.get(relay) === job) finish(relay, failure(error));

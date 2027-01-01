@@ -45,17 +45,21 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const width = extent(layout.cards);
   const columns = compact || width <= 2 ? 2 : Math.max(4, width);
   const [channel, configure] = useState<Channel>();
+  // The PATCH response has no config version. Compare each channel with the
+  // last sync observed when its request started, including ACKs before HTTP returns.
+  const [baseline, setBaseline] = useState<Partial<Record<Channel, number>>>({});
+  const pendingChannels = channels.filter(key => layout.sensors?.some(s =>
+    s.channel === key && pending(s, live.controls, baseline[key])));
   const hidden = channels.filter(key => layout.sensors?.some(s => s.channel === key && s.isHidden));
   const projected = projectGrid(layout.cards, columns);
   // Hiding a channel is a view filter. Layout editing always operates on the complete grid.
-  const visible = projected.filter(c => !hidden.some(key => key === code(c)));
-  const cards = editing || projected.length === visible.length ? projected : pack(visible, columns);
+  const cards = editing ? projected : projected.filter(c => !hidden.some(key => key === code(c)));
   const selected = cards.find(c => keyOf(c) === chosen) ?? cards[0];
   const gridStyle = {
     '--columns': columns,
     gridTemplateColumns: 'repeat(var(--columns), minmax(0,1fr))',
   } as CSSProperties;
-  const spotlight = cards.length > 0 && (compact || columns === 4) && hasSpotlight(cards, columns);
+  const spotlight = (compact || columns === 4) && hasSpotlight(projected, columns);
   const available = defaults.filter(c => !cards.some(other => code(other) === code(c)));
 
   useEffect(() => {
@@ -103,7 +107,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const drag = useGridDrag(cards,columns,commit);
   const ghost = drag.preview;
   const moving = cards.find(c => keyOf(c) === ghost?.key);
-  const tileProps = { editing, configure: !editing && phase === 'ready' ? configure : undefined, live, sensors:layout.sensors, mac };
+  const tileProps = { editing, pendingChannels, configure: !editing && phase === 'ready' ? configure : undefined, live, sensors:layout.sensors, mac };
   const extras = <div className="db-actions db-extra">
     {!equal(cards,pack(cards,columns)) && <button className="btn" disabled={saving}
       onClick={() => commit(pack(cards,columns))}>Xếp gọn</button>}
@@ -130,14 +134,20 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
       <strong>Thẻ ẩn</strong>
       {hidden.map(key => {
         const current = layout.sensors?.find(s => s.channel === key);
-        const state = current && pending(current, live.controls.mask) ? ' · Pending Sync'
+        const state = pendingChannels.includes(key) ? ' · Pending Sync'
           : current?.isSamplingEnabled === false ? ' · Đã tắt' : '';
         return <button key={key} className="btn" disabled={phase !== 'ready'}
           onClick={() => configure(key)}>{labels[key]}{state}</button>;
       })}
     </div>}
     {channel && layout.sensors && <SensorDialog pondId={summary.id} channel={channel}
-      sensors={layout.sensors} bound={!!mac} close={() => configure(undefined)} saved={layout.updateSensor}/>}
+      sensors={layout.sensors} bound={!!mac} close={() => configure(undefined)} saved={next => {
+        const previous = layout.sensors?.find(s => s.channel === channel);
+        if (next.isSamplingEnabled !== previous?.isSamplingEnabled) {
+          setBaseline(old => ({ ...old, [channel]: live.controls.maskRevision ?? 0 }));
+        }
+        layout.updateSensor(next);
+      }}/>}
     {(phase === 'saving' || phase === 'loading') && <p role="status">{phase === 'saving' ? 'Đang lưu…' : 'Đang tải bố cục…'}</p>}
     {layout.message && <div className={phase === 'ready' && !editing ? 'db-saved' : 'notice'} role="status">
       {layout.message}
