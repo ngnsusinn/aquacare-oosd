@@ -66,8 +66,6 @@
 .db-link strong{font-size:27px;letter-spacing:-.02em;align-items:center;gap:8px}
 .db-link i{flex:none;width:12px;height:12px;border:2px solid;border-radius:50%}
 .db-link .db-on{background:white}
-.db-switch button{border:1.5px solid;background:white;width:49px;height:27px;padding:3px;border-radius:20px;cursor:not-allowed}
-.db-switch button span{display:block;background:var(--navy);width:18px;height:18px;border-radius:50%}
 
 /* Keep the illustration in its own clipped layer, away from sensor values. */
 .db .btn.db-motion{display:none;padding:0;width:46px}
@@ -283,3 +281,59 @@
 .db-corner::after{width:9px;height:9px;border:solid currentColor;border-width:0 2px 2px 0;background:none}
 .db-resize:focus-visible{outline-offset:-3px}
 .db-edit .db-grip{margin-right:12px}
+
+/* UI-004 and UI-007. Reserve touch targets without covering readings or drag handles. */
+.db-sensor-head{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px}
+.db-configure{display:grid;place-items:center;background:white;color:var(--navy);border:1px solid;
+  border-radius:50%;width:40px;height:40px;padding:0;letter-spacing:1px;font-size:12px;margin-left:auto}
+.db-configure:hover,.db-configure:focus-visible{background:var(--navy);color:white}
+.db-featured .db-configure{margin-left:4px}
+.db-featured:has(.db-configure) .db-sensor-head{padding-right:94px}
+.db-switch button{width:60px;max-width:100%;min-height:44px;padding:0;background:transparent;
+  color:var(--navy);border:none;position:relative;border-radius:22px;display:grid;align-items:center}
+.db-switch button::before,.db-switch button span{content:"";display:block;grid-area:1/1}
+.db-switch button::before{height:30px;border:2px solid;border-radius:20px;background:white}
+.db-switch button span{background:var(--navy);width:22px;height:22px;border-radius:50%;margin:0 6px;z-index:1}
+.db-switch button[aria-checked=true]::before{background:var(--navy)}
+.db-switch button[aria-checked=true] span{background:white;justify-self:end}
+.db-switch button:disabled::before{border-style:dashed}
+.db-switch button[data-unknown=true] span{justify-self:center;background:none;border:2px solid}
+.db-switch button[aria-busy=true]{cursor:progress}
+.db-switch small,.db-sensor-head button{font-weight:600}
+body:has(.db-dialog[open]){overflow:hidden}
+.db-dialog{margin:auto;width:min(460px,calc(100% - 24px));max-height:90dvh;overflow:auto;
+  border:1px solid;border-radius:24px;color:var(--navy);background:white;padding:clamp(18px,4vw,28px)}
+.db-dialog::backdrop{background:var(--navy);opacity:.48}
+.db-dialog h2{font-size:22px;line-height:1.3}
+.db-dialog p{line-height:1.55;font-size:15px;margin:12px 0}
+.db-dialog .db-actions{justify-content:flex-end;margin-top:20px}
+.db-option{margin-top:18px}
+.db-option+.db-option{padding-top:18px;border-top:1px dashed}
+.db-option p{margin:6px 0 0}
+.db-dialog [role=alert]{font-weight:700}
+.db-dialog button:focus-visible,.db-tile button:focus-visible{outline:3px double var(--navy);outline-offset:3px}
+@container (max-width:260px){
+  .db-sensor-head{justify-content:space-between}
+  .db-featured:has(.db-configure) .db-sensor-head{padding-right:0;padding-top:28px}
+  .db-sensor-head .db-configure{width:36px;height:36px}
+}
+@container (max-width:172px){
+  .db-sensor-head:has(.db-configure) h4 svg{display:none}
+}
+@container (max-width:128px){
+  .db-sensor-head{justify-content:center}
+  .db-sensor-head .db-configure{margin:0}
+}
+
+.db-state{display:inline-flex;align-items:center;gap:6px;line-height:1.4}
+.db-indicator{flex:none;width:1.25em;height:1.25em}
+.db-indicator[data-kind-icon=stopped]{fill:currentColor}
+.db-switch .db-retry{width:100%;font-weight:400}
+@container (max-width:127px){
+  .db-state{flex-direction:column;gap:3px}
+}
+@media (prefers-reduced-motion:no-preference){
+  .db[data-still=false] .db-indicator[data-kind-icon=running]{animation:db-rotate 3s linear infinite}
+  .db[data-still=false] .db-indicator[data-kind-icon=busy]{animation:db-rotate .9s linear infinite}
+}
+@keyframes db-rotate{to{transform:rotate(1turn)}}

@@ -2,9 +2,12 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { createPortal } from 'react-dom';
 import { usePondLive } from '../pond/usePondPh';
 import type { Pond } from '../access/model';
-import { code, defaults, extent, projectGrid, equal, featured, isSensor, hasSpotlight, keyOf, pack, pin, place, removeCard, resize, stretch, sizes, title, type Card } from './layout';
+import { code, labels, defaults, extent, projectGrid, equal, featured, isSensor, hasSpotlight, keyOf, pack, pin, place, removeCard, resize, stretch, sizes, title, type Card } from './layout';
 import { useLayout } from './useLayout';
 import { useGridDrag } from './useGridDrag';
+import SensorDialog from './SensorDialog';
+import { pending } from '../pond/controls';
+import { channels, type Channel } from '../pond/telemetry';
 import Tile from './Tile';
 import './dashboard.css';
 
@@ -41,13 +44,18 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const saving = phase === 'saving';
   const width = extent(layout.cards);
   const columns = compact || width <= 2 ? 2 : Math.max(4, width);
-  const cards = projectGrid(layout.cards, columns);
+  const [channel, configure] = useState<Channel>();
+  const hidden = channels.filter(key => layout.sensors?.some(s => s.channel === key && s.isHidden));
+  const projected = projectGrid(layout.cards, columns);
+  // Hiding a channel is a view filter. Layout editing always operates on the complete grid.
+  const visible = projected.filter(c => !hidden.some(key => key === code(c)));
+  const cards = editing || projected.length === visible.length ? projected : pack(visible, columns);
   const selected = cards.find(c => keyOf(c) === chosen) ?? cards[0];
   const gridStyle = {
     '--columns': columns,
     gridTemplateColumns: 'repeat(var(--columns), minmax(0,1fr))',
   } as CSSProperties;
-  const spotlight = (compact || columns === 4) && hasSpotlight(cards, columns);
+  const spotlight = cards.length > 0 && (compact || columns === 4) && hasSpotlight(cards, columns);
   const available = defaults.filter(c => !cards.some(other => code(other) === code(c)));
 
   useEffect(() => {
@@ -95,7 +103,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const drag = useGridDrag(cards,columns,commit);
   const ghost = drag.preview;
   const moving = cards.find(c => keyOf(c) === ghost?.key);
-  const tileProps = { live, sensors:layout.sensors, mac };
+  const tileProps = { editing, configure: !editing && phase === 'ready' ? configure : undefined, live, sensors:layout.sensors, mac };
   const extras = <div className="db-actions db-extra">
     {!equal(cards,pack(cards,columns)) && <button className="btn" disabled={saving}
       onClick={() => commit(pack(cards,columns))}>Xếp gọn</button>}
@@ -114,10 +122,22 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
           onClick={() => setPaused(value => !value)}><Icon name={paused ? 'play' : 'pause'}/></button>
         <button className="btn" disabled={saving} onClick={onEditPond}>Sửa ao</button>
         {phase === 'ready' && layout.loaded && <button className="btn btn-primary" onClick={() => {
-          setHistory([]); setAnnouncement(''); choose(keyOf(cards[0])); layout.begin();
+          setHistory([]); setAnnouncement(''); choose(keyOf(projected[0])); layout.begin();
         }}><Icon name="settings"/>Tùy chỉnh</button>}
       </div>}
     </div>
+    {!editing && hidden.length > 0 && <div className="db-actions">
+      <strong>Thẻ ẩn</strong>
+      {hidden.map(key => {
+        const current = layout.sensors?.find(s => s.channel === key);
+        const state = current && pending(current, live.controls.mask) ? ' · Pending Sync'
+          : current?.isSamplingEnabled === false ? ' · Đã tắt' : '';
+        return <button key={key} className="btn" disabled={phase !== 'ready'}
+          onClick={() => configure(key)}>{labels[key]}{state}</button>;
+      })}
+    </div>}
+    {channel && layout.sensors && <SensorDialog pondId={summary.id} channel={channel}
+      sensors={layout.sensors} bound={!!mac} close={() => configure(undefined)} saved={layout.updateSensor}/>}
     {(phase === 'saving' || phase === 'loading') && <p role="status">{phase === 'saving' ? 'Đang lưu…' : 'Đang tải bố cục…'}</p>}
     {layout.message && <div className={phase === 'ready' && !editing ? 'db-saved' : 'notice'} role="status">
       {layout.message}
@@ -164,7 +184,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
       <Tile card={moving} {...tileProps}/>
     </div>,document.body)}
     {layout.loaded && <div className="db-viewport">
-      <div className={'db-grid' + (columns > 4 ? ' db-dense' : '') + (editing ? ' db-edit' : '') + (spotlight ? ' db-spotlight' : featured(cards[0]) ? ' db-with-pin' : '')}
+      <div className={'db-grid' + (columns > 4 ? ' db-dense' : '') + (editing ? ' db-edit' : '') + (spotlight ? ' db-spotlight' : cards.length && featured(cards[0]) ? ' db-with-pin' : '')}
         style={gridStyle} {...drag.handlers}>
       {cards.map(c => {
         const key = keyOf(c);

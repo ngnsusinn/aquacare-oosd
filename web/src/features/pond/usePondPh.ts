@@ -1,11 +1,12 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import { current as session } from '../access/session';
+import { current as session, sendRelay, status as httpStatus } from '../access/session';
 import { buildWebSocketUrl } from '../../api/gateway';
 import { channels, readSamples, type Channel, type Samples } from './telemetry';
+import { bits, controller, idle, type Controls, type Relay } from './controls';
 
 type Connection = 'connecting' | 'waiting' | 'online' | 'stale' | 'lost' | 'denied' | 'badPond';
-type State = { online?: boolean; connection: Connection; samples: Samples; lastHeartbeatAt?: number; lastMeasuredAt: string | null };
-const initial: State = { connection: 'connecting', samples: {}, lastMeasuredAt: null };
+type State = { controls: Controls; toggle?: (relay: Relay) => void; online?: boolean; connection: Connection; samples: Samples; lastHeartbeatAt?: number; lastMeasuredAt: string | null };
+const initial: State = { controls: idle, connection: 'connecting', samples: {}, lastMeasuredAt: null };
 const mock = import.meta.env.DEV && import.meta.env.MODE === 'mock';
 const OPEN_TIMEOUT_MS = 4500;
 // OOP-6 publishes every 5s by default. OOP-7 has no application heartbeat or auth ACK.
@@ -17,15 +18,18 @@ export function onBindingChange(listener: () => void) {
   return () => { bindingListeners.delete(listener); };
 }
 
-function deviceFrame(raw: unknown, pondId: string) {
+function deviceFrame(raw: unknown, pondId: string, receive?: ReturnType<typeof controller>['receive']) {
   if (typeof raw !== 'string') return;
   try {
     const data = JSON.parse(raw);
-    if (data?.type !== 'device_status' || data.pondId !== pondId) return;
+    if (data?.pondId !== pondId) return;
+    if (data.type === 'command_result') receive?.(data);
+    if (data.type !== 'device_status') return;
     if (data.status === 'UNBOUND') return { status: 'UNBOUND', mac: '' } as const;
     if (typeof data.deviceMac !== 'string') return;
     const mac = data.deviceMac.replace(/:/g, '').toUpperCase();
     if (!/^[0-9A-F]{12}$/.test(mac)) return;
+    if ((data.status === 'ONLINE' && data.online === true) || (data.status === 'OFFLINE' && data.online === false)) receive?.(data);
     const time = typeof data.lastHeartbeatAt === 'string' ? Date.parse(data.lastHeartbeatAt) : NaN;
     const lastHeartbeatAt = Number.isFinite(time) ? time : undefined;
     if (data.status === 'ONLINE' && data.online === true) return { status: 'ONLINE', mac, lastHeartbeatAt } as const;
@@ -87,6 +91,19 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
   let retry: number;
   let delay = 500;
   let disposed = false;
+  const controls = controller(pondId, mac ?? '',
+    value => setState(previous => {
+      const samples = { ...previous.samples };
+      if (value.mask != null && previous.controls.mask != null) {
+        const changed = value.mask ^ previous.controls.mask;
+        for (const key of channels) if (changed & bits[key]) delete samples[key];
+      }
+      return { ...previous, samples, controls: value, toggle: controls.toggle };
+    }),
+    (relay, on) => sendRelay(pondId, relay, on),
+    error => httpStatus(error) === 409 ? 'Bo ngoại tuyến hoặc lệnh bị từ chối. Tải lại ao.'
+      : httpStatus(error) === 503 ? 'Chưa gửi được lệnh. Thử lại sau.'
+      : 'Không xác nhận được lệnh. Kiểm tra kết nối.');
   const latest = new Map<Channel, number>();
   const expiry = new Map<Channel, number>();
   function clearTimers() {
@@ -107,6 +124,7 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
     detach();
     if (disposed) return;
     if (code === 1007 || (code && [1008, 4401, 4403].includes(code))) {
+      controls.close();
       setState({ ...initial, connection: code === 1007 ? 'badPond' : 'denied' });
       return;
     }
@@ -149,7 +167,7 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
     current.onclose = event => disconnect(event.code);
     // Wait for close after an error so the server close code is preserved.
     current.onmessage = event => {
-      const frame = deviceFrame(event.data, pondId);
+      const frame = deviceFrame(event.data, pondId, controls.receive);
       if (frame) {
         // REST owns the profile. Never apply readings for a replacement MAC to the old board.
         if (observed !== frame.mac) {
@@ -209,6 +227,7 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
   retry = window.setTimeout(connect, 0);
   return () => {
     disposed = true;
+    controls.close();
     window.clearTimeout(retry);
     detach();
   };
