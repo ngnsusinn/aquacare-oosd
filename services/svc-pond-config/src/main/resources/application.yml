@@ -53,3 +53,8 @@ aquacare:
     poll-delay-ms: ${THRESHOLD_SYNC_POLL_DELAY_MS:5000}
     threshold-queue: ${THRESHOLD_SYNC_THRESHOLD_QUEUE:svc-iot-device.pond.threshold.updated}
     sensor-mask-queue: ${THRESHOLD_SYNC_SENSOR_MASK_QUEUE:svc-iot-device.pond.sensor-mask.changed}
+  notification-sync:
+    enabled: ${NOTIFICATION_SYNC_ENABLED:true}
+    initial-delay-ms: ${NOTIFICATION_SYNC_INITIAL_DELAY_MS:0}
+    poll-delay-ms: ${NOTIFICATION_SYNC_POLL_DELAY_MS:5000}
+    pond-queue: ${NOTIFICATION_SYNC_POND_QUEUE:svc-notification.pond.notification-profile.updated}

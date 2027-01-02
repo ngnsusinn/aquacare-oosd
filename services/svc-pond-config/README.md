@@ -50,6 +50,11 @@ khi RabbitMQ phát lại. Gửi lệnh và ACK thuộc S3-02.
 - `notifyChannels` chấp nhận mảng các giá trị `WEB_PUSH`, `EMAIL`, `MESSAGING` (cho phép `[]`), tự khử trùng và sắp xếp chuẩn hóa theo thứ tự enum để ổn định `Idempotency-Key`. Phản hồi `SensorChannelConfig` (`GET /ponds`, `GET /ponds/{pondId}`, `PATCH`) đã trả thêm `notifyChannels` (bỏ qua khi phát lại bản ghi V4 cũ của OOP-37 chưa có trường này).
 - Bản ghi cũ của OOP-37 trong `sensor_patch_results` (V4) tiếp tục tương thích ngược vì các trường mới (`threshold`, `notifyChannels`) dùng `NON_NULL` khi tuần tự hóa JSONB.
 
+### Đồng bộ bản sao thông báo sang `svc-notification` (OOP-84 / V-36)
+
+- Phát `PondNotificationProfileUpdated` (`pond.notification-profile.updated`) qua Outbox khi tạo ao (`POST /ponds`), đổi `pondName` (`PATCH /ponds/{pondId}`), xóa ao (`DELETE /ponds/{pondId}`, `deleted: true`) hoặc đổi `notifyChannels` (`PATCH /ponds/{pondId}/sensors/{channel}`).
+- Flyway V6 thêm dòng `notification_pond_projection_v1` vào `projection_sync_state`. `NotificationPondProjectionBackfill` chờ queue `svc-notification.pond.notification-profile.updated` xuất hiện trên RabbitMQ rồi phát snapshot một lần cho toàn bộ ao hiện có.
+
 ## PUT /ponds/{pondId}/layout
 
 Gửi toàn bộ danh sách, ví dụ
