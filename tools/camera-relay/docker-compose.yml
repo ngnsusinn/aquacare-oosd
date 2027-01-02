@@ -1,0 +1,26 @@
+services:
+  camera-relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aquacare-camera-relay:local
+    container_name: aquacare-camera-relay
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    env_file:
+      - .env
+    environment:
+      CAMERAS_CONFIG_FILE: /config/cameras.json
+      HEARTBEAT_FILE: /tmp/relay-healthy
+    volumes:
+      - ./cameras.json:/config/cameras.json:ro
+      - ./videos:/videos:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

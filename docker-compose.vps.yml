@@ -3,9 +3,9 @@
 #
 # Kết hợp với docker-compose.yml gốc:
 #   - Pull toàn bộ 10 image dựng sẵn từ GHCR (GitHub Actions, gồm cả aquacare-postgres đóng gói sẵn db/init), KHÔNG build trên VPS.
-#   - Chỉ mở công khai các cổng: 80 (ACME HTTP-01 + redirect), 443 (Kong HTTPS/WSS), 8883 (Mosquitto TLS).
+#   - Chỉ mở công khai các cổng: 80 (ACME HTTP-01 + redirect), 443 (Kong HTTPS/WSS), 8883 (Mosquitto TLS), 8322 (MediaMTX RTSPS camera ingest).
 #   - Tách 2 tên miền cho Web (WEB_DOMAIN) và API/WS (API_DOMAIN), cộng MQTT_DOMAIN.
-#   - Kong và Mosquitto dùng chứng chỉ Let's Encrypt gắn ngoài (read-only).
+#   - Kong, Mosquitto và MediaMTX dùng chứng chỉ Let's Encrypt gắn ngoài (read-only).
 #   - Container microservice KHÔNG giữ tài khoản migration (FLYWAY_ENABLED=false, xóa FLYWAY_USER/PASSWORD).
 #   - Toàn bộ container có restart: unless-stopped để tự chạy lại sau reboot VPS.
 #
@@ -133,6 +133,24 @@ services:
       - ./infra/mosquitto/healthcheck.sh:/usr/local/bin/healthcheck.sh:ro
       - mosquitto-data:/mosquitto/data
       - ${VPS_CERTS_DIR:-/etc/aquacare/certs}/mosquitto:/mosquitto/certs:ro
+
+  # MediaMTX Media Gateway: chỉ mở công khai 8322/RTSPS (TLS bắt buộc), không mở 8554 plain RTSP
+  media-gateway:
+    ports: !override
+      - "8322:8322"
+    labels:
+      aquacare.config.sha256: "${MEDIAMTX_CONFIG_SHA256:-}"
+    environment:
+      MTX_RTSPENCRYPTION: "strict"
+      MTX_RTSPSADDRESS: ":8322"
+      MTX_RTSPSERVERCERT: /etc/mediamtx/certs/server.crt
+      MTX_RTSPSERVERKEY: /etc/mediamtx/certs/server.key
+    volumes: !override
+      - ./infra/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+      - ${VPS_CERTS_DIR:-/etc/aquacare/certs}/mediamtx:/etc/mediamtx/certs:ro
+    depends_on:
+      svc-pond-config:
+        condition: service_healthy
 
   # 5 Java microservices: pull từ GHCR, không mở port ra host, KHÔNG giữ tài khoản migration
   svc-identity:

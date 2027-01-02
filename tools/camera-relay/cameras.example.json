@@ -1,0 +1,20 @@
+{
+  "cameras": [
+    {
+      "cameraCode": "${CAMERA_1_CODE:-CAM-01}",
+      "label": "Ao 1 - Tapo C222 (LAN RTSP)",
+      "sourceType": "rtsp",
+      "sourceUrl": "${CAMERA_1_SOURCE_URL}",
+      "publishKey": "${CAMERA_1_PUBLISH_KEY}",
+      "audioMode": "${CAMERA_1_AUDIO_MODE:-copy}"
+    },
+    {
+      "cameraCode": "${CAMERA_2_CODE:-CAM-02}",
+      "label": "Ao 2 - Video demo ghi san (MP4)",
+      "sourceType": "file",
+      "sourceUrl": "${CAMERA_2_VIDEO_FILE:-/videos/pond2-demo.mp4}",
+      "publishKey": "${CAMERA_2_PUBLISH_KEY}",
+      "audioMode": "${CAMERA_2_AUDIO_MODE:-copy}"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+.env
+cameras.json
+videos/*.mp4
+videos/*.mkv
+videos/*.ts
+__pycache__/
+*.pyc

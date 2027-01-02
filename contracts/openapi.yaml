@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AquaCare Public API (qua api-gateway)
-  version: 0.2.6
+  version: 0.2.7
   description: |
     Hợp đồng REST Bắc – Nam giữa SPA React và 7 microservices, đi qua `api-gateway` (Kong).
     Hợp đồng Sprint 1 và các phần mở rộng cho Sprint 2–4.
@@ -203,8 +203,16 @@ paths:
               schema: { $ref: '#/components/schemas/Pond' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { description: MAC đang gắn với một ao khác }
-        '422': { $ref: '#/components/responses/InvalidMac' }
+        '409':
+          description: MAC hoặc mã camera đang gắn với một ao khác
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: MAC sai định dạng/ngoài danh mục, mã camera không hợp lệ/chưa kích hoạt, hoặc dữ liệu ao sai
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /ponds/{pondId}:
     parameters: [ { $ref: '#/components/parameters/PondId' } ]
     get:
@@ -241,6 +249,11 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Mã camera đang gắn với một ao khác (`CAMERA_ALREADY_BOUND`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
     delete:
       operationId: deletePond
@@ -336,6 +349,121 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Không tìm thấy ao hoặc ao chưa cấu hình camera }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+  /cameras:
+    get:
+      operationId: getCameras
+      tags: [pond-config]
+      x-service: svc-pond-config
+      summary: Danh mục camera đã cấp cho Admin (FR-FEED-005, FR-POND-001)
+      description: |
+        Chỉ vai trò `ADMIN` được truy cập. Không bao giờ trả khóa đẩy luồng (`publishKey`),
+        bản băm khóa hay địa chỉ RTSP nội bộ của camera.
+      responses:
+        '200':
+          description: Danh sách camera sắp xếp theo thời điểm tạo mới nhất trước
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Camera' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: postCameras
+      tags: [pond-config]
+      x-service: svc-pond-config
+      summary: Admin cấp mã camera và khóa đẩy luồng một lần (FR-FEED-005, NFR-SEC-003)
+      description: |
+        Chỉ vai trò `ADMIN` được cấp mã camera. Máy chủ sinh khóa đẩy luồng ngẫu nhiên mạnh,
+        chỉ lưu dạng băm một chiều (BCrypt) trong `pond_config_schema.cameras` và trả `publishKey`
+        DUY NHẤT một lần kèm `Cache-Control: no-store`. Khóa của camera nào chỉ đẩy được vào
+        đúng đường dẫn luồng `cameras/{cameraCode}` của camera đó trên MediaMTX.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CameraCreateRequest' }
+      responses:
+        '201':
+          description: Đã cấp mã camera và khóa đẩy luồng một lần
+          headers:
+            Cache-Control:
+              description: Bắt buộc `no-store` để không lưu khóa đẩy luồng trong bộ nhớ đệm
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CameraIssued' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Mã camera đã tồn tại (`CAMERA_CODE_EXISTS`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+  /cameras/{cameraCode}:
+    parameters: [ { $ref: '#/components/parameters/CameraCode' } ]
+    get:
+      operationId: getCamera
+      tags: [pond-config]
+      x-service: svc-pond-config
+      summary: Admin xem thông tin một camera (không trả khóa đẩy luồng)
+      responses:
+        '200':
+          description: Thông tin camera và ao đang gắn (nếu có), không có `publishKey`
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Camera' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+  /cameras/{cameraCode}/rotate-key:
+    parameters: [ { $ref: '#/components/parameters/CameraCode' } ]
+    post:
+      operationId: postCameraRotateKey
+      tags: [pond-config]
+      x-service: svc-pond-config
+      summary: Admin xoay vòng khóa đẩy luồng cho camera đang hoạt động
+      description: |
+        Sinh khóa đẩy luồng mới và thay thế bản băm cũ ngay lập tức; khóa mới chỉ hiển thị
+        một lần kèm `Cache-Control: no-store`. Không thể xoay khóa cho camera đã bị thu hồi.
+      responses:
+        '200':
+          description: Khóa đẩy luồng mới (chỉ trả một lần)
+          headers:
+            Cache-Control:
+              description: Bắt buộc `no-store`
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CameraIssued' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Camera đã bị thu hồi (`CAMERA_REVOKED`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+  /cameras/{cameraCode}/revoke:
+    parameters: [ { $ref: '#/components/parameters/CameraCode' } ]
+    post:
+      operationId: postCameraRevoke
+      tags: [pond-config]
+      x-service: svc-pond-config
+      summary: Admin thu hồi camera, chặn đẩy luồng và gỡ khỏi ao (nếu đang gắn)
+      responses:
+        '200':
+          description: Camera đã chuyển trạng thái REVOKED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Camera' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
   /ponds/{pondId}/relay-schedules/{relay}:
     parameters:
@@ -1054,6 +1182,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    CameraCode:
+      name: cameraCode
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/CameraCode' }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -1160,14 +1293,57 @@ components:
         y: { type: integer, minimum: 0 }
         w: { type: integer, minimum: 1 }
         h: { type: integer, minimum: 1 }
+    CameraCode:
+      type: string
+      pattern: '^[A-Z0-9][A-Z0-9_-]{2,63}$'
+      description: Mã định danh camera do Admin cấp (ví dụ CAM-A1B2C3D4 hoặc CAM-TAPO-01)
+    CameraStatus:
+      type: string
+      enum: [ACTIVE, REVOKED]
+    CameraCreateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        cameraCode: { $ref: '#/components/schemas/CameraCode' }
+        label:
+          type: [string, 'null']
+          maxLength: 120
+          description: Ghi chú nhận diện camera cho Admin (ví dụ Tapo C222 Ao 1)
+    Camera:
+      type: object
+      required: [cameraCode, streamPath, status, createdAt, updatedAt, keyRotatedAt]
+      description: Thông tin camera trong danh mục; không bao giờ chứa publishKey hay địa chỉ RTSP
+      properties:
+        cameraCode: { $ref: '#/components/schemas/CameraCode' }
+        streamPath:
+          type: string
+          description: Đường dẫn luồng cố định trên MediaMTX (`cameras/{cameraCode}`)
+        status: { $ref: '#/components/schemas/CameraStatus' }
+        label: { type: [string, 'null'] }
+        boundPondId: { type: [string, 'null'], format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        keyRotatedAt: { type: string, format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+    CameraIssued:
+      allOf:
+        - $ref: '#/components/schemas/Camera'
+        - type: object
+          required: [publishKey]
+          properties:
+            publishKey:
+              type: string
+              minLength: 32
+              description: Khóa đẩy luồng một lần; chỉ hiển thị tại phản hồi cấp mới hoặc xoay khóa
     PondCreate:
       type: object
+      additionalProperties: false
       required: [pondName, pondType, deviceMac]
       properties:
         pondName: { type: string }
         pondType: { $ref: '#/components/schemas/PondType' }
         deviceMac: { $ref: '#/components/schemas/MacAddress' }
-        cameraStreamUrl: { type: string }
+        cameraCode: { $ref: '#/components/schemas/CameraCode' }
     PondUpdate:
       type: object
       additionalProperties: false
@@ -1175,15 +1351,19 @@ components:
       properties:
         pondName: { type: string, minLength: 1 }
         pondType: { $ref: '#/components/schemas/PondType' }
-        cameraStreamUrl: { type: [string, 'null'], format: uri, description: Gửi null để gỡ camera }
+        cameraCode:
+          type: [string, 'null']
+          pattern: '^[A-Z0-9][A-Z0-9_-]{2,63}$'
+          description: Mã camera do Admin cấp; gửi null để gỡ camera khỏi ao
     Pond:
       type: object
-      description: Khi ao đã gỡ bo, bỏ trường deviceMac trong phản hồi.
+      description: Khi ao đã gỡ bo hoặc chưa gắn camera, bỏ trường deviceMac / cameraCode tương ứng. Không bao giờ trả địa chỉ RTSP.
       properties:
         id: { type: string, format: uuid }
         pondName: { type: string }
         pondType: { $ref: '#/components/schemas/PondType' }
         deviceMac: { $ref: '#/components/schemas/MacAddress' }
+        cameraCode: { $ref: '#/components/schemas/CameraCode' }
         sensors:
           type: array
           items: { $ref: '#/components/schemas/SensorChannelConfig' }

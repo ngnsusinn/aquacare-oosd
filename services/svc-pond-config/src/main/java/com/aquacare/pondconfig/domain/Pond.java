@@ -35,8 +35,8 @@ public class Pond {
   @Column(name = "pond_type", nullable = false, length = 32)
   private PondType pondType;
 
-  @Column(name = "camera_stream_url")
-  private String cameraStreamUrl;
+  @Column(name = "camera_code", length = 64)
+  private String cameraCode;
 
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
@@ -53,14 +53,14 @@ public class Pond {
       String pondName,
       PondType pondType,
       String deviceMac,
-      String cameraStreamUrl,
+      String cameraCode,
       Instant now) {
     this.id = Objects.requireNonNull(id, "id must not be null");
     this.ownerUserId = Objects.requireNonNull(ownerUserId, "ownerUserId must not be null");
     this.pondName = Objects.requireNonNull(pondName, "pondName must not be null").trim();
     this.pondType = Objects.requireNonNull(pondType, "pondType must not be null");
     this.deviceMac = deviceMac == null ? null : MacAddress.requireValid(deviceMac);
-    this.cameraStreamUrl = cameraStreamUrl;
+    this.cameraCode = cameraCode == null ? null : CameraCode.requireValid(cameraCode);
     this.createdAt = Objects.requireNonNull(now, "now must not be null");
     this.updatedAt = now;
   }
@@ -71,6 +71,17 @@ public class Pond {
 
   public boolean hasDeviceBound() {
     return deviceMac != null;
+  }
+
+  public boolean hasCameraBound() {
+    return cameraCode != null;
+  }
+
+  public void clearCameraCode(Instant now) {
+    if (this.cameraCode != null) {
+      this.cameraCode = null;
+      this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+    }
   }
 
   public void bindDevice(String mac, Instant now) {
@@ -95,8 +106,8 @@ public class Pond {
   public void updateProfile(
       String newPondName,
       PondType newPondType,
-      boolean updateCameraStreamUrl,
-      String newCameraStreamUrl,
+      boolean updateCameraCode,
+      String newCameraCode,
       Instant now) {
     if (newPondName != null) {
       this.pondName = newPondName.trim();
@@ -104,8 +115,8 @@ public class Pond {
     if (newPondType != null) {
       this.pondType = newPondType;
     }
-    if (updateCameraStreamUrl) {
-      this.cameraStreamUrl = newCameraStreamUrl;
+    if (updateCameraCode) {
+      this.cameraCode = newCameraCode == null ? null : CameraCode.requireValid(newCameraCode);
     }
     this.updatedAt = Objects.requireNonNull(now, "now must not be null");
   }
@@ -130,8 +141,8 @@ public class Pond {
     return pondType;
   }
 
-  public String getCameraStreamUrl() {
-    return cameraStreamUrl;
+  public String getCameraCode() {
+    return cameraCode;
   }
 
   public Instant getCreatedAt() {

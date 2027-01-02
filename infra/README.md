@@ -1,12 +1,13 @@
 # Hạ tầng Docker Compose – AquaCare (`infra/`)
 
-Hạ tầng dùng chung cho toàn bộ 7 microservices và các buổi demo trong 8 tuần, gồm 3 thành phần cốt lõi:
+Hạ tầng dùng chung cho toàn bộ 7 microservices và các buổi demo trong 8 tuần, gồm 4 thành phần cốt lõi:
 
 | Service | Container | Image | Cổng mở ra host | Cổng nội bộ (`aquacare-net`) | Vai trò |
 |---------|-----------|-------|-----------------|------------------------------|---------|
 | `api-gateway` | `aquacare-api-gateway` | `kong:3.8` (DB-less) | `127.0.0.1:8000` (HTTP/WS local dev), `8443` (HTTPS/WSS mạng ngoài) | `8100` (status) | Cổng vào duy nhất cho Web SPA (REST `/api/v1/*`, WebSocket `/ws/v1/*`), tự sinh `X-Correlation-ID` |
 | `event-bus` | `aquacare-event-bus` | `rabbitmq:3.13-management-alpine` | **Không mở** | `5672` (AMQP), `15672` (Management) | Trục sự kiện bất đồng bộ (`RABBITMQ_NODENAME=rabbit@event-bus`), tự tạo topic exchange `aquacare.events` trong `RABBITMQ_DEFAULT_VHOST` |
 | `mqtt-broker` | `aquacare-mqtt-broker` | `eclipse-mosquitto:2.0` (custom build có `openssl`) | `8883` (MQTT over TLS 1.2+) | `1883` (MQTT nội bộ) | Broker IoT cho bo mạch ESP32 và `svc-iot-device`, bắt buộc xác thực user/pass |
+| `media-gateway` | `aquacare-media-gateway` | `bluenviron/mediamtx:1.12.2-ffmpeg` | `127.0.0.1:8554` (RTSP local dev), `127.0.0.1:8322` (RTSPS local dev; trên VPS chỉ mở `8322/tcp` TLS bắt buộc) | `8554`, `8322` (control API `127.0.0.1:9997`) | Tiếp nhận luồng camera RTSP/RTSPS từ trại nuôi (`cameras/<cameraCode>`), xác thực publish nội bộ qua `svc-pond-config` (xem [`infra/mediamtx/README.md`](./mediamtx/README.md)) |
 
 > **Ràng buộc bảo mật (SRS `CON-MICRO-002`, `NFR-SEC-003`):**
 > - Web chỉ đi qua Kong; cổng HTTP `8000` chỉ bind vào `127.0.0.1` phục vụ phát triển cục bộ (**yêu cầu Docker Engine 28+** để cô lập loopback trên mạng L2 theo [tài liệu Docker](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)). Mọi truy cập từ máy khác / mạng công cộng phải đi qua **HTTPS/WSS (`8443`)**. Nếu chạy trên máy demo dùng Docker cũ hơn 28.0 hoặc muốn tắt hẳn HTTP, hãy dùng Compose override để chỉ mở cổng `8443`.
@@ -65,6 +66,7 @@ docker compose --profile local-db ps
 | `GET /api/v1/packages`, `GET /api/v1/packages/{packageId}` | **Công khai** | `http://svc-commerce-ops:8086` | `svc-commerce-ops` |
 | `/api/v1/packages*` (ghi/sửa/xóa), `/api/v1/orders*`, `/api/v1/warehouse*`, `/api/v1/tickets*` | **Bắt buộc RS256 JWT** | `http://svc-commerce-ops:8086` | `svc-commerce-ops` |
 | `/api/v1/ponds`, `/api/v1/ponds/{pondId}`, `.../layout`, `.../sensors/{channel}`, `.../devices` | **Bắt buộc RS256 JWT** | `http://svc-pond-config:8082` | `svc-pond-config` |
+| `/api/v1/cameras`, `/api/v1/cameras/*` (endpoint `/internal/camera/auth` chỉ nội bộ, không đi qua Kong) | **Bắt buộc RS256 JWT** | `http://svc-pond-config:8082` | `svc-pond-config` |
 | `/api/v1/ponds/{pondId}/telemetry`, `/api/v1/ponds/{pondId}/relays/*`, `/api/v1/devices/*` | **Bắt buộc RS256 JWT** | `http://svc-iot-device:8083` | `svc-iot-device` |
 | `WS/WSS /ws/v1/ponds/{pondId}/live` | Xác thực **RS256 JWT + chủ ao** qua gói tin đầu tiên tại `svc-iot-device` | `http://svc-iot-device:8083` | `svc-iot-device` |
 | `/api/v1/ponds/{pondId}/feeding/*` | **Bắt buộc RS256 JWT** | `http://svc-feeding-vision:8084` | `svc-feeding-vision` |

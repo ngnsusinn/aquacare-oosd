@@ -1,7 +1,11 @@
 /* tslint:disable */
 /* eslint-disable */
 export * from './Alert';
+export * from './Camera';
+export * from './CameraCreateRequest';
+export * from './CameraIssued';
 export * from './CameraSession';
+export * from './CameraStatus';
 export * from './FeedingProfile';
 export * from './FeedingProfileFeederTimersInner';
 export * from './FeedingProfileScheduleWindowsInner';

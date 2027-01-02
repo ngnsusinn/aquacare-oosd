@@ -627,11 +627,13 @@ EOF
   ORIG_CFG_SHA["api-gateway"]="$(compute_files_sha256 "$REPO_ROOT" infra/kong/docker-entrypoint.sh infra/kong/kong.yml.template)"
   ORIG_CFG_SHA["event-bus"]="$(compute_files_sha256 "$REPO_ROOT" infra/rabbitmq/docker-entrypoint.sh infra/rabbitmq/rabbitmq.conf infra/rabbitmq/definitions.json)"
   ORIG_CFG_SHA["mqtt-broker"]="$(compute_files_sha256 "$REPO_ROOT" infra/mosquitto/mosquitto.conf infra/mosquitto/healthcheck.sh)"
+  ORIG_CFG_SHA["media-gateway"]="$(compute_files_sha256 "$REPO_ROOT" infra/mediamtx/mediamtx.yml)"
 
   TARGET_CFG_SHA["acme-http"]="$(compute_files_sha256 "$STAGE_DIR" deploy/vps/nginx/acme-http.conf.template)"
   TARGET_CFG_SHA["api-gateway"]="$(compute_files_sha256 "$STAGE_DIR" infra/kong/docker-entrypoint.sh infra/kong/kong.yml.template)"
   TARGET_CFG_SHA["event-bus"]="$(compute_files_sha256 "$STAGE_DIR" infra/rabbitmq/docker-entrypoint.sh infra/rabbitmq/rabbitmq.conf infra/rabbitmq/definitions.json)"
   TARGET_CFG_SHA["mqtt-broker"]="$(compute_files_sha256 "$STAGE_DIR" infra/mosquitto/mosquitto.conf infra/mosquitto/healthcheck.sh)"
+  TARGET_CFG_SHA["media-gateway"]="$(compute_files_sha256 "$STAGE_DIR" infra/mediamtx/mediamtx.yml)"
 
   echo "Revision đồng bộ (config + SQL + image): ${TARGET_COMMIT:0:7} (full: ${TARGET_COMMIT}, tag: ${IMAGE_TAG_VAL})"
 
@@ -739,16 +741,27 @@ EOF
 
   # 7. Khởi chạy toàn bộ stack từ ảnh đã pull/build (--no-build) bằng cùng môi trường đã lọc
   echo "=== [7/7] Khởi chạy stack production (--no-build) & kiểm tra trạng thái ==="
+  local HAS_MEDIA_GATEWAY=0
+  if [ -f "${REPO_ROOT}/docker-compose.vps.yml" ] \
+     && grep -Eq '^[[:space:]]+media-gateway:' "${REPO_ROOT}/docker-compose.vps.yml"; then
+    HAS_MEDIA_GATEWAY=1
+  fi
+
   local -A CONFIG_MOUNTED_CONTAINERS=(
     ["acme-http"]="aquacare-acme-http"
     ["api-gateway"]="aquacare-api-gateway"
     ["event-bus"]="aquacare-event-bus"
     ["mqtt-broker"]="aquacare-mqtt-broker"
   )
+  local CONFIG_MOUNTED_SERVICES=(acme-http api-gateway event-bus mqtt-broker)
+  if [ "$HAS_MEDIA_GATEWAY" -eq 1 ]; then
+    CONFIG_MOUNTED_CONTAINERS["media-gateway"]="aquacare-media-gateway"
+    CONFIG_MOUNTED_SERVICES+=(media-gateway)
+  fi
   local -A PRE_UP_CONTAINER_ID=()
   local -A PRE_UP_CONFIG_LABEL=()
   local cfg_svc cfg_cname pre_label
-  for cfg_svc in acme-http api-gateway event-bus mqtt-broker; do
+  for cfg_svc in "${CONFIG_MOUNTED_SERVICES[@]}"; do
     cfg_cname="${CONFIG_MOUNTED_CONTAINERS[$cfg_svc]}"
     PRE_UP_CONTAINER_ID["$cfg_svc"]="$(docker inspect -f '{{.Id}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
     pre_label="$(docker inspect -f '{{if and .Config .Config.Labels}}{{index .Config.Labels "aquacare.config.sha256"}}{{end}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
@@ -759,12 +772,12 @@ EOF
   STACK_TOUCHED=1
   run_compose_in "$REPO_ROOT" up -d --no-build --remove-orphans
 
-  # Với các container có gắn script/template ngoài (Kong, ACME Nginx, RabbitMQ, Mosquitto):
+  # Với các container có gắn script/template ngoài (Kong, ACME Nginx, RabbitMQ, Mosquitto, MediaMTX):
   # nhãn `aquacare.config.sha256` đã làm đổi Compose config-hash trên các bản mới;
   # nhánh dự phòng dưới đây đảm bảo kể cả khi nâng cấp/rollback qua commit cũ chưa có nhãn này,
   # container vẫn được tạo lại nếu nội dung script/template thực sự đã thay đổi.
   local post_id post_label need_recreate
-  for cfg_svc in acme-http api-gateway event-bus mqtt-broker; do
+  for cfg_svc in "${CONFIG_MOUNTED_SERVICES[@]}"; do
     cfg_cname="${CONFIG_MOUNTED_CONTAINERS[$cfg_svc]}"
     [ -n "${PRE_UP_CONTAINER_ID[$cfg_svc]}" ] || continue
     post_id="$(docker inspect -f '{{.Id}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
@@ -801,6 +814,9 @@ EOF
     aquacare-svc-ai-rag
     aquacare-api-gateway
   )
+  if [ "$HAS_MEDIA_GATEWAY" -eq 1 ]; then
+    EXPECTED_CONTAINERS+=(aquacare-media-gateway)
+  fi
   if [ "$DB_MODE" = "vps" ]; then
     EXPECTED_CONTAINERS=(aquacare-postgres "${EXPECTED_CONTAINERS[@]}")
   fi
@@ -868,6 +884,9 @@ EOF
   echo "  - Web : https://$(read_dotenv_var "$VPS_ENV_FILE" WEB_DOMAIN)"
   echo "  - API : https://$(read_dotenv_var "$VPS_ENV_FILE" API_DOMAIN)"
   echo "  - MQTT: tls://$(read_dotenv_var "$VPS_ENV_FILE" MQTT_DOMAIN):8883"
+  if [ "$HAS_MEDIA_GATEWAY" -eq 1 ]; then
+    echo "  - RTSPS: rtsps://$(read_dotenv_var "$VPS_ENV_FILE" API_DOMAIN):8322/cameras/<cameraCode>"
+  fi
 }
 
 main "$@"

@@ -75,3 +75,10 @@ chủ ao phải nhận 403 khi truy cập hoặc sửa ao.
    Dùng tài khoản khác thử lại A trên ao này phải trả 403.
 5. Gửi đồng thời nhiều bản sao của cùng một thao tác tắt với UUID mới và kiểm tra
    chỉ có một sự kiện tắt. Bật lại bằng UUID mới sau khi thử.
+
+## OOP-54 (S4-16) · Danh mục Camera & Xác thực đẩy luồng MediaMTX
+
+- Flyway V7 tạo bảng `pond_config_schema.cameras` (chỉ lưu bản băm BCrypt `publish_key_hash`, không lưu khóa gốc hay RTSP URL), thêm `ponds.camera_code` (ràng buộc duy nhất 1 camera ↔ tối đa 1 ao + FK tới `cameras`) và gỡ bỏ cột `ponds.camera_stream_url`.
+- API quản trị (`ROLE_ADMIN`): `GET/POST /api/v1/cameras`, `GET /api/v1/cameras/{cameraCode}`, `POST /api/v1/cameras/{cameraCode}/rotate-key`, `POST /api/v1/cameras/{cameraCode}/revoke`. Phản hồi cấp mới / xoay khóa trả `publishKey` một lần kèm `Cache-Control: no-store`. Thu hồi camera tự động gỡ `camera_code` khỏi ao đang gắn trong cùng giao dịch.
+- Hồ sơ ao (`ROLE_CUSTOMER`): `POST /api/v1/ponds` và `PATCH /api/v1/ponds/{pondId}` chấp nhận `cameraCode` (gửi `null` khi PATCH để gỡ), từ chối `cameraStreamUrl` với `422`, và trả `409 CAMERA_ALREADY_BOUND` nếu camera đang gắn ở ao khác.
+- Webhook nội bộ MediaMTX (`POST /internal/camera/auth`, chỉ mở trên mạng Docker nội bộ): yêu cầu đường dẫn `cameras/{cameraCode}`, `protocol=rtsp`, `user == cameraCode`, trạng thái `ACTIVE` và khớp BCrypt `publish_key_hash` (thiếu thông tin đăng nhập trả `401` để kích hoạt RTSP Basic challenge). Cấu hình `CAMERA_ALLOW_PUBLISH_KEY_READ` (mặc định `true`) cho phép đọc RTSPS kiểm chứng luồng bằng chính khóa của camera đó.
