@@ -1,11 +1,13 @@
 package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.iotdevice.domain.RelayCode;
+import com.aquacare.iotdevice.domain.RelayScheduleEntry;
 import com.aquacare.iotdevice.domain.TargetMcu;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -74,6 +76,16 @@ public class MqttCommandPublisher {
     payload.put("versionTag", versionTag);
     payload.put("sizeBytes", sizeBytes);
     payload.put("expiresAt", expiresAt.toString());
+    publish(compactMac, payload);
+  }
+
+  public void publishSetRelayScheduleCommand(
+      String compactMac, String commandId, RelayCode relay, List<RelayScheduleEntry> schedules) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("cmd", "SET_RELAY_SCHEDULE");
+    payload.put("commandId", commandId);
+    payload.put("relay", relay.name());
+    payload.put("schedules", schedules == null ? List.of() : schedules);
     publish(compactMac, payload);
   }
 

@@ -125,12 +125,20 @@ class Sensors:
         return readings
 
 
-def heartbeat_payload(uptime_sec, esp32_fw=FW_VERSION, stm32_fw="sim-stm32-0.1.0"):
+def heartbeat_payload(
+    uptime_sec,
+    relay_bitmap,
+    adc_mask,
+    esp32_fw=FW_VERSION,
+    stm32_fw="sim-stm32-0.1.0",
+):
     return {
         "uptimeSec": uptime_sec,
         "fwVersion": esp32_fw,
         "stm32FwVersion": stm32_fw,
         "rssi": random.randint(-75, -45),
+        "relayBitmap": relay_bitmap,
+        "adcMask": adc_mask,
     }
 
 
@@ -434,6 +442,17 @@ def parse_args(argv):
         default=180.0,
         help="số giây chờ tối đa trong chế độ expired-url (mặc định 180)",
     )
+    p.add_argument(
+        "--clock-lost",
+        action="store_true",
+        help="giả lập bo mất giờ (RTC không hợp lệ): không chạy lịch, giữ rơ-le cuối và ghi lỗi",
+    )
+    p.add_argument(
+        "--clock-offset",
+        type=finite_arg,
+        default=0.0,
+        help="dịch đồng hồ nội thêm N giây để kiểm thử nhanh lịch hẹn giờ",
+    )
     args = p.parse_args(argv)
     if args.ota_step_delay < 0:
         p.error("ota-step-delay không được âm")
@@ -529,15 +548,21 @@ def run(args):
             # Cho phép hoàn tất bắt tay trước mẫu đầu, vẫn đo khi broker vắng mặt.
             connected.wait(timeout=1)
         start = time.monotonic()
-        next_sample = next_heartbeat = start
+        next_sample = next_heartbeat = next_sched = start
         drop_at = start + args.drop_after if args.drop else None
         resume = deadline = pending = None
         full_since = None
         delayed = deque()
         generated = 0
         repeat = False
+        clock_valid = not args.clock_lost
         while True:
             now = time.monotonic()
+            wall_utc = time.time() + args.clock_offset
+            if now >= next_sched:
+                if node.evaluate_schedules(wall_utc, clock_valid=clock_valid):
+                    next_heartbeat = min(next_heartbeat, now)
+                next_sched = now + 0.25
             if drop_at is not None and now >= drop_at:
                 log.warning("Giả mất mạng %ss", args.drop)
                 client.disconnect()
@@ -581,6 +606,8 @@ def run(args):
                         encode(
                             heartbeat_payload(
                                 int(now - start),
+                                node.relay_bitmap(),
+                                node.data["mask"],
                                 node.data["fw_version"],
                                 node.data["stm32_fw_version"],
                             )
@@ -618,7 +645,11 @@ def run(args):
             if event == "fatal":
                 return value
             if event == "command":
-                ack, ota_cmd = node.apply_command(value)
+                ack, ota_cmd = node.apply_command(
+                    value,
+                    now_utc=time.time() + args.clock_offset,
+                    clock_valid=clock_valid,
+                )
                 if ack and not args.no_ack:
                     delayed.append((time.monotonic() + args.ack_delay, ack))
                 if ota_cmd is not None:

@@ -235,16 +235,20 @@ public record TelemetryRecord(
     return channels;
   }
 
-  /** Khóa lũy đẳng của một kênh: {mac}:{seq}:{channel_code}. */
+  /**
+   * Khóa lũy đẳng của một kênh theo (MAC, recordedAt micro-giây, seq, channel): {@code
+   * {mac}:{seq}:{recordedAtEpochMicros}:{channel_code}} (FR-MON-001, FR-DEV-002, NFR-REL-004,
+   * OOP-42, OOP-91). Dùng chung cho cả số đo trực tiếp và đồng bộ bù.
+   */
   public String idempotencyKey(String mac, SensorChannel channel) {
-    return mac + ":" + seq + ":" + channel;
+    return mac + ":" + seq + ":" + toEpochMicros(recordedAt) + ":" + channel;
   }
 
   /**
-   * Khóa lũy đẳng cho đồng bộ bù theo (MAC, recordedAt micro-giây, seq, channel):
-   * {@code {mac}:{seq}:{recordedAtEpochMicros}:{channel_code}} (OOP-42, FR-DEV-002).
+   * Tên cũ giữ để tương thích ngược; dùng chung khóa lũy đẳng với luồng trực tiếp tại {@link
+   * #idempotencyKey(String, SensorChannel)}.
    */
   public String offlineIdempotencyKey(String mac, SensorChannel channel) {
-    return mac + ":" + seq + ":" + toEpochMicros(recordedAt) + ":" + channel;
+    return idempotencyKey(mac, channel);
   }
 }

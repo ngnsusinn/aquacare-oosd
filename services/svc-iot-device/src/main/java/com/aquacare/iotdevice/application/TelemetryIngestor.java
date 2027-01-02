@@ -69,7 +69,11 @@ public class TelemetryIngestor {
 
     List<TelemetryLog> inserted = repository.insertIgnoringDuplicates(mac, pondId, record);
     if (inserted.isEmpty()) {
-      LOG.info("Bỏ telemetry trùng: MAC {} seq={} đã được lưu", mac, record.seq());
+      LOG.info(
+          "Bỏ telemetry trùng: MAC {} seq={} recordedAt={} đã được lưu",
+          mac,
+          record.seq(),
+          record.recordedAt());
       return;
     }
 

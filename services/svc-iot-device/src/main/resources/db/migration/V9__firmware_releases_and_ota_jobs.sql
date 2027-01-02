@@ -1,7 +1,7 @@
--- V8__firmware_releases_and_ota_jobs.sql
+-- V9__firmware_releases_and_ota_jobs.sql
 -- Task: OOP-57 [S4-02] | Service: svc-iot-device | Schema: iot_device_schema
 -- Refs: SRS FR-DEV-003, NFR-SEC-003, NFR-SEC-004, SRS B.2 ERD,
---       contracts/openapi.yaml v0.2.6, contracts/asyncapi.yaml v0.2.4
+--       contracts/openapi.yaml v0.2.7, contracts/asyncapi.yaml v0.2.4
 
 ALTER TABLE iot_device_schema.device_runtime_states
     ADD COLUMN IF NOT EXISTS stm32_fw_version VARCHAR(64) NULL;

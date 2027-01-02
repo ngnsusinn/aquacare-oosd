@@ -4,6 +4,8 @@ import com.aquacare.pondconfig.application.CreatePondCommand;
 import com.aquacare.pondconfig.application.PondService;
 import com.aquacare.pondconfig.application.SensorPatchResult;
 import com.aquacare.pondconfig.application.UpdatePondCommand;
+import com.aquacare.pondconfig.domain.RelayCode;
+import com.aquacare.pondconfig.domain.RelaySchedule;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
 import java.util.List;
@@ -139,5 +141,31 @@ public class PondController {
       @AuthenticationPrincipal Jwt jwt, @PathVariable("pondId") UUID pondId,
       @RequestBody JsonNode body) {
     pondService.replaceLayout(pondId, userResolver.requireUserId(jwt), requestParser.parseLayout(body));
+  }
+
+  @GetMapping("/{pondId}/relay-schedules/{relay}")
+  public RelaySchedulesResponse getRelaySchedules(
+      @AuthenticationPrincipal Jwt jwt,
+      @PathVariable("pondId") UUID pondId,
+      @PathVariable("relay") String rawRelay) {
+    UUID ownerUserId = userResolver.requireUserId(jwt);
+    RelayCode relay = requestParser.parseSchedulableRelay(rawRelay);
+    return new RelaySchedulesResponse(pondService.getRelaySchedules(pondId, ownerUserId, relay));
+  }
+
+  @PutMapping(
+      path = "/{pondId}/relay-schedules/{relay}",
+      consumes = MediaType.APPLICATION_JSON_VALUE)
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  public void replaceRelaySchedules(
+      @AuthenticationPrincipal Jwt jwt,
+      @PathVariable("pondId") UUID pondId,
+      @PathVariable("relay") String rawRelay,
+      @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+      @RequestBody JsonNode body) {
+    UUID ownerUserId = userResolver.requireUserId(jwt);
+    RelayCode relay = requestParser.parseSchedulableRelay(rawRelay);
+    List<RelaySchedule> schedules = requestParser.parseRelaySchedules(body);
+    pondService.replaceRelaySchedules(pondId, ownerUserId, relay, schedules, idempotencyKey);
   }
 }

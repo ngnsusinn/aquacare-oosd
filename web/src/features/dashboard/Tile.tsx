@@ -45,6 +45,7 @@ const states = {
 type Props = {
   pendingChannels: Channel[];
   editing: boolean; configure?: (channel: Channel) => void;
+  scheduleRelay?: (relay: 'PUMP' | 'AERATOR') => void;
   card: Card; live: ReturnType<typeof usePondLive>; mac?: string; sensors?: SensorChannelConfig[];
 };
 
@@ -81,7 +82,7 @@ function Waterline({ level }: { level: boolean }) {
   </div>;
 }
 
-export default function Tile({ card, live, mac, sensors, configure, editing, pendingChannels }: Props) {
+export default function Tile({ card, live, mac, sensors, configure, scheduleRelay, editing, pendingChannels }: Props) {
   const description = useId();
   const key = code(card);
   const heading = <h4><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -107,8 +108,11 @@ export default function Tile({ card, live, mac, sensors, configure, editing, pen
     const message = unavailable || (busy ? 'Đang chuyển…' : error || (on ? 'Đang chạy' : 'Đang dừng'));
     const icon = unavailable ? 'off' : busy ? 'busy' : error ? 'warning' : on ? 'running' : 'stopped';
     const retry = !editing && !unavailable && !busy && error === 'Không phản hồi';
+    const schedBtn = scheduleRelay ? <button className="db-configure db-sched-btn" type="button"
+      aria-haspopup="dialog" aria-label={'Hẹn giờ ' + title(card)} title="Đặt lịch hẹn giờ chạy tại bo"
+      onClick={() => scheduleRelay(key)}>Lịch</button> : null;
     return <div className="db-content db-switch">
-      {heading}
+      <div className="db-sensor-head">{heading}{schedBtn}</div>
       <button type="button" role="switch" aria-label={title(card)} aria-checked={on ?? false}
         data-unknown={on === undefined} aria-describedby={description} aria-busy={!!busy}
         disabled={editing || !!busy || !!unavailable} onClick={() => live.toggle?.(key)}><span/></button>

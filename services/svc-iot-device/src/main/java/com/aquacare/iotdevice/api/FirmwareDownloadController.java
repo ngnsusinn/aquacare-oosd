@@ -76,7 +76,7 @@ public class FirmwareDownloadController {
     ByteRange range = parseSingleByteRange(rangeHeader, total);
     if (range == null) {
       // Ném OtaException để giữ kiểu trả về StreamingResponseBody cho luồng 200/206 và vẫn trả
-      // JSON Error + header Content-Range chuẩn RFC 9110 / OpenAPI 0.2.6 qua exception handler.
+      // JSON Error + header Content-Range chuẩn RFC 9110 / OpenAPI 0.2.7 qua exception handler.
       throw new OtaException(
           HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
           "RANGE_NOT_SATISFIABLE",
