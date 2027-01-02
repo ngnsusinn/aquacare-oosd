@@ -6,7 +6,10 @@ Ký tệp `.bin` cục bộ trên máy phát triển/phát hành theo đúng đ�
 `OTA_SIGNING_PUBLIC_KEY_LOCATION`) để xác minh chữ ký.
 
 > **Bảo mật (`NFR-SEC-003`):** Khóa riêng (`.pem`/`.key`) **không** nằm trong Git và **không** được
-> sao chép lên máy chủ. Script tự từ chối ghi khóa riêng vào bên trong thư mục repo Git.
+> sao chép lên máy chủ. Lệnh `generate-key` tự dò từ thư mục tổ tiên đã tồn tại gần đường dẫn đích
+> nhất (kể cả khi thư mục con chưa tồn tại hoặc chạy script từ ngoài repo) và từ chối ghi khóa riêng
+> vào trong worktree Git hoặc thư mục `.git` (chỉ có thể bỏ qua khi truyền tường minh
+> `--allow-in-repo` cho thử nghiệm đặc biệt).
 
 ## Cài đặt
 

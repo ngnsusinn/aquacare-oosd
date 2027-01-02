@@ -29,24 +29,58 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def find_git_root(target: Path) -> Path | None:
+def find_existing_ancestor(target: Path) -> Path:
+    candidate = target
+    while not candidate.exists():
+        parent = candidate.parent
+        if parent == candidate:
+            return candidate
+        candidate = parent
+    return candidate if candidate.is_dir() else candidate.parent
+
+
+def find_git_location(directory: Path) -> tuple[Path | None, bool]:
+    """Trả về (worktree_root, inside_git_dir) kiểm tra từ thư mục tổ tiên đã tồn tại gần nhất."""
+    top_root: Path | None = None
     try:
         out = subprocess.check_output(
             ["git", "rev-parse", "--show-toplevel"],
-            cwd=str(target.parent if not target.is_dir() else target),
+            cwd=str(directory),
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-        return Path(out).resolve() if out else None
+        top_root = Path(out).resolve() if out else None
     except (OSError, subprocess.CalledProcessError):
-        return None
+        pass
+
+    inside_git_dir = False
+    try:
+        flag = subprocess.check_output(
+            ["git", "rev-parse", "--is-inside-git-dir"],
+            cwd=str(directory),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        inside_git_dir = flag.lower() == "true"
+    except (OSError, subprocess.CalledProcessError):
+        pass
+
+    return top_root, inside_git_dir
 
 
 def guard_private_key_outside_repo(out_path: Path, allow_in_repo: bool) -> None:
     if allow_in_repo:
         return
-    resolved = out_path.resolve()
-    git_root = find_git_root(resolved if resolved.parent.exists() else Path.cwd())
+    resolved = out_path.resolve(strict=False)
+    ancestor = find_existing_ancestor(resolved)
+    git_root, inside_git_dir = find_git_location(ancestor)
+    if inside_git_dir:
+        print(
+            f"ERROR: Từ chối ghi khóa riêng vào bên trong thư mục .git ({ancestor}). "
+            "Hãy chọn thư mục ngoài Git (ví dụ ~/.aquacare-keys/private_key.pem).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     if git_root is not None:
         try:
             resolved.relative_to(git_root)
@@ -58,6 +92,13 @@ def guard_private_key_outside_repo(out_path: Path, allow_in_repo: bool) -> None:
             sys.exit(2)
         except ValueError:
             pass
+    if ".git" in resolved.parts:
+        print(
+            f"ERROR: Từ chối ghi khóa riêng vào đường dẫn chứa .git ({resolved}). "
+            "Hãy chọn thư mục ngoài Git (ví dụ ~/.aquacare-keys/private_key.pem).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
 
 def locate_arduino_bin_signing(explicit: str | None) -> Path | None:
