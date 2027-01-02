@@ -12,13 +12,13 @@ type Mode = 'create'|'edit'|'bind'|'unbind';
 const titles = { create: 'Tạo ao mới', edit: 'Sửa hồ sơ ao', bind: 'Gắn bo', unbind: 'Gỡ bo' };
 const filters = ['Tất cả','Online','Offline','Chưa gắn bo','Chưa rõ'] as const;
 type Filter = typeof filters[number];
-function StateLabel({label}: {label:Filter}) {
+function StateLabel({label}: {label:Filter | 'Mất kết nối'}) {
   const icon = label === 'Online' ? ' state-on' : label === 'Offline' ? ' state-off' : '';
   return <span className={'state' + icon}>{label}</span>;
 }
 function useStatusLabel(row:Pond) {
   const online = useDeviceStatus(row.id, row.deviceMac);
-  return !row.deviceMac ? 'Chưa gắn bo' : online === true ? 'Online' : online === false ? 'Offline' : 'Chưa rõ';
+  return !row.deviceMac ? 'Chưa gắn bo' : online === 'lost' ? 'Mất kết nối' : online === true ? 'Online' : online === false ? 'Offline' : 'Chưa rõ';
 }
 function Badge({row}: {row:Pond}) {
   return <StateLabel label={useStatusLabel(row)}/>;
@@ -27,7 +27,7 @@ function Choice({row, filter, active, choose}: {
   row:Pond; filter:Filter; active:boolean; choose:(id:string)=>void;
 }) {
   const label = useStatusLabel(row);
-  if (filter !== 'Tất cả' && label !== filter) return null;
+  if (filter !== 'Tất cả' && (label === 'Mất kết nối' ? 'Chưa rõ' : label) !== filter) return null;
   return <button className="pond-choice" aria-current={active} onClick={() => choose(row.id)}>
     <span><b>{row.pondName}</b><small>{types[row.pondType]}</small></span>
     <StateLabel label={label}/>
