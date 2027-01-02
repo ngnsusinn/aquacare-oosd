@@ -62,9 +62,10 @@ reset-cfg
 reboot
 ```
 
-### Chuẩn bị broker cho bo thật
-1. Trong `.env`: `MQTT_NODE_ACCOUNTS=<MAC>:<mật_khẩu>` và `MQTT_TLS_EXTRA_SAN=IP:<IP máy chạy broker>`, rồi chạy `docker compose up -d --build mqtt-broker`.
-2. Lấy CA để dán vào ô **CA Certificate PEM** trên trang cài đặt: `docker compose exec mqtt-broker cat /mosquitto/certs/ca.crt`. Với `ca` mà chưa có PEM, bo không kết nối MQTT và không tự hạ xuống `insecure`.
+### Chuẩn bị broker cho bo thật (Dynamic Security — OOP-52)
+1. Trong `.env`, đặt `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_ADMIN_USERNAME`, `MQTT_ADMIN_PASSWORD` và `MQTT_TLS_EXTRA_SAN=IP:<IP máy chạy broker>`, rồi chạy `docker compose up -d --build mqtt-broker svc-iot-device`.
+2. Cấp tài khoản MQTT động riêng theo MAC cho bo qua API `POST /api/v1/devices/{mac}/credentials` (chỉ JWT quyền `ADMIN`, truyền `{mac}` dạng `XX:XX:XX:XX:XX:XX`; `username` trả về là 12 ký tự hex viết hoa và mật khẩu chỉ trả về một lần, có hiệu lực ngay — khi cần thu hồi gọi `DELETE /api/v1/devices/{mac}/credentials`).
+3. Lấy CA để dán vào ô **CA Certificate PEM** trên trang cài đặt: `docker compose exec mqtt-broker cat /mosquitto/certs/ca.crt`. Với `ca` mà chưa có PEM, bo không kết nối MQTT và không tự hạ xuống `insecure`.
 
 Bo chỉ gửi số đo sau khi có giờ NTP, để `recordedAt` luôn đúng. Heartbeat không cần giờ nên vẫn gửi ngay khi nối được broker.
 

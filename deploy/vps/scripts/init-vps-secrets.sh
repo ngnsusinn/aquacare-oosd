@@ -17,7 +17,6 @@ WEB_DOMAIN=""
 API_DOMAIN=""
 MQTT_DOMAIN=""
 CERTBOT_EMAIL=""
-NODE_MACS="A1B2C3D4E5F6"
 IMAGE_REGISTRY="ghcr.io/ngnsusinn"
 IMAGE_TAG="latest"
 FORCE=0
@@ -37,7 +36,6 @@ while [ $# -gt 0 ]; do
     --api-domain) require_opt_arg "$1" "$#"; API_DOMAIN="$2"; shift 2 ;;
     --mqtt-domain) require_opt_arg "$1" "$#"; MQTT_DOMAIN="$2"; shift 2 ;;
     --email) require_opt_arg "$1" "$#"; CERTBOT_EMAIL="$2"; shift 2 ;;
-    --node-macs) require_opt_arg "$1" "$#"; NODE_MACS="$2"; shift 2 ;;
     --registry) require_opt_arg "$1" "$#"; IMAGE_REGISTRY="$2"; shift 2 ;;
     --image-tag) require_opt_arg "$1" "$#"; IMAGE_TAG="$2"; shift 2 ;;
     --state-dir) require_opt_arg "$1" "$#"; STATE_DIR="$2"; shift 2 ;;
@@ -50,7 +48,6 @@ Cách dùng:
     --api-domain api.<ten-mien> \\
     --mqtt-domain mqtt.<ten-mien> \\
     --email <email-letsencrypt> \\
-    [--node-macs A1B2C3D4E5F6,B1B2C3D4E5F6] \\
     [--registry ghcr.io/ngnsusinn] \\
     [--image-tag latest] \\
     [--state-dir /etc/aquacare] \\
@@ -114,10 +111,11 @@ chmod 0640 "${JWT_DIR}/jwt-private.pem"
 chown root:root "${JWT_DIR}/jwt-public.pem"
 chmod 0644 "${JWT_DIR}/jwt-public.pem"
 
-# 2. Sinh mật khẩu ngẫu nhiên mạnh cho từng dịch vụ và từng MAC bo mạch
+# 2. Sinh mật khẩu ngẫu nhiên mạnh cho từng dịch vụ (tài khoản bo mạch theo MAC cấp động qua API OOP-52)
 PG_ADMIN_PASS="$(gen_secret)"
 RMQ_PASS="$(gen_secret)"
 MQTT_SVC_PASS="$(gen_secret)"
+MQTT_ADMIN_PASS="$(gen_secret)"
 
 PW_IDENTITY="$(gen_secret)"
 PW_POND_CONFIG="$(gen_secret)"
@@ -126,26 +124,6 @@ PW_FEEDING_VISION="$(gen_secret)"
 PW_AI_RAG="$(gen_secret)"
 PW_COMMERCE_OPS="$(gen_secret)"
 PW_NOTIFICATION="$(gen_secret)"
-
-NODE_ACCOUNTS_STR=""
-IFS=',' read -r -a MAC_LIST <<< "$NODE_MACS"
-for raw_mac in "${MAC_LIST[@]}"; do
-  clean_mac="$(printf '%s' "$raw_mac" | tr '[:lower:]' '[:upper:]' | tr -d ': -')"
-  if ! printf '%s' "$clean_mac" | grep -Eq '^[0-9A-F]{12}$'; then
-    echo "ERROR: MAC không hợp lệ trong --node-macs: '${raw_mac}' (yêu cầu 12 ký tự hex)" >&2
-    exit 1
-  fi
-  node_pass="$(gen_secret)"
-  if [ -n "$NODE_ACCOUNTS_STR" ]; then
-    NODE_ACCOUNTS_STR="${NODE_ACCOUNTS_STR},${clean_mac}:${node_pass}"
-  else
-    NODE_ACCOUNTS_STR="${clean_mac}:${node_pass}"
-  fi
-done
-if [ -z "$NODE_ACCOUNTS_STR" ]; then
-  echo "ERROR: --node-macs không được để trống (yêu cầu ít nhất 1 địa chỉ MAC 12 ký tự hex)." >&2
-  exit 1
-fi
 
 # 3. Ghi file cấu hình runtime (/etc/aquacare/vps.env) — KHÔNG chứa tài khoản migration
 cat > "$VPS_ENV_FILE" <<EOF
@@ -176,8 +154,9 @@ RABBITMQ_DEFAULT_VHOST=/
 MOSQUITTO_TLS_PORT=8883
 MQTT_USERNAME=aquacare_iot
 MQTT_PASSWORD=${MQTT_SVC_PASS}
+MQTT_ADMIN_USERNAME=aquacare_admin
+MQTT_ADMIN_PASSWORD=${MQTT_ADMIN_PASS}
 MQTT_TLS_HEALTHCHECK_HOST=${MQTT_DOMAIN}
-MQTT_NODE_ACCOUNTS=${NODE_ACCOUNTS_STR}
 
 DB_MODE=vps
 POSTGRES_USER=postgres
@@ -249,4 +228,4 @@ echo "Bước tiếp theo:"
 echo "  1. Trỏ 3 bản ghi A trên Cloudflare (DNS only / Mây xám): ${WEB_DOMAIN}, ${API_DOMAIN}, ${MQTT_DOMAIN} -> IP VPS."
 echo "  2. Cấp chứng chỉ Let's Encrypt: sudo ./deploy/vps/scripts/issue-certs.sh"
 echo "  3. Triển khai hệ thống        : sudo ./deploy/vps/scripts/deploy.sh"
-echo "  4. Xem mật khẩu bo mạch cho bộ giả lập: sudo grep '^MQTT_NODE_ACCOUNTS=' ${VPS_ENV_FILE}"
+echo "  4. Cấp tài khoản MQTT động cho từng bo mạch/bộ giả lập qua API: POST https://${API_DOMAIN}/api/v1/devices/{mac}/credentials"

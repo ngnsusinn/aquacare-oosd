@@ -51,12 +51,52 @@ public record IotProperties(
     this(mqtt, ws, heartbeat, threshold, null);
   }
 
-  public record Mqtt(String url, String username, String password, String clientId) {
+  public record Mqtt(
+      String url,
+      String username,
+      String password,
+      String clientId,
+      @DefaultValue("aquacare_admin") String adminUsername,
+      String adminPassword,
+      @DefaultValue("5000") long dynsecTimeoutMs) {
+
+    public static final String DEFAULT_ADMIN_USERNAME = "aquacare_admin";
+    public static final long DEFAULT_DYNSEC_TIMEOUT_MS = 5_000L;
+
+    @ConstructorBinding
     public Mqtt {
       Assert.hasText(url, "MQTT_URL must not be blank");
       Assert.hasText(username, "MQTT_USERNAME must not be blank");
       Assert.hasText(password, "MQTT_PASSWORD must not be blank");
       Assert.hasText(clientId, "MQTT_CLIENT_ID must not be blank");
+      Assert.hasText(adminUsername, "MQTT_ADMIN_USERNAME must not be blank");
+      Assert.isTrue(dynsecTimeoutMs > 0L, "aquacare.mqtt.dynsec-timeout-ms must be > 0");
+    }
+
+    public Mqtt(String url, String username, String password, String clientId) {
+      this(
+          url,
+          username,
+          password,
+          clientId,
+          DEFAULT_ADMIN_USERNAME,
+          password,
+          DEFAULT_DYNSEC_TIMEOUT_MS);
+    }
+
+    @Override
+    public String toString() {
+      return "Mqtt[url="
+          + url
+          + ", username="
+          + username
+          + ", password=[REDACTED], clientId="
+          + clientId
+          + ", adminUsername="
+          + adminUsername
+          + ", adminPassword=[REDACTED], dynsecTimeoutMs="
+          + dynsecTimeoutMs
+          + "]";
     }
   }
 

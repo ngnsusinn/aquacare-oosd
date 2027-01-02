@@ -12,33 +12,55 @@ Gửi telemetry và heartbeat lên Mosquitto đúng hợp đồng [`contracts/as
 
 **Khi dùng trong báo cáo, ghi rõ “Dữ liệu giả lập AquaCare”.** Heartbeat có phiên bản firmware bắt đầu bằng `sim-`.
 
-## 1. Chạy Mosquitto
+## 1. Chạy Mosquitto (Dynamic Security — OOP-52)
 
 ```bash
 cd deploy
-docker compose up -d mqtt-broker
+docker compose up -d --build mqtt-broker
 docker compose logs -f mqtt-broker   # xem log, kể cả các publish bị ACL chặn ("Denied PUBLISH")
 ```
 
-Broker chỉ nghe ở `127.0.0.1:1883` (không mở ra LAN vì không có TLS và tài khoản dưới đây công khai), bắt buộc đăng nhập (`deploy/mosquitto/`):
+Broker chỉ nghe ở `127.0.0.1:1883` (không mở ra LAN vì không có TLS), sử dụng **Mosquitto Dynamic Security** (`infra/mosquitto/Dockerfile` + `/mosquitto/data/dynamic-security.json`) và **không có file `passwd`/`acl` hay tài khoản MAC tĩnh nào trong repo**:
 
-- `acl`: bo mạch dùng **MAC làm username**, chỉ được publish vào topic có MAC của mình và chỉ nhận `commands` của mình. Chỉ `svc-iot-device` được publish vào `commands`.
-- `passwd`: tài khoản **chỉ dùng cho dev**:
-
-| Username | Mật khẩu |
-|---|---|
-| `A1B2C3D4E5F6` | `sim-dev-pass` |
-| `B1B2C3D4E5F6` | `sim-dev-pass` |
-| `svc-iot-device` | `iot-dev-pass` |
-
-Thêm một bo mạch giả lập khác (chạy trong thư mục `deploy`):
-
-```bash
-docker compose run --rm --no-deps -v ./mosquitto:/work:z mqtt-broker mosquitto_passwd -b /work/passwd <MAC> <mật khẩu>
-docker compose restart mqtt-broker
-```
-
-Trên Git Bash (Windows), thêm `MSYS_NO_PATHCONV=1` vào đầu lệnh `docker compose run`. Nếu không, Git Bash đổi `/work/passwd` thành đường dẫn Windows. Hậu tố `:z` gắn nhãn SELinux để container đọc/ghi được thư mục trên máy có SELinux; không cần tắt SELinux.
+- Hai tài khoản hệ thống mặc định cho dev trong `deploy/docker-compose.yml`:
+  - `svc-iot-device` / `iot-dev-pass` (role `service-iot`: subscribe telemetry/heartbeat/offline-sync/ack, publish `commands`).
+  - `aquacare_admin` / `admin-dev-pass` (role `admin`: quản trị `$CONTROL/dynamic-security/#`).
+- **Cấp tài khoản động theo MAC (khuyên dùng khi chạy full stack cùng `svc-iot-device`, chỉ vai trò `ADMIN`):**
+  - Cấp mới (trả mật khẩu 1 lần, có hiệu lực ngay; `{mac}` trên đường dẫn REST dùng dạng viết hoa có dấu hai chấm `XX:XX:XX:XX:XX:XX`, `username` trả về là 12 ký tự hex `A1B2C3D4E5F6`):
+    ```bash
+    curl -fsS -X POST "https://localhost:8443/api/v1/devices/A1:B2:C3:D4:E5:F6/credentials" \
+      -H "Authorization: Bearer <JWT_ADMIN>"
+    ```
+  - Cấp lại mật khẩu mới (mật khẩu cũ hết hiệu lực ngay):
+    ```bash
+    curl -fsS -X POST "https://localhost:8443/api/v1/devices/A1:B2:C3:D4:E5:F6/credentials" \
+      -H "Authorization: Bearer <JWT_ADMIN>" \
+      -H "Content-Type: application/json" \
+      -d '{"reissue":true}'
+    ```
+  - Thu hồi tài khoản MAC (ngắt luôn phiên đang kết nối):
+    ```bash
+    curl -fsS -X DELETE "https://localhost:8443/api/v1/devices/A1:B2:C3:D4:E5:F6/credentials" \
+      -H "Authorization: Bearer <JWT_ADMIN>"
+    ```
+- **Tạo nhanh tài khoản bo giả lập khi chạy độc lập `deploy/docker-compose.yml` (không chạy `svc-iot-device`):**
+  ```bash
+  # Ví dụ cấp tài khoản cho MAC A1B2C3D4E5F6 bằng mosquitto_ctrl dynsec (thay <PASS> bằng mật khẩu dev của bạn)
+  docker compose exec mqtt-broker sh -eu -c '
+    MAC="A1B2C3D4E5F6"; PASS="<PASS>"
+    AUTH="-h 127.0.0.1 -p 1883 -u aquacare_admin -P admin-dev-pass"
+    mosquitto_ctrl $AUTH dynsec createRole "device-$MAC"
+    for t in telemetry heartbeat offline-sync ack; do
+      mosquitto_ctrl $AUTH dynsec addRoleACL "device-$MAC" publishClientSend "aquacare/nodes/$MAC/$t" allow -1
+    done
+    mosquitto_ctrl $AUTH dynsec addRoleACL "device-$MAC" subscribeLiteral "aquacare/nodes/$MAC/commands" allow -1
+    mosquitto_ctrl $AUTH dynsec addRoleACL "device-$MAC" publishClientReceive "aquacare/nodes/$MAC/commands" allow -1
+    mosquitto_ctrl $AUTH dynsec addRoleACL "device-$MAC" unsubscribeLiteral "aquacare/nodes/$MAC/commands" allow -1
+    mosquitto_ctrl $AUTH dynsec createClient "$MAC" -p "$PASS"
+    mosquitto_ctrl $AUTH dynsec addClientRole "$MAC" "device-$MAC" -1
+  '
+  ```
+  Tài khoản đã tạo được lưu bền vững trong volume `mosquitto-data` (`/mosquitto/data/dynamic-security.json`) và giữ nguyên sau `docker compose restart mqtt-broker`.
 
 ## 2. Chạy giả lập
 
@@ -47,7 +69,7 @@ Cần Python 3.11.
 ```bash
 cd tools/node-simulator
 pip install -r requirements.txt
-export MQTT_PASSWORD=sim-dev-pass          # PowerShell: $env:MQTT_PASSWORD="sim-dev-pass"
+export MQTT_PASSWORD="<mật_khẩu_MAC_được_cấp>"   # PowerShell: $env:MQTT_PASSWORD="<mật_khẩu_MAC_được_cấp>"
 python simulator.py --mac A1B2C3D4E5F6
 ```
 
@@ -92,11 +114,11 @@ Giới hạn của `seq`: chỉ không trùng khi các lần chạy cùng MAC di
 
 ## 3. Chạy hai bo và thử lệnh
 
-Mở hai terminal tại `tools/node-simulator`, mỗi terminal chạy một dòng. Dùng tài khoản dev của `deploy` ở trên.
+Sau khi đã cấp tài khoản động cho `A1B2C3D4E5F6` và `B1B2C3D4E5F6` ở Mục 1, mở hai terminal tại `tools/node-simulator`, mỗi terminal chạy một dòng với mật khẩu tương ứng của từng MAC:
 
 ```bash
-python simulator.py --mac A1B2C3D4E5F6 --password sim-dev-pass
-python simulator.py --mac B1B2C3D4E5F6 --password sim-dev-pass --drop-after 30 --drop 1800
+python simulator.py --mac A1B2C3D4E5F6 --password "<mật_khẩu_A1B2>"
+python simulator.py --mac B1B2C3D4E5F6 --password "<mật_khẩu_B1B2>" --drop-after 30 --drop 1800
 ```
 
 Từ terminal thứ ba dùng Mosquitto CLI để nghe cả hai bo. Chạy các lệnh publish ở terminal khác (Bash).

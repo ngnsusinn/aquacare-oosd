@@ -29,7 +29,10 @@ public class AuditWriter {
           "SERIAL_PACKED",
           "ORDER_APPROVED",
           "EMERGENCY_FEED",
-          "SAFETY_PROFILE_CHANGED");
+          "SAFETY_PROFILE_CHANGED",
+          "MQTT_CREDENTIAL_ISSUED",
+          "MQTT_CREDENTIAL_REISSUED",
+          "MQTT_CREDENTIAL_REVOKED");
 
   private static final int MAX_CORRELATION_ID_LENGTH = 128;
 

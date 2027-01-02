@@ -147,6 +147,8 @@ services:
       MQTT_URL: ${MQTT_URL:-tcp://mqtt-broker:1883}
       MQTT_USERNAME: ${MQTT_USERNAME:-svc-iot-device}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?Missing MQTT_PASSWORD in .env}
+      MQTT_ADMIN_USERNAME: ${MQTT_ADMIN_USERNAME:-aquacare_admin}
+      MQTT_ADMIN_PASSWORD: ${MQTT_ADMIN_PASSWORD:?Missing MQTT_ADMIN_PASSWORD in .env}
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-svc-iot-device}
       WS_ALLOWED_ORIGIN_PATTERNS: "${WS_ALLOWED_ORIGIN_PATTERNS:-http://localhost:5173,http://127.0.0.1:5173}"
       RABBITMQ_HOST: ${RABBITMQ_HOST:-event-bus}

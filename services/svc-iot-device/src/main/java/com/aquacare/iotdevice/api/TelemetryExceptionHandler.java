@@ -3,6 +3,7 @@ package com.aquacare.iotdevice.api;
 import com.aquacare.common.web.CorrelationIdContext;
 import com.aquacare.common.web.CorrelationIdFilter;
 import com.aquacare.iotdevice.application.DeviceCommandException;
+import com.aquacare.iotdevice.application.DeviceCredentialException;
 import com.aquacare.iotdevice.application.TelemetryValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -38,6 +39,12 @@ public class TelemetryExceptionHandler {
   @ExceptionHandler(DeviceCommandException.class)
   public ResponseEntity<ErrorResponse> handleDeviceCommand(
       DeviceCommandException ex, HttpServletRequest request) {
+    return buildError(ex.getStatus(), ex.getErrorCode(), ex.getMessage(), request);
+  }
+
+  @ExceptionHandler(DeviceCredentialException.class)
+  public ResponseEntity<ErrorResponse> handleDeviceCredential(
+      DeviceCredentialException ex, HttpServletRequest request) {
     return buildError(ex.getStatus(), ex.getErrorCode(), ex.getMessage(), request);
   }
 

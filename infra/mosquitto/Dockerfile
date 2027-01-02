@@ -1,6 +1,6 @@
 FROM eclipse-mosquitto:2.0
 
-RUN apk add --no-cache openssl
+RUN apk add --no-cache openssl jq
 
 COPY mosquitto.conf /mosquitto/config/mosquitto.conf
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

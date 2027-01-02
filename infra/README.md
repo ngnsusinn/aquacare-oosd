@@ -6,7 +6,7 @@ Hạ tầng dùng chung cho toàn bộ 7 microservices và các buổi demo tron
 |---------|-----------|-------|-----------------|------------------------------|---------|
 | `api-gateway` | `aquacare-api-gateway` | `kong:3.8` (DB-less) | `127.0.0.1:8000` (HTTP/WS local dev), `8443` (HTTPS/WSS mạng ngoài) | `8100` (status) | Cổng vào duy nhất cho Web SPA (REST `/api/v1/*`, WebSocket `/ws/v1/*`), tự sinh `X-Correlation-ID` |
 | `event-bus` | `aquacare-event-bus` | `rabbitmq:3.13-management-alpine` | **Không mở** | `5672` (AMQP), `15672` (Management) | Trục sự kiện bất đồng bộ (`RABBITMQ_NODENAME=rabbit@event-bus`), tự tạo topic exchange `aquacare.events` trong `RABBITMQ_DEFAULT_VHOST` |
-| `mqtt-broker` | `aquacare-mqtt-broker` | `eclipse-mosquitto:2.0` (custom build có `openssl`) | `8883` (MQTT over TLS 1.2+) | `1883` (MQTT nội bộ) | Broker IoT cho bo mạch ESP32 và `svc-iot-device`, bắt buộc xác thực user/pass |
+| `mqtt-broker` | `aquacare-mqtt-broker` | `eclipse-mosquitto:2.0` (custom build có `openssl`, `jq` và Dynamic Security) | `8883` (MQTT over TLS 1.2+) | `1883` (MQTT nội bộ) | Broker IoT cho bo mạch ESP32 và `svc-iot-device`, bắt buộc xác thực user/pass, cấp/thu hồi tài khoản theo MAC động qua `mosquitto_dynamic_security.so` (OOP-52) |
 
 > **Ràng buộc bảo mật (SRS `CON-MICRO-002`, `NFR-SEC-003`):**
 > - Web chỉ đi qua Kong; cổng HTTP `8000` chỉ bind vào `127.0.0.1` phục vụ phát triển cục bộ (**yêu cầu Docker Engine 28+** để cô lập loopback trên mạng L2 theo [tài liệu Docker](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)). Mọi truy cập từ máy khác / mạng công cộng phải đi qua **HTTPS/WSS (`8443`)**. Nếu chạy trên máy demo dùng Docker cũ hơn 28.0 hoặc muốn tắt hẳn HTTP, hãy dùng Compose override để chỉ mở cổng `8443`.

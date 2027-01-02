@@ -254,7 +254,7 @@ is_weak_or_default_secret() {
     return 0
   fi
   case "$lower" in
-    change_me*|changeme*|replace_me*|your_*|default*|password*|pass123*|123456*|admin|root|postgres|guest|test|secret|aquacare|sim-dev-pass|iot-dev-pass|example*)
+    change_me*|changeme*|replace_me*|your_*|default*|password*|pass123*|123456*|admin|root|postgres|guest|test|secret|aquacare|sim-dev-pass|iot-dev-pass|admin-dev-pass|example*)
       return 0
       ;;
     *change_me*|*changeme*|*replace_me*)
@@ -359,7 +359,7 @@ check_service_db_user() {
   fi
 }
 
-load_env_file "$VPS_ENV_FILE" ENV_MAP "${ALL_VPS_ENV_KEYS[@]}"
+load_env_file "$VPS_ENV_FILE" ENV_MAP "${ALL_VPS_ENV_KEYS[@]}" MQTT_NODE_ACCOUNTS
 
 if [ -n "$IMAGE_TAG_OVERRIDE" ]; then
   ENV_MAP["IMAGE_TAG"]="$IMAGE_TAG_OVERRIDE"
@@ -474,18 +474,20 @@ if require_var "MQTT_USERNAME"; then
 fi
 check_secret_var "MQTT_PASSWORD"
 
-if require_var "MQTT_NODE_ACCOUNTS"; then
-  RAW_NODES="$(get_env MQTT_NODE_ACCOUNTS)"
-  IFS=',' read -r -a NODE_ITEMS <<< "$RAW_NODES"
-  for item in "${NODE_ITEMS[@]}"; do
-    node_mac="${item%%:*}"
-    node_pass="${item#*:}"
-    if ! printf '%s' "$node_mac" | grep -Eq '^[0-9A-F]{12}$' || [ -z "$node_pass" ] || [ "$node_pass" = "$item" ]; then
-      add_error "MQTT_NODE_ACCOUNTS" "mục '${node_mac}' sai định dạng (phải là MAC_12_HEX_HOA:mat_khau)"
-    elif is_weak_or_default_secret "$node_pass"; then
-      add_error "MQTT_NODE_ACCOUNTS" "bo mạch '${node_mac}' đang dùng mật khẩu mặc định hoặc yếu (< 12 ký tự)"
-    fi
-  done
+if require_var "MQTT_ADMIN_USERNAME"; then
+  if [ "$(printf '%s' "$(get_env MQTT_ADMIN_USERNAME)" | tr '[:upper:]' '[:lower:]')" = "guest" ]; then
+    add_error "MQTT_ADMIN_USERNAME" "không được dùng tài khoản mặc định 'guest'"
+  elif [ -n "$(get_env MQTT_USERNAME)" ] && [ "$(get_env MQTT_ADMIN_USERNAME)" = "$(get_env MQTT_USERNAME)" ]; then
+    add_error "MQTT_ADMIN_USERNAME" "phải tách biệt với MQTT_USERNAME để đảm bảo phân tách quyền (Dynamic Security)"
+  fi
+fi
+check_secret_var "MQTT_ADMIN_PASSWORD"
+if [ -n "$(get_env MQTT_ADMIN_PASSWORD)" ] && [ -n "$(get_env MQTT_PASSWORD)" ] && [ "$(get_env MQTT_ADMIN_PASSWORD)" = "$(get_env MQTT_PASSWORD)" ]; then
+  add_error "MQTT_ADMIN_PASSWORD" "phải tách biệt với MQTT_PASSWORD để đảm bảo phân tách quyền (Dynamic Security)"
+fi
+
+if [ -n "$(printf '%s' "$(get_env MQTT_NODE_ACCOUNTS)" | tr -d '[:space:]')" ]; then
+  add_error "MQTT_NODE_ACCOUNTS" "biến tĩnh MQTT_NODE_ACCOUNTS đã bị gỡ bỏ từ OOP-52; hãy xóa khỏi file env và cấp tài khoản động theo MAC qua API POST /api/v1/devices/{mac}/credentials"
 fi
 
 # 4. Cơ sở dữ liệu & 7 role runtime (bắt buộc đúng svc_*, từ chối role quản trị/migration)
@@ -643,7 +645,7 @@ mig_pass = os.environ.get("CHECK_MIG_PASS", "")
 
 WEAK_EXACT = {
     "admin", "root", "postgres", "guest", "test", "secret",
-    "aquacare", "sim-dev-pass", "iot-dev-pass",
+    "aquacare", "sim-dev-pass", "iot-dev-pass", "admin-dev-pass",
 }
 WEAK_PREFIXES = (
     "change_me", "changeme", "replace_me", "your_",
@@ -732,29 +734,31 @@ for svc, uvar, pvar, expected_role in svc_specs:
 
 # 2. Kiểm tra thông tin broker / gateway / web sau khi Compose phân tích
 mqtt_env = svc_env("mqtt-broker")
-if is_weak(mqtt_env.get("MQTT_PASSWORD", "")):
-    emit("MQTT_PASSWORD", "Compose đang truyền MQTT_PASSWORD yếu/mặc định cho mqtt-broker")
-if mqtt_env.get("MQTT_USERNAME", "").lower() == "guest":
-    emit("MQTT_USERNAME", "Compose đang truyền MQTT_USERNAME=guest cho mqtt-broker")
-rendered_nodes = mqtt_env.get("MQTT_NODE_ACCOUNTS", "").strip()
-if not rendered_nodes:
-    emit("MQTT_NODE_ACCOUNTS", "Compose đang truyền MQTT_NODE_ACCOUNTS trống cho mqtt-broker")
-else:
-    for item in rendered_nodes.split(","):
-        if not item:
-            continue
-        if ":" not in item:
-            emit("MQTT_NODE_ACCOUNTS", f"Compose đang truyền mục MQTT_NODE_ACCOUNTS sai định dạng cho mqtt-broker: '{item}'")
-            continue
-        nmac, npass = item.split(":", 1)
-        if not re.fullmatch(r"[0-9A-F]{12}", nmac) or not npass:
-            emit("MQTT_NODE_ACCOUNTS", f"Compose đang truyền mục '{nmac}' sai định dạng cho mqtt-broker")
-        elif is_weak(npass):
-            emit("MQTT_NODE_ACCOUNTS", f"Compose đang truyền mật khẩu yếu/mặc định cho bo mạch '{nmac}' trên mqtt-broker")
-
 iot_env = svc_env("svc-iot-device")
-if is_weak(iot_env.get("MQTT_PASSWORD", "")):
-    emit("MQTT_PASSWORD", "Compose đang truyền MQTT_PASSWORD yếu/mặc định cho svc-iot-device")
+
+for m_svc, m_env in (("mqtt-broker", mqtt_env), ("svc-iot-device", iot_env)):
+    svc_u = m_env.get("MQTT_USERNAME", "")
+    svc_p = m_env.get("MQTT_PASSWORD", "")
+    adm_u = m_env.get("MQTT_ADMIN_USERNAME", "")
+    adm_p = m_env.get("MQTT_ADMIN_PASSWORD", "")
+
+    if not svc_u or svc_u.lower() == "guest":
+        emit("MQTT_USERNAME", f"Compose đang truyền MQTT_USERNAME trống hoặc 'guest' cho {m_svc}")
+    if is_weak(svc_p):
+        emit("MQTT_PASSWORD", f"Compose đang truyền MQTT_PASSWORD yếu/mặc định cho {m_svc}")
+
+    if not adm_u or adm_u.lower() == "guest":
+        emit("MQTT_ADMIN_USERNAME", f"Compose đang truyền MQTT_ADMIN_USERNAME trống hoặc 'guest' cho {m_svc}")
+    elif svc_u and adm_u == svc_u:
+        emit("MQTT_ADMIN_USERNAME", f"Compose đang truyền MQTT_ADMIN_USERNAME trùng MQTT_USERNAME cho {m_svc}")
+
+    if is_weak(adm_p):
+        emit("MQTT_ADMIN_PASSWORD", f"Compose đang truyền MQTT_ADMIN_PASSWORD yếu/mặc định cho {m_svc}")
+    elif svc_p and adm_p == svc_p:
+        emit("MQTT_ADMIN_PASSWORD", f"Compose đang truyền MQTT_ADMIN_PASSWORD trùng MQTT_PASSWORD cho {m_svc}")
+
+if mqtt_env.get("MQTT_NODE_ACCOUNTS", "").strip():
+    emit("MQTT_NODE_ACCOUNTS", "Compose vẫn đang truyền biến tĩnh MQTT_NODE_ACCOUNTS đã bị gỡ bỏ (OOP-52) cho mqtt-broker")
 
 rmq_env = svc_env("event-bus")
 if is_weak(rmq_env.get("RABBITMQ_DEFAULT_PASS", "")):

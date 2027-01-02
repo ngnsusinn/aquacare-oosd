@@ -26,7 +26,7 @@ flowchart LR
     subgraph VPS["VPS Ubuntu (UFW: SSH, 80, 443, 8883)"]
         ACME["acme-http (:80)"]
         Kong["Kong 3.8 (:443 TLS)\nJWT RS256 + CORS + Rate Limit"]
-        MQTT["Mosquitto 2 (:8883 TLS)\nACL theo MAC"]
+        MQTT["Mosquitto 2 (:8883 TLS)\nDynamic Security theo MAC"]
 
         subgraph Net["Docker internal network: aquacare-net (không mở port ra host)"]
             Web["web (Nginx SPA :80)"]
@@ -183,17 +183,16 @@ sudo ./deploy/vps/scripts/init-vps-secrets.sh \
   --web-domain app.<domain> \
   --api-domain api.<domain> \
   --mqtt-domain mqtt.<domain> \
-  --email <email-cua-ban> \
-  --node-macs A1B2C3D4E5F6
+  --email <email-cua-ban>
 ```
 
 Script tự tạo:
 - `/etc/aquacare/secrets/jwt/jwt-private.pem` (`root:10001`, `0640` — chỉ mount vào `svc-identity`)
 - `/etc/aquacare/secrets/jwt/jwt-public.pem` (`root:root`, `0644` — mount `:ro` vào Kong & 7 microservices)
-- `/etc/aquacare/vps.env` (`0600` — biến runtime, `FLYWAY_ENABLED=false`, **không có `FLYWAY_USER`/`FLYWAY_PASSWORD`**)
+- `/etc/aquacare/vps.env` (`0600` — biến runtime gồm `MQTT_USERNAME`/`MQTT_PASSWORD` và tài khoản quản trị tách biệt `MQTT_ADMIN_USERNAME`/`MQTT_ADMIN_PASSWORD`, `FLYWAY_ENABLED=false`, **không có `FLYWAY_USER`/`FLYWAY_PASSWORD`** và không dùng `MQTT_NODE_ACCOUNTS` tĩnh)
 - `/etc/aquacare/migration.env` (`0600` — **chỉ** dùng cho container tạm `flyway/flyway:10 --rm` trong `migrate.sh`)
 
-> **Lưu ý nếu cần cấp tài khoản cho nhiều bo mạch / bộ giả lập:** truyền thêm MAC vào `--node-macs A1B2C3D4E5F6,B1B2C3D4E5F6` hoặc sửa `MQTT_NODE_ACCOUNTS` trong `/etc/aquacare/vps.env` (mật khẩu tối thiểu 12 ký tự) rồi chạy lại `deploy.sh`.
+> **Cấp/thu hồi tài khoản cho từng bo mạch / bộ giả lập (Mosquitto Dynamic Security — OOP-52):** Không còn khai báo `MQTT_NODE_ACCOUNTS` tĩnh trong `vps.env`. Sau khi triển khai, dùng JWT quyền `ADMIN` gọi `POST https://api.<domain>/api/v1/devices/{mac}/credentials` (với `{mac}` dạng `XX:XX:XX:XX:XX:XX`, ví dụ `A1:B2:C3:D4:E5:F6`) để cấp tài khoản riêng theo MAC (mật khẩu chỉ trả về 1 lần, `username` trả về là dạng 12 ký tự hex `A1B2C3D4E5F6`, có hiệu lực ngay không cần khởi động lại broker và được lưu bền vững trong `/mosquitto/data/dynamic-security.json`), và gọi `DELETE https://api.<domain>/api/v1/devices/{mac}/credentials` khi cần thu hồi.
 
 ### Bước 2: Cấp chứng chỉ Let's Encrypt cho Kong và Mosquitto
 
@@ -302,11 +301,13 @@ sudo bash deploy/vps/scripts/deploy.sh --tag sha-<7-ky-tu-cu>
 3. Đăng ký tài khoản mới hoặc đăng nhập (yêu cầu đi tới `https://api.<domain>/api/v1/auth/...`), xác nhận vào được trang chủ và tải lại trang ở đường dẫn sâu (vd `/farmer/ponds`) không bị 404.
 
 ### AC 2 — Bộ giả lập ở mạng ngoài gửi số đo qua cổng 8883, số đo hiện trên web
-1. Lấy mật khẩu MAC đã sinh trên VPS:
+1. Cấp tài khoản MQTT động cho MAC cần kiểm thử (dùng JWT quyền `ADMIN`, truyền MAC dạng có dấu hai chấm `A1:B2:C3:D4:E5:F6`, lưu lại `username` và mật khẩu một lần từ phản hồi):
    ```bash
-   sudo grep '^MQTT_NODE_ACCOUNTS=' /etc/aquacare/vps.env
+   curl -fsS -X POST "https://api.<domain>/api/v1/devices/A1:B2:C3:D4:E5:F6/credentials" \
+     -H "Authorization: Bearer <JWT_ADMIN>"
    ```
-2. Trên web (`https://app.<domain>`), tạo ao và gắn MAC `A1B2C3D4E5F6` (nhớ dùng đúng MAC đã có trong `provisioned_mac_projection` / `MQTT_NODE_ACCOUNTS`).
+   *(Để cấp lại mật khẩu mới: thêm `-H "Content-Type: application/json" -d '{"reissue":true}'`; để thu hồi tài khoản: `curl -fsS -X DELETE "https://api.<domain>/api/v1/devices/A1:B2:C3:D4:E5:F6/credentials" -H "Authorization: Bearer <JWT_ADMIN>"`.)*
+2. Trên web (`https://app.<domain>`), tạo ao và gắn MAC `A1:B2:C3:D4:E5:F6` (đã có trong `provisioned_mac_projection` và vừa được cấp tài khoản động ở bước 1).
 3. Từ máy cá nhân (mạng ngoài VPS), chạy bộ giả lập qua TLS cổng `8883`:
    ```bash
    cd tools/node-simulator

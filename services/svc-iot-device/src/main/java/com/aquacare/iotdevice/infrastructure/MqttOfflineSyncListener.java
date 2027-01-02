@@ -1,6 +1,7 @@
 package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
+import com.aquacare.iotdevice.application.DeviceCredentialService;
 import com.aquacare.iotdevice.application.OfflineSyncService;
 import com.aquacare.iotdevice.domain.OfflineSyncBatch;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -12,6 +13,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.integration.mqtt.support.MqttHeaders;
@@ -34,10 +36,20 @@ public class MqttOfflineSyncListener {
 
   private final ObjectMapper json;
   private final OfflineSyncService offlineSyncService;
+  private final DeviceCredentialService deviceCredentialService;
 
   public MqttOfflineSyncListener(ObjectMapper json, OfflineSyncService offlineSyncService) {
+    this(json, offlineSyncService, null);
+  }
+
+  @Autowired
+  public MqttOfflineSyncListener(
+      ObjectMapper json,
+      OfflineSyncService offlineSyncService,
+      DeviceCredentialService deviceCredentialService) {
     this.json = json;
     this.offlineSyncService = offlineSyncService;
+    this.deviceCredentialService = deviceCredentialService;
   }
 
   public void onMessage(MessageHeaders headers, byte[] payload) {
@@ -48,6 +60,7 @@ public class MqttOfflineSyncListener {
       return;
     }
     String mac = matcher.group(1);
+    recordFirstConnectionQuietly(mac);
     OfflineSyncBatch batch;
     try {
       batch =
@@ -88,6 +101,18 @@ public class MqttOfflineSyncListener {
       } else {
         MDC.put(CorrelationIdContext.MDC_KEY, previous);
       }
+    }
+  }
+
+  private void recordFirstConnectionQuietly(String mac) {
+    if (deviceCredentialService == null) {
+      return;
+    }
+    try {
+      deviceCredentialService.recordFirstConnectionIfNeeded(mac);
+    } catch (DataAccessException ex) {
+      LOG.warn(
+          "Không ghi nhận được lần kết nối MQTT đầu tiên cho MAC {}: {}", mac, ex.getMessage());
     }
   }
 }

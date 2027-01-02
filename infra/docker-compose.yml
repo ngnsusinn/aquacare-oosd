@@ -85,9 +85,10 @@ services:
     environment:
       MQTT_USERNAME: ${MQTT_USERNAME:?Missing MQTT_USERNAME in .env (copy from .env.example)}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?Missing MQTT_PASSWORD in .env (copy from .env.example)}
+      MQTT_ADMIN_USERNAME: ${MQTT_ADMIN_USERNAME:-aquacare_admin}
+      MQTT_ADMIN_PASSWORD: ${MQTT_ADMIN_PASSWORD:?Missing MQTT_ADMIN_PASSWORD in .env}
       MQTT_TLS_EXTRA_SAN: ${MQTT_TLS_EXTRA_SAN:-}
       MQTT_TLS_HEALTHCHECK_HOST: ${MQTT_TLS_HEALTHCHECK_HOST:-}
-      MQTT_NODE_ACCOUNTS: ${MQTT_NODE_ACCOUNTS:-}
     ports:
       - "${MOSQUITTO_TLS_PORT:-8883}:8883"
     # Plain MQTT port 1883 stays internal to aquacare-net (never exposed to host)
