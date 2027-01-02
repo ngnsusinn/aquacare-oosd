@@ -13,6 +13,7 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Opt-in initializer seeding one sample account per RBAC role when SEED_USERS_ENABLED=true.
@@ -39,14 +40,20 @@ public class SeedUsersInitializer implements ApplicationRunner {
   private final SeedProperties seedProperties;
   private final UserRepository userRepository;
   private final PasswordHasher passwordHasher;
+  private final IdentityOutboxPublisher outboxPublisher;
+  private final TransactionTemplate transactionTemplate;
 
   public SeedUsersInitializer(
       SeedProperties seedProperties,
       UserRepository userRepository,
-      PasswordHasher passwordHasher) {
+      PasswordHasher passwordHasher,
+      IdentityOutboxPublisher outboxPublisher,
+      TransactionTemplate transactionTemplate) {
     this.seedProperties = seedProperties;
     this.userRepository = userRepository;
     this.passwordHasher = passwordHasher;
+    this.outboxPublisher = outboxPublisher;
+    this.transactionTemplate = transactionTemplate;
   }
 
   @Override
@@ -75,7 +82,11 @@ public class SeedUsersInitializer implements ApplicationRunner {
               hash,
               now);
       try {
-        userRepository.saveAndFlush(user);
+        transactionTemplate.executeWithoutResult(
+            status -> {
+              User persisted = userRepository.saveAndFlush(user);
+              outboxPublisher.appendUserContactUpdated(persisted, now);
+            });
         LOGGER.info("Seeded sample account email={} role={}", account.email(), account.role());
       } catch (DataIntegrityViolationException ex) {
         LOGGER.debug("Sample account already exists email={}", account.email());

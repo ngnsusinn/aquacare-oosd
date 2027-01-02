@@ -13,6 +13,7 @@ import com.aquacare.identity.domain.StepUpPurpose;
 import com.aquacare.identity.domain.TokenHasher;
 import com.aquacare.identity.domain.User;
 import com.aquacare.identity.domain.UserRole;
+import com.aquacare.identity.infrastructure.IdentityOutboxPublisher;
 import com.aquacare.identity.infrastructure.JwtProperties;
 import com.aquacare.identity.infrastructure.RefreshTokenRepository;
 import com.aquacare.identity.infrastructure.UserRepository;
@@ -39,6 +40,7 @@ public class AuthService {
   private final JwtProperties jwtProperties;
   private final LoginFailureTracker loginFailureTracker;
   private final AuditWriter auditWriter;
+  private final IdentityOutboxPublisher outboxPublisher;
   private final TransactionTemplate transactionTemplate;
 
   public AuthService(
@@ -49,6 +51,7 @@ public class AuthService {
       JwtProperties jwtProperties,
       LoginFailureTracker loginFailureTracker,
       AuditWriter auditWriter,
+      IdentityOutboxPublisher outboxPublisher,
       TransactionTemplate transactionTemplate) {
     this.userRepository = userRepository;
     this.refreshTokenRepository = refreshTokenRepository;
@@ -57,6 +60,7 @@ public class AuthService {
     this.jwtProperties = jwtProperties;
     this.loginFailureTracker = loginFailureTracker;
     this.auditWriter = auditWriter;
+    this.outboxPublisher = outboxPublisher;
     this.transactionTemplate = transactionTemplate;
   }
 
@@ -73,7 +77,13 @@ public class AuthService {
     User user = new User(UUID.randomUUID(), email, fullName, UserRole.CUSTOMER, passwordHash, now);
 
     try {
-      User saved = transactionTemplate.execute(status -> userRepository.saveAndFlush(user));
+      User saved =
+          transactionTemplate.execute(
+              status -> {
+                User persisted = userRepository.saveAndFlush(user);
+                outboxPublisher.appendUserContactUpdated(persisted, now);
+                return persisted;
+              });
       return toProfile(saved);
     } catch (DataIntegrityViolationException ex) {
       throw IdentityException.emailAlreadyExists();
