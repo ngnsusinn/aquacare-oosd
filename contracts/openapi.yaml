@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AquaCare Public API (qua api-gateway)
-  version: 0.2.5
+  version: 0.2.6
   description: |
     Hợp đồng REST Bắc – Nam giữa SPA React và 7 microservices, đi qua `api-gateway` (Kong).
     Hợp đồng Sprint 1 và các phần mở rộng cho Sprint 2–4.
@@ -13,7 +13,8 @@ info:
     - Mọi request nên gửi `X-Correlation-ID`; Kong tự sinh nếu thiếu.
     - Lệnh thay đổi trạng thái thiết bị gửi kèm `Idempotency-Key`.
     - Kênh thời gian thực không nằm trong tài liệu này: WebSocket `wss://<host>/ws/v1/ponds/{pondId}/live`
-      do Kong proxy tới `svc-iot-device`; bản tin đầu tiên client gửi `{ "type": "auth", "token": "<JWT>" }`.
+      do Kong proxy tới `svc-iot-device` và `wss://<host>/ws/v1/alerts/live` do Kong proxy tới `svc-notification`;
+      bản tin đầu tiên client gửi `{ "type": "auth", "token": "<JWT>" }`.
 servers:
   - url: https://localhost:8443/api/v1
     description: Kong trên máy chạy Docker Compose (môi trường demo)
@@ -962,12 +963,13 @@ paths:
       tags: [notification]
       x-service: svc-notification
       summary: Lịch sử cảnh báo của các ao thuộc người dùng
-      description: Sắp xếp theo triggeredAt mới nhất trước. Khoảng lọc từ from (bao gồm) đến to (không bao gồm).
+      description: Sắp xếp theo triggeredAt mới nhất trước. Khoảng lọc từ from (bao gồm) đến to (không bao gồm); from >= to trả 422 INVALID_TIME_RANGE.
       parameters:
         - { name: pondId, in: query, schema: { type: string, format: uuid } }
         - { name: from, in: query, schema: { type: string, format: date-time } }
         - { name: to, in: query, schema: { type: string, format: date-time } }
         - { name: severity, in: query, schema: { type: string, enum: [INFO, WARNING, CRITICAL] } }
+        - { name: isRead, in: query, schema: { type: boolean } }
       responses:
         '200':
           description: OK
@@ -980,6 +982,86 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
+  /alerts/read-all:
+    post:
+      operationId: postAlertsReadAll
+      tags: [notification]
+      x-service: svc-notification
+      summary: Đánh dấu đã đọc tất cả cảnh báo chưa đọc của người dùng (có thể lọc theo pondId)
+      parameters:
+        - { name: pondId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Số cảnh báo được cập nhật sang đã đọc
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updatedCount]
+                properties:
+                  updatedCount: { type: integer, minimum: 0 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+  /alerts/{alertId}/read:
+    parameters: [ { $ref: '#/components/parameters/AlertId' } ]
+    patch:
+      operationId: patchAlertRead
+      tags: [notification]
+      x-service: svc-notification
+      summary: Đánh dấu một cảnh báo là đã đọc (lũy đẳng)
+      description: Giữ nguyên readAt của lần đánh dấu đầu tiên khi gọi lặp lại.
+      responses:
+        '200':
+          description: Cảnh báo sau khi cập nhật trạng thái đã đọc
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Alert' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+  /notifications/telegram:
+    get:
+      operationId: getTelegramLinkStatus
+      tags: [notification]
+      x-service: svc-notification
+      summary: Xem trạng thái liên kết tài khoản Telegram nhận cảnh báo (V-42)
+      responses:
+        '200':
+          description: Trạng thái liên kết Telegram của người dùng hiện tại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TelegramLinkStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    delete:
+      operationId: deleteTelegramLink
+      tags: [notification]
+      x-service: svc-notification
+      summary: Hủy liên kết tài khoản Telegram (lũy đẳng)
+      responses:
+        '204': { description: Tài khoản không còn liên kết Telegram }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /notifications/telegram/link-code:
+    post:
+      operationId: postTelegramLinkCode
+      tags: [notification]
+      x-service: svc-notification
+      summary: Tạo mã liên kết Telegram dùng một lần và có hạn (V-42)
+      description: |
+        Sinh mã liên kết mới (mặc định hết hạn sau 10 phút) và vô hiệu các mã chưa dùng trước đó
+        của cùng tài khoản. Người dùng mở deepLink hoặc gửi `/start <code>` tới bot AquaCare để hoàn tất.
+      responses:
+        '201':
+          description: Mã liên kết mới dùng một lần
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TelegramLinkCode' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
 components:
   securitySchemes:
@@ -995,6 +1077,11 @@ components:
       schema: { type: string, format: uuid }
     OrderId:
       name: orderId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    AlertId:
+      name: alertId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -1322,8 +1409,31 @@ components:
       properties:
         id: { type: string, format: uuid }
         pondId: { type: string, format: uuid }
+        pondName: { type: [string, 'null'] }
         source: { type: string, enum: [THRESHOLD, ML_FORECAST, OFFLINE] }
-        channel: { $ref: '#/components/schemas/SensorChannel' }
+        eventType: { type: string, enum: [ThresholdBreached, ThresholdRecovered, DeviceOffline, WaterTrendWarning] }
+        channel:
+          oneOf:
+            - $ref: '#/components/schemas/SensorChannel'
+            - type: 'null'
         severity: { type: string, enum: [INFO, WARNING, CRITICAL] }
         message: { type: string }
         triggeredAt: { type: string, format: date-time }
+        isRead: { type: boolean }
+        readAt: { type: [string, 'null'], format: date-time }
+    TelegramLinkStatus:
+      type: object
+      required: [linked]
+      properties:
+        linked: { type: boolean }
+        telegramUsername: { type: [string, 'null'] }
+        linkedAt: { type: [string, 'null'], format: date-time }
+    TelegramLinkCode:
+      type: object
+      required: [code, expiresAt, expiresInSeconds]
+      properties:
+        code: { type: string, minLength: 1 }
+        expiresAt: { type: string, format: date-time }
+        expiresInSeconds: { type: integer, minimum: 1 }
+        botUsername: { type: [string, 'null'] }
+        deepLink: { type: [string, 'null'], format: uri, pattern: '^https://' }

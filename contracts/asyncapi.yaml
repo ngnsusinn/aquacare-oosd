@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: AquaCare Events & Device Messaging
-  version: 0.2.3
+  version: 0.2.4
   description: |
     Hợp đồng bất đồng bộ của AquaCare cho Sprint 1–4, gồm ba phần:
 
@@ -12,9 +12,11 @@ info:
     2. **MQTT** giữa `svc-iot-device` và bo mạch ESP32 trên `mqtt-broker` (Mosquitto, TLS 8883).
        ACL: chỉ `svc-iot-device` được publish vào `aquacare/nodes/+/commands`; mỗi bo mạch chỉ publish
        vào các topic có đúng MAC của mình.
-    3. **WebSocket** giữa SPA và `svc-iot-device` qua Kong tại `/ws/v1/ponds/{pondId}/live`:
-       xác thực bằng bản tin đầu tiên, đẩy số đo 4 kênh kèm mã lỗi và trạng thái kết nối thiết bị;
-       server gửi RFC 6455 Ping định kỳ (mặc định 25 giây) để giữ kết nối qua `read_timeout` của Kong.
+    3. **WebSocket** giữa SPA và backend qua Kong:
+       - `/ws/v1/ponds/{pondId}/live` (`svc-iot-device`): đẩy số đo 4 kênh kèm mã lỗi, trạng thái thiết bị/rơ-le/mặt nạ và kết quả lệnh.
+       - `/ws/v1/alerts/live` (`svc-notification`): đẩy cảnh báo mới tức thời theo chủ ao.
+       Cả hai kênh xác thực bằng bản tin đầu tiên và server gửi RFC 6455 Ping định kỳ (mặc định 25 giây)
+       để giữ kết nối qua `read_timeout` của Kong.
 servers:
   event-bus:
     url: amqps://localhost:5671
@@ -108,6 +110,28 @@ channels:
       operationId: subscribePondThresholdUpdated
       summary: svc-iot-device (so ngưỡng) và svc-feeding-vision (TEMP_OK, PH_OK) cập nhật bản sao
       message: { $ref: '#/components/messages/ThresholdUpdated' }
+  pond.notification-profile.updated:
+    servers: [event-bus]
+    description: Bản chụp thông tin ao và kênh nhận cảnh báo theo từng chỉ số để svc-notification giữ bản sao (V-36, QD-03-02).
+    publish:
+      operationId: publishPondNotificationProfileUpdated
+      summary: svc-pond-config phát khi tạo ao, đổi tên ao, xóa ao hoặc đổi notifyChannels (kèm backfill 1 lần)
+      message: { $ref: '#/components/messages/PondNotificationProfileUpdated' }
+    subscribe:
+      operationId: subscribePondNotificationProfileUpdated
+      summary: svc-notification cập nhật bản sao pond_notification_projection
+      message: { $ref: '#/components/messages/PondNotificationProfileUpdated' }
+  identity.user-contact.updated:
+    servers: [event-bus]
+    description: Thông tin liên hệ người dùng để svc-notification giữ bản sao mà không gọi chéo schema hoặc nhồi email vào sự kiện cảnh báo (V-36, QD-03-02).
+    publish:
+      operationId: publishIdentityUserContactUpdated
+      summary: svc-identity phát khi tạo tài khoản mới hoặc đổi email (kèm backfill 1 lần)
+      message: { $ref: '#/components/messages/UserContactUpdated' }
+    subscribe:
+      operationId: subscribeIdentityUserContactUpdated
+      summary: svc-notification cập nhật bản sao user_contact_projection
+      message: { $ref: '#/components/messages/UserContactUpdated' }
   device.telemetry.ingested:
     servers: [event-bus]
     publish:
@@ -134,6 +158,10 @@ channels:
     publish:
       operationId: publishDeviceThresholdRecovered
       summary: svc-iot-device phát khi giá trị trở lại trong ngưỡng
+      message: { $ref: '#/components/messages/ThresholdRecovered' }
+    subscribe:
+      operationId: subscribeDeviceThresholdRecovered
+      summary: svc-notification gửi thông báo phục hồi (INFO) và đặt lại chống gửi lặp 30 phút
       message: { $ref: '#/components/messages/ThresholdRecovered' }
   device.offline:
     servers: [event-bus]
@@ -294,6 +322,29 @@ channels:
           - { $ref: '#/components/messages/WsDeviceStatus' }
           - { $ref: '#/components/messages/WsCommandResult' }
 
+  /ws/v1/alerts/live:
+    servers: [ws-gateway]
+    description: |
+      Kênh WebSocket đẩy cảnh báo tức thời do Kong proxy tới svc-notification (OOP-84, FR-MON-002).
+
+      - Client gửi bản tin đầu tiên `{"type":"auth","token":"<JWT>"}` trong vòng 10 giây. Token phải
+        có chữ ký RS256 hợp lệ, còn hạn, đúng `iss`, vai trò `CUSTOMER` hoặc `ADMIN`.
+      - Sau khi xác thực, server đẩy `WsAlert` mỗi khi có cảnh báo mới thuộc `userId` (`sub`) của
+        phiên (khi kênh `WEB_PUSH` được bật trên chỉ số tương ứng).
+      - Server gửi RFC 6455 Ping định kỳ (mặc định 25 giây, kiểm tra 5 giây, tổng `<= 55000` ms)
+        dưới `read_timeout: 60000` của Kong.
+      - Đóng kết nối mã `1008` khi quá 10 giây không gửi `auth`, bản tin đầu không phải `auth`, hoặc
+        token thiếu/hết hạn/sai chữ ký/sai vai trò. Header `Origin` không nằm trong
+        `WS_ALLOWED_ORIGIN_PATTERNS` bị từ chối với HTTP `403`.
+    publish:
+      operationId: publishWsAlertsAuth
+      summary: Client gửi bản tin xác thực đầu tiên
+      message: { $ref: '#/components/messages/WsAuthRequest' }
+    subscribe:
+      operationId: subscribeWsAlertsLive
+      summary: Server đẩy cảnh báo mới thuộc chủ ao
+      message: { $ref: '#/components/messages/WsAlert' }
+
 components:
   parameters:
     mac:
@@ -344,6 +395,15 @@ components:
     SensorChannel:
       type: string
       enum: [PH, TDS, TEMP, LEVEL]
+    NotifyChannel:
+      type: string
+      enum: [WEB_PUSH, EMAIL, MESSAGING]
+    AlertSource:
+      type: string
+      enum: [THRESHOLD, ML_FORECAST, OFFLINE]
+    AlertSeverity:
+      type: string
+      enum: [INFO, WARNING, CRITICAL]
     FeedSource:
       type: string
       enum: [ADAPTIVE, MANUAL, TIMER, EMERGENCY]
@@ -433,6 +493,48 @@ components:
               min: { type: number }
               max: { type: number }
               holdSeconds: { type: integer }
+    PondNotificationProfileUpdated:
+      name: PondNotificationProfileUpdated
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/EventEnvelope'
+          - type: object
+            required: [pondId, ownerUserId, pondName, deleted, notifyChannelsByChannel]
+            properties:
+              eventType: { const: PondNotificationProfileUpdated }
+              pondId: { type: string, format: uuid }
+              ownerUserId: { type: string, format: uuid }
+              pondName: { type: string, minLength: 1, maxLength: 120 }
+              deleted: { type: boolean }
+              notifyChannelsByChannel:
+                type: object
+                description: Bản đồ kênh cảm biến (PH, TDS, TEMP, LEVEL) sang danh sách NotifyChannel; rỗng {} khi deleted = true
+                properties:
+                  PH:
+                    type: array
+                    items: { $ref: '#/components/schemas/NotifyChannel' }
+                  TDS:
+                    type: array
+                    items: { $ref: '#/components/schemas/NotifyChannel' }
+                  TEMP:
+                    type: array
+                    items: { $ref: '#/components/schemas/NotifyChannel' }
+                  LEVEL:
+                    type: array
+                    items: { $ref: '#/components/schemas/NotifyChannel' }
+                additionalProperties: false
+    UserContactUpdated:
+      name: UserContactUpdated
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/EventEnvelope'
+          - type: object
+            required: [userId, fullName, email]
+            properties:
+              eventType: { const: UserContactUpdated }
+              userId: { type: string, format: uuid }
+              fullName: { type: string, minLength: 1, maxLength: 120 }
+              email: { type: string, format: email }
     TelemetryIngested:
       payload:
         allOf:
@@ -914,4 +1016,30 @@ components:
           maskSyncStatus: { type: string, enum: [SYNCED, PENDING_SYNC] }
           detail: { type: [string, 'null'] }
           updatedAt: { type: string, format: date-time }
+    WsAlert:
+      name: WsAlert
+      title: Cảnh báo đẩy tức thời lên web
+      payload:
+        type: object
+        required: [type, alert]
+        properties:
+          type: { const: alert }
+          alert:
+            type: object
+            required: [id, pondId, source, eventType, severity, message, triggeredAt, isRead]
+            properties:
+              id: { type: string, format: uuid }
+              pondId: { type: string, format: uuid }
+              pondName: { type: [string, 'null'] }
+              source: { $ref: '#/components/schemas/AlertSource' }
+              eventType: { type: string, enum: [ThresholdBreached, ThresholdRecovered, DeviceOffline, WaterTrendWarning] }
+              channel:
+                oneOf:
+                  - $ref: '#/components/schemas/SensorChannel'
+                  - type: 'null'
+              severity: { $ref: '#/components/schemas/AlertSeverity' }
+              message: { type: string }
+              triggeredAt: { type: string, format: date-time }
+              isRead: { type: boolean }
+              readAt: { type: [string, 'null'], format: date-time }
 
