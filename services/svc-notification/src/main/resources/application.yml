@@ -14,8 +14,64 @@ spring:
     properties:
       hibernate:
         default_schema: notification_schema
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
   flyway:
     default-schema: ${FLYWAY_HISTORY_SCHEMA:flyway_admin}
     schemas:
       - notification_schema
     table: ${FLYWAY_TABLE:flyway_history_svc_notification}
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:${RABBITMQ_DEFAULT_USER:guest}}
+    password: ${RABBITMQ_PASSWORD:${RABBITMQ_DEFAULT_PASS:guest}}
+    virtual-host: ${RABBITMQ_VHOST:${RABBITMQ_DEFAULT_VHOST:/}}
+    connection-timeout: 2s
+    listener:
+      simple:
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          initial-interval: 1000ms
+          max-attempts: 3
+          multiplier: 2.0
+          max-interval: 10000ms
+
+aquacare:
+  ws:
+    allowed-origin-patterns: ${WS_ALLOWED_ORIGIN_PATTERNS:http://localhost:5173,http://127.0.0.1:5173}
+    keepalive-interval-ms: ${WS_KEEPALIVE_INTERVAL_MS:25000}
+    keepalive-check-interval-ms: ${WS_KEEPALIVE_CHECK_INTERVAL_MS:5000}
+  dedup:
+    cooldown-minutes: ${ALERT_COOLDOWN_MINUTES:30}
+  delivery:
+    max-retries: ${DELIVERY_MAX_RETRIES:3}
+    base-retry-delay-seconds: ${DELIVERY_BASE_RETRY_DELAY_SECONDS:1}
+    poll-delay-ms: ${DELIVERY_POLL_DELAY_MS:500}
+    batch-size: ${DELIVERY_BATCH_SIZE:50}
+    dispatcher-enabled: ${DELIVERY_DISPATCHER_ENABLED:true}
+    external-workers: ${DELIVERY_EXTERNAL_WORKERS:4}
+  smtp:
+    host: ${SMTP_HOST:}
+    port: ${SMTP_PORT:587}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    from: ${SMTP_FROM:no-reply@aquacare.local}
+    auth: ${SMTP_AUTH:true}
+    starttls: ${SMTP_STARTTLS:true}
+    ssl: ${SMTP_SSL:false}
+    connection-timeout-ms: ${SMTP_CONNECTION_TIMEOUT_MS:2500}
+    read-timeout-ms: ${SMTP_READ_TIMEOUT_MS:3000}
+    write-timeout-ms: ${SMTP_WRITE_TIMEOUT_MS:3000}
+  telegram:
+    bot-token: ${TELEGRAM_BOT_TOKEN:}
+    bot-username: ${TELEGRAM_BOT_USERNAME:}
+    api-base-url: ${TELEGRAM_API_BASE_URL:https://api.telegram.org}
+    polling-enabled: ${TELEGRAM_POLLING_ENABLED:true}
+    poll-interval-ms: ${TELEGRAM_POLL_INTERVAL_MS:2000}
+    poll-timeout-seconds: ${TELEGRAM_POLL_TIMEOUT_SECONDS:15}
+    http-timeout-ms: ${TELEGRAM_HTTP_TIMEOUT_MS:3000}
+    link-ttl-seconds: ${TELEGRAM_LINK_TTL_SECONDS:600}
+    lease-seconds: ${TELEGRAM_POLL_LEASE_SECONDS:30}
