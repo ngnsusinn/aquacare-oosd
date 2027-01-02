@@ -12,6 +12,7 @@ import com.aquacare.pondconfig.domain.PondRepository;
 import com.aquacare.pondconfig.domain.RelayCode;
 import com.aquacare.pondconfig.domain.RelaySchedule;
 import com.aquacare.pondconfig.domain.SensorChannelConfig;
+import com.aquacare.pondconfig.domain.SyncStatus;
 import com.aquacare.pondconfig.domain.ThresholdRule;
 import com.aquacare.pondconfig.domain.WidgetCard;
 import com.aquacare.pondconfig.infrastructure.ActuatorConfigRepository;
@@ -189,6 +190,9 @@ public class PondService {
     savePondAndFlush(pond);
     outboxPublisher.appendMacBound(pond.getId(), deviceMac, ownerUserId, "MAC_BOUND", now);
     for (SensorChannelConfig sensor : loadSortedSensors(pond.getId())) {
+      if (!sensor.isSamplingEnabled() || sensor.getSyncStatus() == SyncStatus.PENDING_SYNC) {
+        sensor.awaitMask(now);
+      }
       if (!sensor.isSamplingEnabled()) {
         outboxPublisher.appendSensorMaskSnapshot(
             pond.getId(), deviceMac, sensor.getChannelCode(), false, now, now);

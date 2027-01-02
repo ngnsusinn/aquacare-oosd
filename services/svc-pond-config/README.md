@@ -41,6 +41,20 @@ Mỗi lần tắt có audit SENSOR_DISABLED. Đổi lấy mẫu PH/TEMP có thê
 SAFETY_PROFILE_CHANGED cho cả hai chiều. Consumer cần khử trùng theo eventId
 khi RabbitMQ phát lại. Gửi lệnh và ACK thuộc S3-02.
 
+### Xác nhận lấy mẫu (OOP-92)
+
+Hàng đợi bền vững `svc-pond-config.device.sensor-mask.applied` nhận sự kiện
+`SensorMaskApplied` từ `aquacare.events`. Sau khi khóa ao và đối chiếu MAC,
+dịch vụ chỉ chuyển kênh đang chờ sang `APPLIED` nếu bit trong `adcMask` khớp
+với lựa chọn hiện tại. PH, TDS, TEMP và LEVEL lần lượt dùng bit 0, 1, 2 và 3.
+Flyway V6 lưu mốc `mask_watermark` riêng từng kênh để bỏ qua bản tin trùng
+hoặc cũ, kể cả sau khi khởi động lại. Ẩn thẻ và sửa ngưỡng giữ nguyên mốc này.
+Bản tin sai định dạng vào hàng đợi có hậu tố `.dlq`.
+
+Khi thử với bo đang bật cả bốn kênh, tắt TDS rồi chờ ACK mặt nạ 13.
+Đọc lại `GET /ponds/{pondId}` trong 60 giây và kiểm tra TDS đã `APPLIED`.
+Sự kiện đã phát trước khi hàng đợi được tạo không tự phát lại.
+
 ### Ngưỡng cảnh báo và kênh thông báo (OOP-43 / S3-10)
 
 - `threshold` chấp nhận `min`, `max` (số hữu hạn, `min < max`) và `holdSeconds` (tùy chọn, số nguyên `>= 0`; bỏ trống thì giữ giá trị hiện tại). Dải đo theo SRS v1.4: `PH` `0–14`, `TDS` `0–1000 ppm`, `TEMP` `0–60 °C`, `LEVEL` `0–100 %`. Sai dải, `min >= max`, `holdSeconds < 0` hoặc gửi `null`/trường lạ trả `422`.
