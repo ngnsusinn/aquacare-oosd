@@ -5,73 +5,67 @@ import com.aquacare.notification.domain.DeliveryRecord;
 import com.aquacare.notification.domain.DeliveryResult;
 import com.aquacare.notification.domain.NotificationRecipient;
 import com.aquacare.notification.domain.NotificationSender;
+import com.aquacare.notification.domain.NotifyChannel;
 import com.aquacare.notification.infrastructure.AlertRepository;
 import com.aquacare.notification.infrastructure.AmqpConfig;
+import com.aquacare.notification.infrastructure.DlqOutboxRelay;
 import com.aquacare.notification.infrastructure.NotificationProperties;
 import com.aquacare.notification.infrastructure.ProjectionRepository;
 import com.aquacare.notification.infrastructure.TelegramLinkRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.amqp.core.Message;
-import org.springframework.amqp.core.MessageDeliveryMode;
-import org.springframework.amqp.core.MessageProperties;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Dispatches queued {@code notification_deliveries} on two isolated pools so slow/failing SMTP or
- * Telegram calls never delay real-time WebSocket delivery (<= 3s Web, <= 10s Email/Messaging).
- * Retries up to {@code maxRetries} (default 3) before publishing to {@code
- * svc-notification.<event>.dlq}.
+ * Dispatches {@code notification_deliveries} through three completely isolated per-channel lanes
+ * ({@code WEB_PUSH}, {@code EMAIL}, {@code MESSAGING}) so slow SMTP never starves Telegram or
+ * WebSocket (r5121719723). Rows are claimed ONLY when a free worker permit exists and every send
+ * and terminal DB update checks the per-row lease fencing token (r5121719727). Exhausted retries
+ * persist a durable {@code dlq_outbox} request atomically with {@code DLQ_FAILED} (r5121719712).
  */
 @Component
 public class DeliveryDispatcher {
 
   private static final Logger LOG = LoggerFactory.getLogger(DeliveryDispatcher.class);
-  private static final long CLAIM_LEASE_SECONDS = 30L;
 
   private final AlertRepository alertRepository;
   private final ProjectionRepository projectionRepository;
   private final TelegramLinkRepository telegramLinkRepository;
   private final SenderFactory senderFactory;
-  private final RabbitTemplate rabbitTemplate;
+  private final DlqOutboxRelay dlqOutboxRelay;
   private final ObjectMapper objectMapper;
   private final TransactionTemplate transactionTemplate;
   private final NotificationProperties properties;
   private final Clock clock;
-
-  private final AtomicBoolean wsQueued = new AtomicBoolean(false);
-  private final AtomicBoolean externalQueued = new AtomicBoolean(false);
-  private final ExecutorService wsExecutor =
-      Executors.newSingleThreadExecutor(
-          Thread.ofPlatform().daemon().name("notif-ws-dispatcher").factory());
-  private final ExecutorService externalPoller =
-      Executors.newSingleThreadExecutor(
-          Thread.ofPlatform().daemon().name("notif-ext-poller").factory());
-  private final ExecutorService externalExecutor;
+  private final Map<NotifyChannel, ChannelLane> lanes = new EnumMap<>(NotifyChannel.class);
 
   public DeliveryDispatcher(
       AlertRepository alertRepository,
       ProjectionRepository projectionRepository,
       TelegramLinkRepository telegramLinkRepository,
       SenderFactory senderFactory,
-      RabbitTemplate rabbitTemplate,
+      DlqOutboxRelay dlqOutboxRelay,
       ObjectMapper objectMapper,
       TransactionTemplate transactionTemplate,
       NotificationProperties properties,
@@ -80,15 +74,21 @@ public class DeliveryDispatcher {
     this.projectionRepository = projectionRepository;
     this.telegramLinkRepository = telegramLinkRepository;
     this.senderFactory = senderFactory;
-    this.rabbitTemplate = rabbitTemplate;
+    this.dlqOutboxRelay = dlqOutboxRelay;
     this.objectMapper = objectMapper;
     this.transactionTemplate = transactionTemplate;
     this.properties = properties;
     this.clock = clock;
-    this.externalExecutor =
-        Executors.newFixedThreadPool(
-            properties.delivery().externalWorkers(),
-            Thread.ofPlatform().daemon().name("notif-ext-dispatcher-", 1).factory());
+
+    lanes.put(
+        NotifyChannel.WEB_PUSH,
+        new ChannelLane(NotifyChannel.WEB_PUSH, properties.delivery().wsWorkers()));
+    lanes.put(
+        NotifyChannel.EMAIL,
+        new ChannelLane(NotifyChannel.EMAIL, properties.delivery().emailWorkers()));
+    lanes.put(
+        NotifyChannel.MESSAGING,
+        new ChannelLane(NotifyChannel.MESSAGING, properties.delivery().messagingWorkers()));
   }
 
   @Scheduled(fixedDelayString = "${aquacare.delivery.poll-delay-ms:500}")
@@ -96,74 +96,98 @@ public class DeliveryDispatcher {
     if (!properties.delivery().dispatcherEnabled()) {
       return;
     }
-    triggerWebPushAsync();
-    triggerExternalAsync();
+    for (NotifyChannel channel : NotifyChannel.values()) {
+      triggerChannelAsync(channel);
+    }
   }
 
-  public void triggerWebPushAsync() {
+  public void triggerChannelAsync(NotifyChannel channel) {
     if (!properties.delivery().dispatcherEnabled()) {
       return;
     }
-    if (wsQueued.compareAndSet(false, true)) {
+    ChannelLane lane = lanes.get(channel);
+    if (lane == null) {
+      return;
+    }
+    if (lane.wakeQueued.compareAndSet(false, true)) {
       try {
-        wsExecutor.execute(() -> drainLoop(true, wsQueued));
+        lane.poller.execute(() -> drainLane(lane));
       } catch (RejectedExecutionException ex) {
-        wsQueued.set(false);
+        lane.wakeQueued.set(false);
       }
     }
   }
 
-  public void triggerExternalAsync() {
-    if (!properties.delivery().dispatcherEnabled()) {
-      return;
-    }
-    if (externalQueued.compareAndSet(false, true)) {
-      try {
-        externalPoller.execute(() -> drainLoop(false, externalQueued));
-      } catch (RejectedExecutionException ex) {
-        externalQueued.set(false);
-      }
-    }
-  }
-
-  private void drainLoop(boolean webPushOnly, AtomicBoolean flag) {
+  private void drainLane(ChannelLane lane) {
     try {
-      while (flag.getAndSet(false)) {
-        Instant now = clock.instant();
-        Instant leaseUntil = now.plusSeconds(CLAIM_LEASE_SECONDS);
-        List<DeliveryRecord> claimed =
-            transactionTemplate.execute(
-                status ->
-                    alertRepository.lockDueDeliveries(
-                        webPushOnly, now, leaseUntil, properties.delivery().batchSize()));
-        if (claimed == null || claimed.isEmpty()) {
+      while (lane.wakeQueued.getAndSet(false)) {
+        int maxClaim = Math.min(lane.workers, properties.delivery().batchSize());
+        int granted = acquireUpTo(lane.permits, maxClaim);
+        if (granted == 0) {
           return;
         }
-        if (webPushOnly) {
-          for (DeliveryRecord delivery : claimed) {
-            processOne(delivery);
-          }
-        } else {
-          // Process claimed external deliveries concurrently on worker pool while each DB lease
-          // prevents duplicate sends during slow SMTP/Telegram timeouts.
-          for (DeliveryRecord delivery : claimed) {
-            externalExecutor.execute(() -> processOne(delivery));
+        List<AlertRepository.ClaimedDelivery> claimed;
+        try {
+          Instant now = clock.instant();
+          Instant leaseUntil = now.plusSeconds(properties.delivery().leaseSeconds());
+          claimed =
+              transactionTemplate.execute(
+                  status ->
+                      alertRepository.claimDueDeliveries(lane.channel, now, leaseUntil, granted));
+        } catch (RuntimeException ex) {
+          lane.permits.release(granted);
+          throw ex;
+        }
+        if (claimed == null || claimed.isEmpty()) {
+          lane.permits.release(granted);
+          return;
+        }
+        int unused = granted - claimed.size();
+        if (unused > 0) {
+          lane.permits.release(unused);
+        }
+        for (AlertRepository.ClaimedDelivery item : claimed) {
+          try {
+            lane.executor.execute(() -> runWorker(lane, item));
+          } catch (RejectedExecutionException ex) {
+            lane.permits.release();
+            alertRepository.releaseLease(item.delivery().id(), item.leaseToken(), clock.instant());
           }
         }
-        if (claimed.size() >= properties.delivery().batchSize()) {
-          flag.set(true);
+        if (claimed.size() == granted && lane.permits.availablePermits() > 0) {
+          lane.wakeQueued.set(true);
         }
       }
     } catch (RuntimeException ex) {
-      LOG.warn(
-          "Delivery dispatcher error (webPushOnly={}): {}", webPushOnly, ex.getMessage());
+      LOG.warn("Delivery lane {} error: {}", lane.channel, ex.getMessage());
     }
   }
 
-  private void processOne(DeliveryRecord delivery) {
+  private void runWorker(ChannelLane lane, AlertRepository.ClaimedDelivery item) {
+    try {
+      processOne(item.delivery(), item.leaseToken());
+    } finally {
+      lane.permits.release();
+      triggerChannelAsync(lane.channel);
+    }
+  }
+
+  private void processOne(DeliveryRecord delivery, UUID leaseToken) {
+    Instant preSendNow = clock.instant();
+    Instant renewedUntil = preSendNow.plusSeconds(properties.delivery().leaseSeconds());
+    // Fence against lease expiry before touching any external channel or WebSocket.
+    if (!alertRepository.renewLease(delivery.id(), leaseToken, preSendNow, renewedUntil)) {
+      LOG.warn(
+          "Bỏ qua gửi vì mất quyền xử lý deliveryId={} channel={}",
+          delivery.id(),
+          delivery.channel());
+      return;
+    }
+
     AlertRecord alert = alertRepository.findAlertById(delivery.alertId()).orElse(null);
     if (alert == null) {
-      alertRepository.markDeliverySkipped(delivery.id(), "ALERT_NOT_FOUND", clock.instant());
+      alertRepository.markDeliverySkipped(
+          delivery.id(), leaseToken, "ALERT_NOT_FOUND", clock.instant());
       return;
     }
 
@@ -177,17 +201,28 @@ public class DeliveryDispatcher {
     }
 
     Instant now = clock.instant();
+    boolean updated;
     switch (result.outcome()) {
-      case SENT -> alertRepository.markDeliverySent(delivery.id(), now);
+      case SENT -> updated = alertRepository.markDeliverySent(delivery.id(), leaseToken, now);
       case SKIPPED ->
-          alertRepository.markDeliverySkipped(
-              delivery.id(), formatError(result), now);
-      case FAILED -> handleFailure(delivery, alert, formatError(result), now);
-      default -> handleFailure(delivery, alert, formatError(result), now);
+          updated =
+              alertRepository.markDeliverySkipped(
+                  delivery.id(), leaseToken, formatError(result), now);
+      default -> {
+        handleFailure(delivery, leaseToken, alert, formatError(result), now);
+        return;
+      }
+    }
+    if (!updated) {
+      LOG.warn(
+          "Không cập nhật kết quả {} vì mất quyền xử lý deliveryId={} channel={}",
+          result.outcome(),
+          delivery.id(),
+          delivery.channel());
     }
   }
 
-  private NotificationRecipient resolveRecipient(java.util.UUID ownerUserId) {
+  private NotificationRecipient resolveRecipient(UUID ownerUserId) {
     ProjectionRepository.UserContactRow contact =
         projectionRepository.findUserContact(ownerUserId).orElse(null);
     Long chatId =
@@ -203,38 +238,83 @@ public class DeliveryDispatcher {
   }
 
   private void handleFailure(
-      DeliveryRecord delivery, AlertRecord alert, String safeError, Instant now) {
+      DeliveryRecord delivery, UUID leaseToken, AlertRecord alert, String safeError, Instant now) {
     int attempts = delivery.retryCount() + 1;
     if (attempts >= delivery.maxRetries()) {
-      Instant dlqPublishedAt = publishToDlq(delivery, alert, attempts, safeError, now);
-      alertRepository.markDeliveryDlqFailed(
-          delivery.id(), attempts, safeError, dlqPublishedAt, now);
-      LOG.warn(
-          "Delivery moved to DLQ deliveryId={} channel={} alertId={} attempts={} error={}",
-          delivery.id(),
-          delivery.channel(),
-          alert.id(),
-          attempts,
-          safeError);
+      String dlqRoutingKey = AmqpConfig.dlqRoutingKeyFor(delivery.routingKey());
+      String payloadJson = buildDlqPayload(delivery, alert, attempts, safeError, now);
+      Boolean moved =
+          transactionTemplate.execute(
+              status -> {
+                boolean updated =
+                    alertRepository.markDeliveryDlqFailed(
+                        delivery.id(), leaseToken, attempts, safeError, now);
+                if (!updated) {
+                  return false;
+                }
+                alertRepository.insertDlqOutbox(
+                    UUID.randomUUID(),
+                    delivery.id(),
+                    AmqpConfig.DEAD_LETTER_EXCHANGE,
+                    dlqRoutingKey,
+                    alert.correlationId(),
+                    payloadJson,
+                    now);
+                if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                  TransactionSynchronizationManager.registerSynchronization(
+                      new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                          dlqOutboxRelay.triggerAsync();
+                        }
+                      });
+                }
+                return true;
+              });
+      if (Boolean.TRUE.equals(moved)) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+          dlqOutboxRelay.triggerAsync();
+        }
+        LOG.warn(
+            "Delivery queued for DLQ outbox deliveryId={} channel={} alertId={} attempts={}"
+                + " error={}",
+            delivery.id(),
+            delivery.channel(),
+            alert.id(),
+            attempts,
+            safeError);
+      } else {
+        LOG.warn(
+            "Bỏ qua chuyển DLQ vì mất quyền xử lý deliveryId={} channel={}",
+            delivery.id(),
+            delivery.channel());
+      }
       return;
     }
     long delaySeconds = computeBackoffSeconds(attempts);
-    alertRepository.markDeliveryRetrying(
-        delivery.id(), attempts, safeError, now.plusSeconds(delaySeconds), now);
-    LOG.warn(
-        "Delivery failed, scheduled retry deliveryId={} channel={} attempt={}/{} delay={}s"
-            + " error={}",
-        delivery.id(),
-        delivery.channel(),
-        attempts,
-        delivery.maxRetries(),
-        delaySeconds,
-        safeError);
+    boolean updated =
+        alertRepository.markDeliveryRetrying(
+            delivery.id(), leaseToken, attempts, safeError, now.plusSeconds(delaySeconds), now);
+    if (updated) {
+      LOG.warn(
+          "Delivery failed, scheduled retry deliveryId={} channel={} attempt={}/{} delay={}s"
+              + " error={}",
+          delivery.id(),
+          delivery.channel(),
+          attempts,
+          delivery.maxRetries(),
+          delaySeconds,
+          safeError);
+    } else {
+      LOG.warn(
+          "Bỏ qua lập lịch retry vì mất quyền xử lý deliveryId={} channel={}",
+          delivery.id(),
+          delivery.channel());
+    }
   }
 
-  private Instant publishToDlq(
+  private String buildDlqPayload(
       DeliveryRecord delivery, AlertRecord alert, int attempts, String safeError, Instant now) {
-    String dlqRoutingKey = AmqpConfig.dlqRoutingKeyFor(delivery.routingKey());
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("deliveryId", delivery.id().toString());
     payload.put("alertId", alert.id().toString());
@@ -250,23 +330,18 @@ public class DeliveryDispatcher {
     payload.put("failedAt", now.toString());
     payload.put("correlationId", alert.correlationId());
     try {
-      byte[] bytes = objectMapper.writeValueAsString(payload).getBytes(StandardCharsets.UTF_8);
-      MessageProperties props = new MessageProperties();
-      props.setContentType(MessageProperties.CONTENT_TYPE_JSON);
-      props.setContentEncoding(StandardCharsets.UTF_8.name());
-      props.setDeliveryMode(MessageDeliveryMode.PERSISTENT);
-      props.setCorrelationId(alert.correlationId());
-      props.setMessageId(delivery.id().toString());
-      rabbitTemplate.send(AmqpConfig.DEAD_LETTER_EXCHANGE, dlqRoutingKey, new Message(bytes, props));
-      return now;
-    } catch (JsonProcessingException | RuntimeException ex) {
-      LOG.warn(
-          "Could not publish failed delivery {} to DLQ {}: {}",
-          delivery.id(),
-          dlqRoutingKey,
-          ex.getClass().getSimpleName());
-      return null;
+      return objectMapper.writeValueAsString(payload);
+    } catch (JsonProcessingException ex) {
+      throw new IllegalStateException("Không thể tuần tự hóa payload DLQ outbox", ex);
     }
+  }
+
+  private static int acquireUpTo(Semaphore semaphore, int maxPermits) {
+    int acquired = 0;
+    while (acquired < maxPermits && semaphore.tryAcquire()) {
+      acquired++;
+    }
+    return acquired;
   }
 
   private long computeBackoffSeconds(int attempt) {
@@ -296,18 +371,46 @@ public class DeliveryDispatcher {
 
   @PreDestroy
   void shutdown() {
-    wsExecutor.shutdown();
-    externalPoller.shutdown();
-    externalExecutor.shutdown();
-    try {
-      wsExecutor.awaitTermination(3, TimeUnit.SECONDS);
-      externalPoller.awaitTermination(3, TimeUnit.SECONDS);
-      externalExecutor.awaitTermination(3, TimeUnit.SECONDS);
-    } catch (InterruptedException ex) {
-      Thread.currentThread().interrupt();
-      wsExecutor.shutdownNow();
-      externalPoller.shutdownNow();
-      externalExecutor.shutdownNow();
+    for (ChannelLane lane : lanes.values()) {
+      lane.poller.shutdown();
+      lane.executor.shutdown();
+    }
+    for (ChannelLane lane : lanes.values()) {
+      try {
+        if (!lane.poller.awaitTermination(2, TimeUnit.SECONDS)) {
+          lane.poller.shutdownNow();
+        }
+        if (!lane.executor.awaitTermination(2, TimeUnit.SECONDS)) {
+          lane.executor.shutdownNow();
+        }
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+        lane.poller.shutdownNow();
+        lane.executor.shutdownNow();
+      }
+    }
+  }
+
+  private static final class ChannelLane {
+    final NotifyChannel channel;
+    final int workers;
+    final Semaphore permits;
+    final AtomicBoolean wakeQueued = new AtomicBoolean(false);
+    final ExecutorService poller;
+    final ExecutorService executor;
+
+    ChannelLane(NotifyChannel channel, int workers) {
+      String label = channel.name().toLowerCase(Locale.ROOT);
+      this.channel = channel;
+      this.workers = workers;
+      this.permits = new Semaphore(workers);
+      this.poller =
+          Executors.newSingleThreadExecutor(
+              Thread.ofPlatform().daemon().name("notif-" + label + "-poller").factory());
+      this.executor =
+          Executors.newFixedThreadPool(
+              workers,
+              Thread.ofPlatform().daemon().name("notif-" + label + "-worker-", 1).factory());
     }
   }
 }
