@@ -29,6 +29,10 @@ spring:
     password: ${RABBITMQ_PASSWORD:${RABBITMQ_DEFAULT_PASS:guest}}
     virtual-host: ${RABBITMQ_VHOST:${RABBITMQ_DEFAULT_VHOST:/}}
     connection-timeout: 2s
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
     listener:
       simple:
         default-requeue-rejected: false
@@ -46,13 +50,30 @@ aquacare:
     keepalive-check-interval-ms: ${WS_KEEPALIVE_CHECK_INTERVAL_MS:5000}
   dedup:
     cooldown-minutes: ${ALERT_COOLDOWN_MINUTES:30}
+    reminder-interval-seconds: ${ALERT_REMINDER_INTERVAL_SECONDS:0}
+    reminder-check-delay-ms: ${ALERT_REMINDER_CHECK_DELAY_MS:1000}
+    reminder-enabled: ${ALERT_REMINDER_ENABLED:true}
   delivery:
     max-retries: ${DELIVERY_MAX_RETRIES:3}
     base-retry-delay-seconds: ${DELIVERY_BASE_RETRY_DELAY_SECONDS:1}
     poll-delay-ms: ${DELIVERY_POLL_DELAY_MS:500}
     batch-size: ${DELIVERY_BATCH_SIZE:50}
     dispatcher-enabled: ${DELIVERY_DISPATCHER_ENABLED:true}
-    external-workers: ${DELIVERY_EXTERNAL_WORKERS:4}
+    ws-workers: ${DELIVERY_WS_WORKERS:2}
+    email-workers: ${DELIVERY_EMAIL_WORKERS:4}
+    messaging-workers: ${DELIVERY_MESSAGING_WORKERS:4}
+    lease-seconds: ${DELIVERY_LEASE_SECONDS:30}
+  dlq-outbox:
+    poll-delay-ms: ${DLQ_OUTBOX_POLL_DELAY_MS:1000}
+    batch-size: ${DLQ_OUTBOX_BATCH_SIZE:50}
+    base-retry-delay-seconds: ${DLQ_OUTBOX_BASE_RETRY_DELAY_SECONDS:1}
+    max-retry-delay-seconds: ${DLQ_OUTBOX_MAX_RETRY_DELAY_SECONDS:30}
+    publish-confirm-timeout-ms: ${DLQ_OUTBOX_CONFIRM_TIMEOUT_MS:5000}
+    relay-enabled: ${DLQ_OUTBOX_RELAY_ENABLED:true}
+  pending-replay:
+    poll-delay-ms: ${PENDING_REPLAY_POLL_DELAY_MS:1000}
+    batch-size: ${PENDING_REPLAY_BATCH_SIZE:50}
+    enabled: ${PENDING_REPLAY_ENABLED:true}
   smtp:
     host: ${SMTP_HOST:}
     port: ${SMTP_PORT:587}
