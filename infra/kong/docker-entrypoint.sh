@@ -249,6 +249,41 @@ chmod 0644 "$RENDERED_PATH"
 
 export KONG_DECLARATIVE_CONFIG="$RENDERED_PATH"
 
+# 8. Sanitize query strings in Kong access logs so expiring OTA download tokens never leak to stdout
+LOG_SANITIZE_CONF="/tmp/kong-log-sanitize.conf"
+: > "$LOG_SANITIZE_CONF"
+if [ -n "${KONG_NGINX_HTTP_INCLUDE:-}" ] && [ "$KONG_NGINX_HTTP_INCLUDE" != "$LOG_SANITIZE_CONF" ]; then
+  printf 'include "%s";\n' "$KONG_NGINX_HTTP_INCLUDE" >> "$LOG_SANITIZE_CONF"
+fi
+cat >> "$LOG_SANITIZE_CONF" <<'EOF'
+map "$uri|$request_uri" $aquacare_redact_query {
+    "~*firmware-downloads" 1;
+    "~*(?:[?&]|%3f|%26)(?:token|access_token)(?:=|%3d)" 1;
+    default 0;
+}
+map $aquacare_redact_query $aquacare_log_uri {
+    1 $uri;
+    default $request_uri;
+}
+map $aquacare_redact_query $aquacare_log_suffix {
+    1 "?[REDACTED]";
+    default "";
+}
+log_format aquacare_safe '$remote_addr - $remote_user [$time_local] '
+                         '"$request_method $aquacare_log_uri$aquacare_log_suffix $server_protocol" $status $body_bytes_sent '
+                         '"$http_referer" "$http_user_agent" '
+                         'kong_request_id: "$kong_request_id"';
+EOF
+chmod 0644 "$LOG_SANITIZE_CONF"
+export KONG_NGINX_HTTP_INCLUDE="$LOG_SANITIZE_CONF"
+
+# Apply aquacare_safe whenever access log uses stdout default without a custom format
+case "${KONG_PROXY_ACCESS_LOG:-}" in
+  ""|"/dev/stdout"|"/dev/stdout kong_log_format")
+    export KONG_PROXY_ACCESS_LOG="/dev/stdout aquacare_safe"
+    ;;
+esac
+
 # Validate declarative config syntax before starting Kong
 KONG_DATABASE=off kong config parse "$RENDERED_PATH" >/dev/null
 
