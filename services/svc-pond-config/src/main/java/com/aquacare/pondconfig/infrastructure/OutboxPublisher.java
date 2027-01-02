@@ -1,13 +1,18 @@
 package com.aquacare.pondconfig.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
+import com.aquacare.pondconfig.application.NotifyChannelJson;
+import com.aquacare.pondconfig.domain.NotifyChannel;
+import com.aquacare.pondconfig.domain.Pond;
 import com.aquacare.pondconfig.domain.RelayCode;
 import com.aquacare.pondconfig.domain.RelaySchedule;
 import com.aquacare.pondconfig.domain.SensorChannel;
+import com.aquacare.pondconfig.domain.SensorChannelConfig;
 import com.aquacare.pondconfig.domain.ThresholdRule;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,15 +34,22 @@ public class OutboxPublisher {
   public static final String ROUTING_MAC_BOUND = "pond.mac.bound";
   public static final String ROUTING_MAC_UNBOUND = "pond.mac.unbound";
   public static final String ROUTING_THRESHOLD_UPDATED = "pond.threshold.updated";
+  public static final String ROUTING_POND_NOTIFICATION_PROFILE_UPDATED =
+      "pond.notification-profile.updated";
   public static final String ROUTING_RELAY_SCHEDULE_CHANGED = "pond.relay-schedule.changed";
   public static final String ROUTING_AUDIT_SENSITIVE_ACTION = "audit.sensitive-action.performed";
   public static final String EVENT_MAC_BOUND = "MacBound";
   public static final String EVENT_MAC_UNBOUND = "MacUnbound";
   public static final String EVENT_THRESHOLD_UPDATED = "ThresholdUpdated";
+  public static final String EVENT_POND_NOTIFICATION_PROFILE_UPDATED =
+      "PondNotificationProfileUpdated";
   public static final String EVENT_RELAY_SCHEDULE_CHANGED = "RelayScheduleChanged";
   public static final String EVENT_SENSITIVE_ACTION = "SensitiveActionPerformed";
   public static final String AUDIT_ACTION_MAC_BOUND = "MAC_BOUND";
   public static final String AUDIT_ACTION_MAC_UNBOUND = "MAC_UNBOUND";
+
+  private static final Comparator<SensorChannelConfig> SENSOR_CHANNEL_ORDER =
+      Comparator.comparingInt(sensor -> sensor.getChannelCode().ordinal());
 
   private static final Logger LOGGER = LoggerFactory.getLogger(OutboxPublisher.class);
 
@@ -310,6 +322,85 @@ public class OutboxPublisher {
         pondId,
         EVENT_THRESHOLD_UPDATED,
         ROUTING_THRESHOLD_UPDATED,
+        correlation,
+        serializeJson(payload),
+        enqueueAt);
+  }
+
+  /** Appends {@code PondNotificationProfileUpdated} for an active pond in the current TX. */
+  public void appendPondNotificationProfileUpdated(
+      Pond pond, List<SensorChannelConfig> sensors, Instant now) {
+    appendPondNotificationProfileSnapshot(pond, sensors, now, now);
+    LOGGER.info(
+        "Notification profile updated: pondId={} ownerUserId={} deleted=false",
+        pond.getId(),
+        pond.getOwnerUserId());
+    scheduleRelayAfterCommit();
+  }
+
+  /** Appends {@code PondNotificationProfileUpdated} marking the pond as deleted. */
+  public void appendPondNotificationProfileDeleted(
+      UUID pondId, UUID ownerUserId, String pondName, Instant now) {
+    writePondNotificationProfile(pondId, ownerUserId, pondName, true, Map.of(), now, now);
+    LOGGER.info(
+        "Notification profile updated: pondId={} ownerUserId={} deleted=true",
+        pondId,
+        ownerUserId);
+    scheduleRelayAfterCommit();
+  }
+
+  /**
+   * Appends a {@code PondNotificationProfileUpdated} snapshot without scheduling the relay;
+   * caller must invoke {@link #triggerRelayAfterCommit()} once after batching snapshots.
+   */
+  public void appendPondNotificationProfileSnapshot(
+      Pond pond, List<SensorChannelConfig> sensors, Instant occurredAt, Instant enqueueAt) {
+    Map<String, List<String>> channelsByCode = new LinkedHashMap<>();
+    sensors.stream()
+        .sorted(SENSOR_CHANNEL_ORDER)
+        .forEach(
+            sensor -> {
+              List<String> codes =
+                  NotifyChannelJson.decode(objectMapper, sensor.getNotifyChannelsJson()).stream()
+                      .map(NotifyChannel::name)
+                      .toList();
+              channelsByCode.put(sensor.getChannelCode().name(), codes);
+            });
+    writePondNotificationProfile(
+        pond.getId(),
+        pond.getOwnerUserId(),
+        pond.getPondName(),
+        false,
+        channelsByCode,
+        occurredAt,
+        enqueueAt);
+  }
+
+  private void writePondNotificationProfile(
+      UUID pondId,
+      UUID ownerUserId,
+      String pondName,
+      boolean deleted,
+      Map<String, List<String>> notifyChannelsByChannel,
+      Instant occurredAt,
+      Instant enqueueAt) {
+    String correlation = resolveCorrelationId();
+    UUID eventId = UUID.randomUUID();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("eventId", eventId.toString());
+    payload.put("eventType", EVENT_POND_NOTIFICATION_PROFILE_UPDATED);
+    payload.put("occurredAt", occurredAt.toString());
+    payload.put("correlationId", correlation);
+    payload.put("pondId", pondId.toString());
+    payload.put("ownerUserId", ownerUserId.toString());
+    payload.put("pondName", pondName);
+    payload.put("deleted", deleted);
+    payload.put("notifyChannelsByChannel", notifyChannelsByChannel);
+    saveOutboxRecord(
+        eventId,
+        pondId,
+        EVENT_POND_NOTIFICATION_PROFILE_UPDATED,
+        ROUTING_POND_NOTIFICATION_PROFILE_UPDATED,
         correlation,
         serializeJson(payload),
         enqueueAt);

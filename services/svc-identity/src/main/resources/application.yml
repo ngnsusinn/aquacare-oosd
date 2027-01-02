@@ -31,6 +31,7 @@ spring:
     password: ${RABBITMQ_PASSWORD:${RABBITMQ_DEFAULT_PASS:guest}}
     virtual-host: ${RABBITMQ_VHOST:${RABBITMQ_DEFAULT_VHOST:/}}
     connection-timeout: 2s
+    publisher-confirm-type: correlated
     listener:
       simple:
         default-requeue-rejected: false
@@ -74,3 +75,17 @@ aquacare:
       routing-key: ${AUDIT_ROUTING_KEY:audit.sensitive-action.performed}
       queue: ${AUDIT_QUEUE:svc-identity.audit.sensitive-action.performed}
       dlq: ${AUDIT_DLQ:svc-identity.audit.sensitive-action.performed.dlq}
+  outbox:
+    exchange: ${OUTBOX_EXCHANGE:aquacare.events}
+    poll-delay-ms: ${OUTBOX_POLL_DELAY_MS:500}
+    batch-size: ${OUTBOX_BATCH_SIZE:50}
+    max-retries: ${OUTBOX_MAX_RETRIES:50}
+    base-retry-delay-seconds: ${OUTBOX_BASE_RETRY_DELAY_SECONDS:2}
+    max-retry-delay-seconds: ${OUTBOX_MAX_RETRY_DELAY_SECONDS:60}
+    publish-confirm-timeout-ms: ${OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS:5000}
+    relay-enabled: ${OUTBOX_RELAY_ENABLED:true}
+  notification-sync:
+    enabled: ${NOTIFICATION_SYNC_ENABLED:true}
+    initial-delay-ms: ${NOTIFICATION_SYNC_INITIAL_DELAY_MS:0}
+    poll-delay-ms: ${NOTIFICATION_SYNC_POLL_DELAY_MS:5000}
+    user-queue: ${NOTIFICATION_SYNC_USER_QUEUE:svc-notification.identity.user-contact.updated}

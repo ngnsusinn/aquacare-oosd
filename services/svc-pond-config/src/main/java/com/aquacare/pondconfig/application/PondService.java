@@ -133,35 +133,46 @@ public class PondService {
     sensorConfigRepository.saveAll(bundle.sensors());
     actuatorConfigRepository.saveAll(bundle.actuators());
     outboxPublisher.appendMacBound(savedPond.getId(), deviceMac, ownerUserId, "POND_CREATED", now);
-    for (SensorChannelConfig sensor : sortSensors(bundle.sensors())) {
+    List<SensorChannelConfig> sortedSensors = sortSensors(bundle.sensors());
+    for (SensorChannelConfig sensor : sortedSensors) {
       outboxPublisher.appendThresholdUpdated(
           savedPond.getId(), sensor.getChannelCode(), sensor.getThreshold(), now);
     }
+    outboxPublisher.appendPondNotificationProfileUpdated(savedPond, sortedSensors, now);
 
-    return new PondDetails(savedPond, sortSensors(bundle.sensors()), List.of());
+    return new PondDetails(savedPond, sortedSensors, List.of());
   }
 
   @Transactional
   public PondDetails updatePond(UUID pondId, UUID ownerUserId, UpdatePondCommand command) {
     Pond pond = requireOwnedPondForUpdate(pondId, ownerUserId);
+    String previousName = pond.getPondName();
+    Instant now = Instant.now();
     pond.updateProfile(
         command.pondName(),
         command.pondType(),
         command.updateCameraStreamUrl(),
         command.cameraStreamUrl(),
-        Instant.now());
+        now);
     Pond savedPond = pondRepository.saveAndFlush(pond);
-    return new PondDetails(savedPond, loadSortedSensors(savedPond.getId()), layout(pondId));
+    List<SensorChannelConfig> sensors = loadSortedSensors(savedPond.getId());
+    if (!previousName.equals(savedPond.getPondName())) {
+      outboxPublisher.appendPondNotificationProfileUpdated(savedPond, sensors, now);
+    }
+    return new PondDetails(savedPond, sensors, layout(pondId));
   }
 
   @Transactional
   public void deletePond(UUID pondId, UUID ownerUserId) {
     Pond pond = requireOwnedPondForUpdate(pondId, ownerUserId);
+    Instant now = Instant.now();
     String boundMac = pond.getDeviceMac();
     if (boundMac != null) {
       outboxPublisher.appendMacUnbound(
-          pond.getId(), boundMac, ownerUserId, "POND_DELETED", Instant.now());
+          pond.getId(), boundMac, ownerUserId, "POND_DELETED", now);
     }
+    outboxPublisher.appendPondNotificationProfileDeleted(
+        pond.getId(), pond.getOwnerUserId(), pond.getPondName(), now);
     pondRepository.delete(pond);
     pondRepository.flush();
   }
@@ -312,7 +323,8 @@ public class PondService {
     if (previous.isPresent()) {
       return previous.get();
     }
-    SensorChannelConfig sensor = sensorConfigRepository.findByPondId(pondId).stream()
+    List<SensorChannelConfig> pondSensors = loadSortedSensors(pondId);
+    SensorChannelConfig sensor = pondSensors.stream()
         .filter(row -> row.getChannelCode() == change.channel())
         .findFirst()
         .orElseThrow(() -> new PondValidationException("Ao chưa có cấu hình kênh này."));
@@ -353,6 +365,7 @@ public class PondService {
     if (change.notifyChannels() != null && !change.notifyChannels().equals(effectiveChannels)) {
       effectiveChannels = List.copyOf(change.notifyChannels());
       sensor.changeNotifyChannels(NotifyChannelJson.encode(objectMapper, effectiveChannels), now);
+      outboxPublisher.appendPondNotificationProfileUpdated(pond, pondSensors, now);
     }
     SensorPatchResult result = SensorPatchResult.from(sensor, effectiveChannels);
     patches.save(actor, pondId, key, change, result);
