@@ -6,8 +6,8 @@ Gửi telemetry và heartbeat lên Mosquitto đúng hợp đồng [`contracts/as
 |---|---|---|
 | `aquacare/nodes/{mac}/telemetry` | 1 | `MqttTelemetry`: `seq` tăng dần, `recordedAt` (UTC), `readings` theo mặt nạ `PH`, `TDS`, `TEMP`, `LEVEL` |
 | `aquacare/nodes/{mac}/heartbeat` | 0 | `MqttHeartbeat`: `uptimeSec`, `fwVersion`, `rssi` |
-| `aquacare/nodes/{mac}/commands` | 1 | Nhận `RELAY`, `SET_MASK` |
-| `aquacare/nodes/{mac}/ack` | 1 | `commandId`, `status` |
+| `aquacare/nodes/{mac}/commands` | 1 | Nhận `RELAY`, `SET_MASK`, `SET_RELAY_SCHEDULE` |
+| `aquacare/nodes/{mac}/ack` | 1 | `commandId`, `status`, kèm `relayBitmap`, `adcMask` |
 | `aquacare/nodes/{mac}/offline-sync` | 1 | `batchId`, `records` từ cũ đến mới |
 
 **Khi dùng trong báo cáo, ghi rõ “Dữ liệu giả lập AquaCare”.** Heartbeat có phiên bản firmware bắt đầu bằng `sim-`.
@@ -118,6 +118,8 @@ ACK thành công là `APPLIED`. Sai lệnh có ID hợp lệ trả `REJECTED_LOC
 Bo chọn topic theo kết nối lúc đo. Mẫu đo khi có mạng đi qua `telemetry` dù đang chờ gửi bù. Chỉ các mẫu ngoại tuyến liên tiếp mới được gom lô `offline-sync`. Hàng đợi giữ thứ tự và topic qua lần khởi động lại. Mẫu tồn từ phiên bản cũ chưa có nhãn được coi là ngoại tuyến.
 
 - `--no-ack` vẫn xử lý lệnh nhưng bỏ ACK. `--ack-delay 3` trì hoãn ACK 3 giây mà vẫn đo bình thường.
+- `SET_RELAY_SCHEDULE` (OOP-87, V-44): lưu bảng lịch bơm/sục khí vào `.state/<MAC>.json` (giả lập Flash), tự đóng/mở rơ-le theo giờ Việt Nam (`UTC+07:00`) kể cả khi đang `--drop` mất mạng hoặc sau khởi động lại; lệnh tay `RELAY` ghi đè trong khung lịch đang chạy.
+- `--clock-lost`: giả lập bo mất giờ — không chạy lịch, giữ nguyên trạng thái rơ-le cuối và ghi log lỗi. `--clock-offset N`: dịch đồng hồ nội thêm `N` giây để kiểm thử nhanh.
 - `--batch-size 50` giới hạn số mẫu mỗi lô mới. `--repeat-batch` phát mỗi lô hai lần với cùng nội dung và ID.
 - `--drop-after 0 --drop 1800 --interval 5 --count 360` tạo 360 mẫu trong 30 phút rồi gửi bù. Dùng MAC không có mẫu tồn khi đối chiếu số lượng.
 - File JSON riêng từng MAC lưu trạng thái rơ-le, mặt nạ, ID lệnh, seq kế tiếp và mẫu chờ gửi. Lần đầu nâng cấp đọc tiếp file `.seq` cũ. Chỉ xóa mẫu sau PUBACK thành công. Nếu bị dừng giữa chừng, chạy lại cùng MAC để gửi tiếp. QoS 1 có thể phát lại khi mất xác nhận. Bên nhận cần lọc trùng theo `batchId` và MAC/seq/kênh. PUBACK chỉ xác nhận broker đã nhận.
