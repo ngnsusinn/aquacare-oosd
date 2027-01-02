@@ -27,4 +27,12 @@ public record OtaJob(
   public String colonMac() {
     return DeviceMac.parseCompactFormat(deviceMac).colonSeparated();
   }
+
+  public boolean isExpiredAt(Instant now) {
+    return !now.isBefore(expiresAt);
+  }
+
+  public boolean isDownloadExpiredAt(Instant now) {
+    return !now.isBefore(downloadExpiresAt);
+  }
 }

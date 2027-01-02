@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -278,6 +279,11 @@ public class OtaService {
     }
 
     OtaJob job = prepared.job();
+    // Phát PENDING ngay sau commit, trước khi gửi lệnh xuống broker, để đảm bảo WebSocket không
+    // bao giờ nhận PENDING sau một bản tin tiến trình mới hơn (ví dụ DOWNLOADING).
+    liveHub.publishOtaProgress(
+        job.logicalPondId(),
+        OtaProgressEvent.from(job, prepared.esp32FwVersion(), prepared.stm32FwVersion()));
     try {
       mqttCommandPublisher.publishOtaCommand(
           job.deviceMac(),
@@ -296,22 +302,20 @@ public class OtaService {
           job.colonMac(),
           ex.getMessage());
       Instant failedAt = clock.instant();
-      OtaJob failed =
-          otaJobRepository
-              .markFailedIfActive(job.id(), ERROR_MQTT_PUBLISH_FAILED, MQTT_ERROR_DETAIL, failedAt)
-              .orElse(job);
-      liveHub.publishOtaProgress(
-          failed.logicalPondId(),
-          OtaProgressEvent.from(failed, prepared.esp32FwVersion(), prepared.stm32FwVersion()));
+      otaJobRepository
+          .markFailedIfActive(job.id(), ERROR_MQTT_PUBLISH_FAILED, MQTT_ERROR_DETAIL, failedAt)
+          .ifPresent(
+              failed ->
+                  liveHub.publishOtaProgress(
+                      failed.logicalPondId(),
+                      OtaProgressEvent.from(
+                          failed, prepared.esp32FwVersion(), prepared.stm32FwVersion())));
       throw new OtaException(
           HttpStatus.SERVICE_UNAVAILABLE,
           "MQTT_UNAVAILABLE",
           "Không thể gửi lệnh OTA tới thiết bị lúc này. Vui lòng thử lại.");
     }
 
-    liveHub.publishOtaProgress(
-        job.logicalPondId(),
-        OtaProgressEvent.from(job, prepared.esp32FwVersion(), prepared.stm32FwVersion()));
     return new OtaJobView(job, prepared.esp32FwVersion(), prepared.stm32FwVersion());
   }
 
@@ -347,11 +351,19 @@ public class OtaService {
           "Thiết bị đang có một tác vụ cập nhật OTA khác chưa kết thúc.");
     }
 
-    Instant now = clock.instant();
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     UUID jobId = UUID.randomUUID();
     String commandId = UUID.randomUUID().toString();
-    Instant downloadExpiresAt = now.plus(properties.ota().downloadTokenTtl());
     Instant expiresAt = now.plus(properties.ota().jobTimeout());
+    Instant rawDownloadExpiresAt =
+        now.plus(properties.ota().downloadTokenTtl()).truncatedTo(ChronoUnit.SECONDS);
+    // Token tải gói có độ phân giải giây; không cấp hạn tải vượt quá deadline của tác vụ OTA.
+    Instant expiresAtSeconds = expiresAt.truncatedTo(ChronoUnit.SECONDS);
+    Instant downloadExpiresAt =
+        rawDownloadExpiresAt.isAfter(expiresAtSeconds) ? expiresAtSeconds : rawDownloadExpiresAt;
+    if (!downloadExpiresAt.isAfter(now)) {
+      downloadExpiresAt = rawDownloadExpiresAt.isAfter(expiresAt) ? expiresAt : rawDownloadExpiresAt;
+    }
     String downloadUrl =
         downloadTokenService.buildSignedDownloadUrl(
             release.id(), jobId, state.deviceMac(), downloadExpiresAt);
@@ -408,7 +420,12 @@ public class OtaService {
 
   @Transactional(readOnly = true)
   public OtaJobView getOtaJob(DeviceMac mac, UUID jobId, AuthenticatedPrincipal principal) {
-    DeviceRuntimeState state = requireDeviceReadAccess(mac, principal);
+    if (principal.role() != AquaCareRole.CUSTOMER && principal.role() != AquaCareRole.ADMIN) {
+      throw new OtaException(
+          HttpStatus.FORBIDDEN,
+          "FORBIDDEN",
+          "Tài khoản không có quyền xem thông tin OTA của thiết bị này.");
+    }
     OtaJob job =
         otaJobRepository
             .findByIdAndMac(jobId, mac.compact())
@@ -418,7 +435,23 @@ public class OtaService {
                         HttpStatus.NOT_FOUND,
                         "OTA_JOB_NOT_FOUND",
                         "Không tìm thấy tác vụ OTA trên thiết bị này."));
-    return new OtaJobView(job, state.currentFwVersion(), state.stm32FwVersion());
+    // Ràng buộc quyền đọc CUSTOMER với chính ao lưu trên job (không theo chủ hiện tại của MAC).
+    if (principal.role() == AquaCareRole.CUSTOMER
+        && !pondOwnershipClient.isOwner(
+            job.logicalPondId(), principal.userId(), principal.jwt().getTokenValue())) {
+      throw new OtaException(
+          HttpStatus.FORBIDDEN,
+          "FORBIDDEN",
+          "Tài khoản không phải chủ sở hữu ao của tác vụ OTA này.");
+    }
+    DeviceRuntimeState state = stateRepository.findByMac(mac.compact()).orElse(null);
+    boolean exposeCurrentVersions =
+        state != null
+            && (principal.role() == AquaCareRole.ADMIN
+                || job.logicalPondId().equals(state.logicalPondId()));
+    String esp32Fw = exposeCurrentVersions ? state.currentFwVersion() : null;
+    String stm32Fw = exposeCurrentVersions ? state.stm32FwVersion() : null;
+    return new OtaJobView(job, esp32Fw, stm32Fw);
   }
 
   @Transactional(readOnly = true)
@@ -452,6 +485,13 @@ public class OtaService {
           "DOWNLOAD_JOB_CLOSED",
           "Tác vụ OTA này đã kết thúc, không thể tải lại gói firmware.");
     }
+    Instant now = clock.instant();
+    if (job.isDownloadExpiredAt(now) || job.isExpiredAt(now)) {
+      throw new OtaException(
+          HttpStatus.UNAUTHORIZED,
+          "DOWNLOAD_TOKEN_EXPIRED",
+          "Đường dẫn tải gói firmware đã hết hạn.");
+    }
     FirmwareRelease release =
         releaseRepository
             .findPublishedById(releaseId)
@@ -481,9 +521,9 @@ public class OtaService {
           payload.commandId());
       return;
     }
-    if (!existing.status().canTransitionTo(payload.status())) {
+    if (existing.status().isTerminal()) {
       LOG.debug(
-          "Bỏ ota-progress lùi/trùng sau terminal jobId={} current={} incoming={}",
+          "Bỏ ota-progress sau khi job đã kết thúc jobId={} current={} incoming={}",
           existing.id(),
           existing.status(),
           payload.status());
@@ -491,6 +531,42 @@ public class OtaService {
     }
 
     Instant now = clock.instant();
+    // Kiểm tra deadline khi đang giữ khóa dòng FOR UPDATE, dùng cùng quy tắc hết hạn với tải gói.
+    if (existing.isExpiredAt(now)) {
+      OtaJob timedOut =
+          otaJobRepository.updateState(
+              existing.id(),
+              OtaJobStatus.FAILED,
+              existing.progressPercent(),
+              ERROR_OTA_TIMEOUT,
+              TIMEOUT_DETAIL,
+              now,
+              now);
+      DeviceRuntimeState state = stateRepository.findByMac(compactMac).orElse(null);
+      String esp32Fw = state == null ? null : state.currentFwVersion();
+      String stm32Fw = state == null ? null : state.stm32FwVersion();
+      afterCommit(
+          () ->
+              liveHub.publishOtaProgress(
+                  timedOut.logicalPondId(), OtaProgressEvent.from(timedOut, esp32Fw, stm32Fw)));
+      LOG.warn(
+          "Bỏ ota-progress đến sau deadline jobId={} incoming={} expiresAt={} now={}",
+          existing.id(),
+          payload.status(),
+          existing.expiresAt(),
+          now);
+      return;
+    }
+
+    if (!existing.status().canTransitionTo(payload.status())) {
+      LOG.debug(
+          "Bỏ ota-progress lùi bước jobId={} current={} incoming={}",
+          existing.id(),
+          existing.status(),
+          payload.status());
+      return;
+    }
+
     int nextProgress = resolveProgressPercent(existing, payload);
     String nextErrorCode =
         payload.status() == OtaJobStatus.SUCCEEDED
