@@ -43,6 +43,9 @@ public class SensorChannelConfig {
   @Column(name = "sync_status", nullable = false, length = 32)
   private SyncStatus syncStatus;
 
+  @Column(name = "mask_watermark")
+  private Instant maskWatermark;
+
   @Embedded
   private ThresholdRule threshold;
 
@@ -120,8 +123,34 @@ public class SensorChannelConfig {
 
   public void changeSampling(boolean enabled, Instant now) {
     samplingEnabled = enabled;
-    syncStatus = SyncStatus.PENDING_SYNC;
+    awaitMask(now);
     updatedAt = now;
+  }
+
+  public void awaitMask(Instant now) {
+    syncStatus = SyncStatus.PENDING_SYNC;
+    maskWatermark = now;
+  }
+
+  /** Only a matching bit can settle a pending change. Keep even a newer mismatch as a fence. */
+  public void confirmMask(int mask, Instant appliedAt) {
+    if (syncStatus != SyncStatus.PENDING_SYNC
+        || (maskWatermark != null && !appliedAt.isAfter(maskWatermark))) {
+      return;
+    }
+    maskWatermark = appliedAt;
+    int bit = switch (channelCode) {
+      case PH -> 1;
+      case TDS -> 2;
+      case TEMP -> 4;
+      case LEVEL -> 8;
+    };
+    if (((mask & bit) != 0) == samplingEnabled) {
+      syncStatus = SyncStatus.APPLIED;
+      if (appliedAt.isAfter(updatedAt)) {
+        updatedAt = appliedAt;
+      }
+    }
   }
 
   public void changeThreshold(ThresholdRule nextThreshold, Instant now) {
