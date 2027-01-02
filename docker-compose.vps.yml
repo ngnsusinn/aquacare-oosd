@@ -3,7 +3,7 @@
 #
 # Kết hợp với docker-compose.yml gốc:
 #   - Pull toàn bộ 10 image dựng sẵn từ GHCR (GitHub Actions, gồm cả aquacare-postgres đóng gói sẵn db/init), KHÔNG build trên VPS.
-#   - Chỉ mở công khai các cổng: 80 (ACME HTTP-01 + redirect), 443 (Kong HTTPS/WSS), 8883 (Mosquitto TLS).
+#   - Chỉ mở công khai các cổng: 80 (ACME HTTP-01 + redirect), 443 (Kong HTTPS/WSS + media signaling), 8883 (Mosquitto TLS), 8189/udp+tcp (MediaMTX WebRTC ICE).
 #   - Tách 2 tên miền cho Web (WEB_DOMAIN) và API/WS (API_DOMAIN), cộng MQTT_DOMAIN.
 #   - Kong và Mosquitto dùng chứng chỉ Let's Encrypt gắn ngoài (read-only).
 #   - Container microservice KHÔNG giữ tài khoản migration (FLYWAY_ENABLED=false, xóa FLYWAY_USER/PASSWORD).
@@ -134,6 +134,17 @@ services:
       - mosquitto-data:/mosquitto/data
       - ${VPS_CERTS_DIR:-/etc/aquacare/certs}/mosquitto:/mosquitto/certs:ro
 
+  # MediaMTX Media Gateway: chỉ mở 8189/udp+tcp cho WebRTC ICE; KHÔNG mở 8554 ra host VPS
+  media-gateway:
+    labels:
+      aquacare.config.sha256: "${MEDIAMTX_CONFIG_SHA256:-}"
+    ports: !override
+      - "8189:8189/udp"
+      - "8189:8189/tcp"
+    environment:
+      MTX_WEBRTCIPSFROMINTERFACES: "no"
+      MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_WEBRTC_ADDITIONAL_HOSTS:-${API_DOMAIN:?Missing API_DOMAIN in vps.env}}
+
   # 5 Java microservices: pull từ GHCR, không mở port ra host, KHÔNG giữ tài khoản migration
   svc-identity:
     image: ${IMAGE_REGISTRY:-ghcr.io/ngnsusinn}/aquacare-svc-identity:${IMAGE_TAG:-latest}
@@ -168,6 +179,12 @@ services:
       FLYWAY_PASSWORD: !reset null
       JWT_PUBLIC_KEY: ""
       JWT_PUBLIC_KEY_LOCATION: file:/run/secrets/jwt-public.pem
+      MEDIA_PUBLIC_BASE_URL: https://${API_DOMAIN:?Missing API_DOMAIN in vps.env}/media
+      CAMERA_TOKEN_SECRET: ${CAMERA_TOKEN_SECRET:?Missing CAMERA_TOKEN_SECRET in vps.env}
+      CAMERA_TOKEN_TTL_SECONDS: ${CAMERA_TOKEN_TTL_SECONDS:-300}
+      CAMERA_TOKEN_ALLOW_EPHEMERAL: "false"
+      MEDIA_PUBLISH_USERNAME: ${MEDIA_PUBLISH_USERNAME:-aquacare-relay}
+      MEDIA_PUBLISH_SECRET: ${MEDIA_PUBLISH_SECRET:?Missing MEDIA_PUBLISH_SECRET in vps.env}
 
   svc-iot-device:
     <<: *vps-java-hardening

@@ -40,6 +40,7 @@ plugins:
 __KONG_CORS_ORIGINS_YAML__
       methods:
         - GET
+        - HEAD
         - POST
         - PUT
         - PATCH
@@ -49,12 +50,17 @@ __KONG_CORS_ORIGINS_YAML__
         - Authorization
         - Content-Type
         - Idempotency-Key
+        - If-Match
         - X-Correlation-ID
         - X-Step-Up-Token
       exposed_headers:
         - X-Correlation-ID
         - X-RateLimit-Limit-Minute
         - X-RateLimit-Remaining-Minute
+        - Location
+        - Link
+        - ETag
+        - Accept-Patch
       credentials: false
       max_age: 3600
       preflight_continue: false
@@ -431,4 +437,58 @@ __KONG_API_HOSTS_YAML__
               uri_param_names: []
               cookie_names: []
               run_on_preflight: false
+
+  # 8. media-gateway-webrtc: MediaMTX WebRTC WHEP/WHIP signaling (OOP-82)
+  # Authenticated by MediaMTX external HTTP webhook -> svc-pond-config (/internal/camera/auth).
+  # Rewrites relative Location headers so browser WHEP trickle-ICE PATCH and DELETE route via Kong.
+  - name: media-gateway-webrtc
+    url: http://media-gateway:8889
+    retries: 0
+    connect_timeout: 5000
+    read_timeout: 30000
+    write_timeout: 30000
+    routes:
+      - name: media-gateway-webrtc-route
+        protocols: [http, https]
+__KONG_API_HOSTS_YAML__
+        paths:
+          - ~/media/webrtc(?=/|$)
+        regex_priority: 200
+        strip_path: true
+        plugins:
+          - name: post-function
+            config:
+              header_filter:
+                - |
+                  local loc = kong.response.get_header("Location")
+                  if type(loc) == "string" and loc:sub(1, 1) == "/" and loc:sub(1, 2) ~= "//" and loc ~= "/media/webrtc" and loc:sub(1, 14) ~= "/media/webrtc/" then
+                    kong.response.set_header("Location", "/media/webrtc" .. loc)
+                  end
+
+  # 9. media-gateway-hls: MediaMTX Low-Latency HLS fallback (OOP-82)
+  # Authenticated by MediaMTX external HTTP webhook -> svc-pond-config (/internal/camera/auth).
+  # Route-level rate-limiting overrides global limit so 200ms LL-HLS part fetches (~600 req/min)
+  # do not trigger HTTP 429 or exhaust the client's REST API quota.
+  - name: media-gateway-hls
+    url: http://media-gateway:8888
+    retries: 0
+    connect_timeout: 5000
+    read_timeout: 30000
+    write_timeout: 30000
+    routes:
+      - name: media-gateway-hls-route
+        protocols: [http, https]
+__KONG_API_HOSTS_YAML__
+        paths:
+          - ~/media/hls(?=/|$)
+        regex_priority: 200
+        strip_path: true
+        plugins:
+          - name: rate-limiting
+            config:
+              minute: 1800
+              policy: local
+              limit_by: ip
+              hide_client_headers: false
+              fault_tolerant: true
 __KONG_WEB_SERVICE_YAML__

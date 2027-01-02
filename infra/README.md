@@ -1,12 +1,13 @@
 # Hạ tầng Docker Compose – AquaCare (`infra/`)
 
-Hạ tầng dùng chung cho toàn bộ 7 microservices và các buổi demo trong 8 tuần, gồm 3 thành phần cốt lõi:
+Hạ tầng dùng chung cho toàn bộ 7 microservices và các buổi demo trong 8 tuần, gồm 4 thành phần cốt lõi:
 
 | Service | Container | Image | Cổng mở ra host | Cổng nội bộ (`aquacare-net`) | Vai trò |
 |---------|-----------|-------|-----------------|------------------------------|---------|
-| `api-gateway` | `aquacare-api-gateway` | `kong:3.8` (DB-less) | `127.0.0.1:8000` (HTTP/WS local dev), `8443` (HTTPS/WSS mạng ngoài) | `8100` (status) | Cổng vào duy nhất cho Web SPA (REST `/api/v1/*`, WebSocket `/ws/v1/*`), tự sinh `X-Correlation-ID` |
+| `api-gateway` | `aquacare-api-gateway` | `kong:3.8` (DB-less) | `127.0.0.1:8000` (HTTP/WS local dev), `8443` (HTTPS/WSS mạng ngoài) | `8100` (status) | Cổng vào duy nhất cho Web SPA (REST `/api/v1/*`, WebSocket `/ws/v1/*`, Camera `/media/webrtc/*` & `/media/hls/*`), tự sinh `X-Correlation-ID` |
 | `event-bus` | `aquacare-event-bus` | `rabbitmq:3.13-management-alpine` | **Không mở** | `5672` (AMQP), `15672` (Management) | Trục sự kiện bất đồng bộ (`RABBITMQ_NODENAME=rabbit@event-bus`), tự tạo topic exchange `aquacare.events` trong `RABBITMQ_DEFAULT_VHOST` |
 | `mqtt-broker` | `aquacare-mqtt-broker` | `eclipse-mosquitto:2.0` (custom build có `openssl`) | `8883` (MQTT over TLS 1.2+) | `1883` (MQTT nội bộ) | Broker IoT cho bo mạch ESP32 và `svc-iot-device`, bắt buộc xác thực user/pass |
+| `media-gateway` | `aquacare-media-gateway` | `bluenviron/mediamtx:1.12.2-ffmpeg` | `127.0.0.1:8554` (RTSP local dev; ẩn trên VPS), `8189/udp`, `8189/tcp` (WebRTC ICE) | `8554` (RTSP), `8888` (LL-HLS), `8889` (WebRTC WHEP/WHIP), `127.0.0.1:9997` (healthcheck API) | Cổng truyền phát camera trực tiếp (WebRTC WHEP chính + LL-HLS dự phòng), xác thực qua webhook nội bộ `svc-pond-config` (`CAMERA_TOKEN_SECRET`, `MEDIA_PUBLISH_SECRET`) — xem [`infra/mediamtx/README.md`](mediamtx/README.md) |
 
 > **Ràng buộc bảo mật (SRS `CON-MICRO-002`, `NFR-SEC-003`):**
 > - Web chỉ đi qua Kong; cổng HTTP `8000` chỉ bind vào `127.0.0.1` phục vụ phát triển cục bộ (**yêu cầu Docker Engine 28+** để cô lập loopback trên mạng L2 theo [tài liệu Docker](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)). Mọi truy cập từ máy khác / mạng công cộng phải đi qua **HTTPS/WSS (`8443`)**. Nếu chạy trên máy demo dùng Docker cũ hơn 28.0 hoặc muốn tắt hẳn HTTP, hãy dùng Compose override để chỉ mở cổng `8443`.
@@ -70,6 +71,8 @@ docker compose --profile local-db ps
 | `/api/v1/ponds/{pondId}/feeding/*` | **Bắt buộc RS256 JWT** | `http://svc-feeding-vision:8084` | `svc-feeding-vision` |
 | `/api/v1/ai/*` | **Bắt buộc RS256 JWT** | `http://svc-ai-rag:8085` | `svc-ai-rag` |
 | `/api/v1/alerts/*` | **Bắt buộc RS256 JWT** | `http://svc-notification:8087` | `svc-notification` |
+| `/media/webrtc/*` | Xác thực qua **MediaMTX HTTP webhook** → `svc-pond-config:/internal/camera/auth` (HS256 camera token `CAMERA_TOKEN_SECRET` / relay `MEDIA_PUBLISH_SECRET`, không dùng Kong RS256 JWT) | `http://media-gateway:8889` (`strip_path: true` + rewrite `Location`) | `media-gateway` (WebRTC WHEP/WHIP) |
+| `/media/hls/*` | Xác thực qua **MediaMTX HTTP webhook** → `svc-pond-config:/internal/camera/auth` (HS256 camera token `CAMERA_TOKEN_SECRET`, không dùng Kong RS256 JWT) | `http://media-gateway:8888` (`strip_path: true`) | `media-gateway` (LL-HLS) |
 
 **Thiết lập cặp khóa RSA-2048 (PKCS#8) cho JWT (OOP-26 + OOP-27):**
 - Tạo cặp khóa ngoài Git (hoặc trong thư mục `./secrets/` với `*.pem` đã nằm trong `.gitignore`; tuyệt đối không commit `*.pem` / `*.key`) và phân quyền đọc đúng UID container (`svc-identity` và các microservice chạy bằng **UID `10001:10001`** `aquacare`; Kong chạy bằng UID `1000` chỉ đọc khóa công khai):

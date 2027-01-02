@@ -1,0 +1,81 @@
+###############################################
+# AquaCare MediaMTX Configuration (OOP-82)
+# Target image: bluenviron/mediamtx:1.12.2-ffmpeg
+###############################################
+
+# General
+logLevel: info
+logDestinations: [stdout]
+readTimeout: 10s
+writeTimeout: 10s
+writeQueueSize: 512
+
+# External HTTP Authentication (svc-pond-config internal webhook)
+# - Read/playback: short-lived HS256 camera token (query ?token=... or Authorization: Bearer)
+# - Publish: OOP-54 edge relay credentials (MEDIA_PUBLISH_USERNAME / MEDIA_PUBLISH_SECRET)
+# - Control API on loopback 127.0.0.1:9997 excluded solely for container healthcheck
+authMethod: http
+authHTTPAddress: http://svc-pond-config:8082/internal/camera/auth
+authHTTPExclude:
+  - action: api
+
+# Control API strictly bound to container loopback for Docker healthcheck
+api: yes
+apiAddress: 127.0.0.1:9997
+
+# Unused surfaces explicitly disabled
+metrics: no
+pprof: no
+playback: no
+rtmp: no
+srt: no
+
+# RTSP Ingest (internal aquacare-net / local dev loopback; ready for OOP-54 edge relay)
+rtsp: yes
+rtspAddress: :8554
+rtspTransports: [tcp, udp]
+
+# Low-Latency HLS Fallback (LL-HLS)
+# CORS is enforced strictly at Kong (api-gateway); leave hlsAllowOrigins empty to avoid duplicate headers.
+hls: yes
+hlsAddress: :8888
+hlsVariant: lowLatency
+hlsAlwaysRemux: no
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50M
+hlsAllowOrigins: []
+hlsTrustedProxies:
+  - "127.0.0.1/32"
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "192.168.0.0/16"
+
+# WebRTC Primary Transport (<= 2s glass-to-glass latency)
+# Signaling TLS terminates at Kong (:443 / :8443); media over :8189 uses DTLS-SRTP.
+# CORS is enforced strictly at Kong (api-gateway); leave webrtcAllowOrigins empty.
+# On VPS, MTX_WEBRTCADDITIONALHOSTS overrides webrtcAdditionalHosts with API_DOMAIN / public IP.
+webrtc: yes
+webrtcAddress: :8889
+webrtcEncryption: no
+webrtcAllowOrigins: []
+webrtcTrustedProxies:
+  - "127.0.0.1/32"
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "192.168.0.0/16"
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcIPsFromInterfaces: yes
+webrtcAdditionalHosts: []
+webrtcICEServers2:
+  - url: stun:stun.l.google.com:19302
+
+# Stream Paths: strictly pond-<UUID> (lowercase RFC 4122 UUID)
+# overridePublisher: yes ensures seamless reconnect if camera/relay loses power before TCP timeout.
+paths:
+  "~^pond-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$":
+    source: publisher
+    sourceOnDemand: no
+    overridePublisher: yes

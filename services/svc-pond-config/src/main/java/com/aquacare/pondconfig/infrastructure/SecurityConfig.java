@@ -3,6 +3,7 @@ package com.aquacare.pondconfig.infrastructure;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Clock;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +13,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.ResourceLoader;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -32,7 +34,7 @@ import org.springframework.util.StringUtils;
  */
 @Configuration
 @EnableWebSecurity
-@EnableConfigurationProperties(JwtProperties.class)
+@EnableConfigurationProperties({JwtProperties.class, CameraProperties.class})
 public class SecurityConfig {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SecurityConfig.class);
@@ -51,6 +53,8 @@ public class SecurityConfig {
                 auth.requestMatchers("/health", "/health/**")
                     .permitAll()
                     .requestMatchers("/error")
+                    .permitAll()
+                    .requestMatchers(HttpMethod.POST, "/internal/camera/auth")
                     .permitAll()
                     .requestMatchers("/api/v1/ponds", "/api/v1/ponds/**")
                     .hasRole("CUSTOMER")
@@ -72,6 +76,12 @@ public class SecurityConfig {
                     .accessDeniedHandler(
                         (request, response, ex) -> errorWriter.writeForbidden(request, response)))
         .build();
+  }
+
+  @Bean
+  @ConditionalOnMissingBean(Clock.class)
+  Clock systemClock() {
+    return Clock.systemUTC();
   }
 
   @Bean

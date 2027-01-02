@@ -627,11 +627,13 @@ EOF
   ORIG_CFG_SHA["api-gateway"]="$(compute_files_sha256 "$REPO_ROOT" infra/kong/docker-entrypoint.sh infra/kong/kong.yml.template)"
   ORIG_CFG_SHA["event-bus"]="$(compute_files_sha256 "$REPO_ROOT" infra/rabbitmq/docker-entrypoint.sh infra/rabbitmq/rabbitmq.conf infra/rabbitmq/definitions.json)"
   ORIG_CFG_SHA["mqtt-broker"]="$(compute_files_sha256 "$REPO_ROOT" infra/mosquitto/mosquitto.conf infra/mosquitto/healthcheck.sh)"
+  ORIG_CFG_SHA["media-gateway"]="$(compute_files_sha256 "$REPO_ROOT" infra/mediamtx/mediamtx.yml)"
 
   TARGET_CFG_SHA["acme-http"]="$(compute_files_sha256 "$STAGE_DIR" deploy/vps/nginx/acme-http.conf.template)"
   TARGET_CFG_SHA["api-gateway"]="$(compute_files_sha256 "$STAGE_DIR" infra/kong/docker-entrypoint.sh infra/kong/kong.yml.template)"
   TARGET_CFG_SHA["event-bus"]="$(compute_files_sha256 "$STAGE_DIR" infra/rabbitmq/docker-entrypoint.sh infra/rabbitmq/rabbitmq.conf infra/rabbitmq/definitions.json)"
   TARGET_CFG_SHA["mqtt-broker"]="$(compute_files_sha256 "$STAGE_DIR" infra/mosquitto/mosquitto.conf infra/mosquitto/healthcheck.sh)"
+  TARGET_CFG_SHA["media-gateway"]="$(compute_files_sha256 "$STAGE_DIR" infra/mediamtx/mediamtx.yml)"
 
   echo "Revision đồng bộ (config + SQL + image): ${TARGET_COMMIT:0:7} (full: ${TARGET_COMMIT}, tag: ${IMAGE_TAG_VAL})"
 
@@ -744,11 +746,12 @@ EOF
     ["api-gateway"]="aquacare-api-gateway"
     ["event-bus"]="aquacare-event-bus"
     ["mqtt-broker"]="aquacare-mqtt-broker"
+    ["media-gateway"]="aquacare-media-gateway"
   )
   local -A PRE_UP_CONTAINER_ID=()
   local -A PRE_UP_CONFIG_LABEL=()
   local cfg_svc cfg_cname pre_label
-  for cfg_svc in acme-http api-gateway event-bus mqtt-broker; do
+  for cfg_svc in acme-http api-gateway event-bus mqtt-broker media-gateway; do
     cfg_cname="${CONFIG_MOUNTED_CONTAINERS[$cfg_svc]}"
     PRE_UP_CONTAINER_ID["$cfg_svc"]="$(docker inspect -f '{{.Id}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
     pre_label="$(docker inspect -f '{{if and .Config .Config.Labels}}{{index .Config.Labels "aquacare.config.sha256"}}{{end}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
@@ -759,12 +762,12 @@ EOF
   STACK_TOUCHED=1
   run_compose_in "$REPO_ROOT" up -d --no-build --remove-orphans
 
-  # Với các container có gắn script/template ngoài (Kong, ACME Nginx, RabbitMQ, Mosquitto):
+  # Với các container có gắn script/template ngoài (Kong, ACME Nginx, RabbitMQ, Mosquitto, MediaMTX):
   # nhãn `aquacare.config.sha256` đã làm đổi Compose config-hash trên các bản mới;
   # nhánh dự phòng dưới đây đảm bảo kể cả khi nâng cấp/rollback qua commit cũ chưa có nhãn này,
   # container vẫn được tạo lại nếu nội dung script/template thực sự đã thay đổi.
   local post_id post_label need_recreate
-  for cfg_svc in acme-http api-gateway event-bus mqtt-broker; do
+  for cfg_svc in acme-http api-gateway event-bus mqtt-broker media-gateway; do
     cfg_cname="${CONFIG_MOUNTED_CONTAINERS[$cfg_svc]}"
     [ -n "${PRE_UP_CONTAINER_ID[$cfg_svc]}" ] || continue
     post_id="$(docker inspect -f '{{.Id}}' "$cfg_cname" 2>/dev/null | tr -d '\r' || true)"
@@ -792,6 +795,7 @@ EOF
     aquacare-web
     aquacare-event-bus
     aquacare-mqtt-broker
+    aquacare-media-gateway
     aquacare-svc-identity
     aquacare-svc-pond-config
     aquacare-svc-iot-device
@@ -834,6 +838,10 @@ EOF
     fi
     if grep -Eiq '^JWT_ALLOW_EPHEMERAL_KEY=true$' <<< "$env_dump"; then
       echo "ERROR: JWT_ALLOW_EPHEMERAL_KEY vẫn đang bật trong container runtime ${svc}!" >&2
+      exit 1
+    fi
+    if grep -Eiq '^CAMERA_TOKEN_ALLOW_EPHEMERAL=true$' <<< "$env_dump"; then
+      echo "ERROR: CAMERA_TOKEN_ALLOW_EPHEMERAL vẫn đang bật trong container runtime ${svc}!" >&2
       exit 1
     fi
     if grep -Eiq '^SEED_USERS_ENABLED=true$' <<< "$env_dump"; then

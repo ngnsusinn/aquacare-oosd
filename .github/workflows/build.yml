@@ -386,12 +386,18 @@ jobs:
           JWT_ISSUER=aquacare-identity
           JWT_ALLOW_EPHEMERAL_KEY=false
           SEED_USERS_ENABLED=false
+          CAMERA_TOKEN_SECRET=CiStrongCameraTokenSecretKey1234567890
+          CAMERA_TOKEN_TTL_SECONDS=300
+          CAMERA_TOKEN_ALLOW_EPHEMERAL=false
+          MEDIA_PUBLISH_USERNAME=aquacare-relay
+          MEDIA_PUBLISH_SECRET=CiStrongMediaPublishSecret123456
           EOF
           bash deploy/vps/scripts/validate-env.sh --env-file /tmp/ci-vps.env --skip-file-checks
           RENDERED_COMPOSE="$(docker compose --env-file /tmp/ci-vps.env -f docker-compose.yml -f docker-compose.vps.yml --profile local-db config)"
           printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "443"'
           printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "8883"'
           printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "80"'
+          printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'published: "8189"'
           printf '%s\n' "$RENDERED_COMPOSE" | grep -q '/etc/aquacare/certs/mosquitto'
           printf '%s\n' "$RENDERED_COMPOSE" | grep -q 'aquacare-postgres:'
           if printf '%s\n' "$RENDERED_COMPOSE" | grep -q '/docker-entrypoint-initdb.d'; then
