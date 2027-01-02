@@ -175,7 +175,7 @@ export async function describe(error: unknown, action: Action) {
   return 'Không thể thực hiện yêu cầu. Vui lòng thử lại.';
 }
 
-async function authorized<T>(run: (token: string) => Promise<T>): Promise<T> {
+export async function authorized<T>(run: (token: string) => Promise<T>): Promise<T> {
   const original = pair;
   const version = generation;
   if (!original) throw new InvalidData(expired);
