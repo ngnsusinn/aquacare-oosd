@@ -77,48 +77,62 @@ public class AlertRepository {
         toUtc(receivedAt));
   }
 
-  public List<UUID> findReadyPendingEventIds(UUID pondId, int limit) {
+  public List<UUID> findReadyPendingPondIds(UUID pondId, int limit) {
     if (pondId != null) {
       return jdbc.query(
-          "SELECT p.event_id FROM notification_schema.pending_alert_events p "
+          "SELECT DISTINCT p.pond_id FROM notification_schema.pending_alert_events p "
               + "JOIN notification_schema.pond_notification_projection proj "
               + "ON proj.pond_id = p.pond_id "
               + "WHERE p.pond_id = ? "
-              + "ORDER BY p.event_occurred_at ASC, p.received_at ASC, p.event_id ASC "
+              + "ORDER BY p.pond_id ASC "
               + "LIMIT ?",
-          (rs, rowNum) -> rs.getObject("event_id", UUID.class),
+          (rs, rowNum) -> rs.getObject("pond_id", UUID.class),
           pondId,
           limit);
     }
     return jdbc.query(
-        "SELECT p.event_id FROM notification_schema.pending_alert_events p "
+        "SELECT DISTINCT p.pond_id FROM notification_schema.pending_alert_events p "
             + "JOIN notification_schema.pond_notification_projection proj "
             + "ON proj.pond_id = p.pond_id "
-            + "ORDER BY p.event_occurred_at ASC, p.received_at ASC, p.event_id ASC "
+            + "ORDER BY p.pond_id ASC "
             + "LIMIT ?",
-        (rs, rowNum) -> rs.getObject("event_id", UUID.class),
+        (rs, rowNum) -> rs.getObject("pond_id", UUID.class),
         limit);
   }
 
-  public Optional<PendingAlertRow> lockPendingEvent(UUID eventId) {
+  public boolean tryLockPondReplay(UUID pondId) {
+    Boolean locked =
+        jdbc.queryForObject(
+            "SELECT pg_try_advisory_xact_lock("
+                + "hashtextextended('pending_alert_replay:' || ?, 0))",
+            Boolean.class,
+            pondId.toString());
+    return Boolean.TRUE.equals(locked);
+  }
+
+  public List<PendingAlertRow> findPendingEventsForPond(UUID pondId, int limit) {
     return jdbc.query(
-            "SELECT event_id, pond_id, event_type, routing_key, payload::text AS payload, "
-                + "correlation_id, event_occurred_at, received_at "
-                + "FROM notification_schema.pending_alert_events "
-                + "WHERE event_id = ? FOR UPDATE SKIP LOCKED",
-            (rs, rowNum) ->
-                new PendingAlertRow(
-                    rs.getObject("event_id", UUID.class),
-                    rs.getObject("pond_id", UUID.class),
-                    rs.getString("event_type"),
-                    rs.getString("routing_key"),
-                    rs.getString("payload"),
-                    rs.getString("correlation_id"),
-                    toInstant(rs.getObject("event_occurred_at", OffsetDateTime.class)),
-                    toInstant(rs.getObject("received_at", OffsetDateTime.class))),
-            eventId)
-        .stream()
-        .findFirst();
+        "SELECT p.event_id, p.pond_id, p.event_type, p.routing_key, p.payload::text AS payload, "
+            + "p.correlation_id, p.event_occurred_at, p.received_at "
+            + "FROM notification_schema.pending_alert_events p "
+            + "JOIN notification_schema.pond_notification_projection proj "
+            + "ON proj.pond_id = p.pond_id "
+            + "WHERE p.pond_id = ? "
+            + "ORDER BY p.event_occurred_at ASC, p.received_at ASC, p.event_id ASC "
+            + "LIMIT ? "
+            + "FOR UPDATE OF p",
+        (rs, rowNum) ->
+            new PendingAlertRow(
+                rs.getObject("event_id", UUID.class),
+                rs.getObject("pond_id", UUID.class),
+                rs.getString("event_type"),
+                rs.getString("routing_key"),
+                rs.getString("payload"),
+                rs.getString("correlation_id"),
+                toInstant(rs.getObject("event_occurred_at", OffsetDateTime.class)),
+                toInstant(rs.getObject("received_at", OffsetDateTime.class))),
+        pondId,
+        limit);
   }
 
   public void deletePendingEvent(UUID eventId) {

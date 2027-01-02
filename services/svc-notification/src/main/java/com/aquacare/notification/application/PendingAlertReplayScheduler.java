@@ -9,7 +9,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class PendingAlertReplayScheduler {
 
   private static final Logger LOG = LoggerFactory.getLogger(PendingAlertReplayScheduler.class);
+  private static final int MAX_BATCHES_PER_POND = 20;
 
   private final AlertRepository alertRepository;
   private final AlertConsumerService alertConsumerService;
@@ -61,18 +61,40 @@ public class PendingAlertReplayScheduler {
     if (!config.enabled()) {
       return;
     }
-    List<UUID> readyIds = alertRepository.findReadyPendingEventIds(pondId, config.batchSize());
-    for (UUID eventId : readyIds) {
-      transactionTemplate.executeWithoutResult(status -> replayOne(eventId));
+    List<UUID> pondIds = alertRepository.findReadyPendingPondIds(pondId, config.batchSize());
+    for (UUID readyPondId : pondIds) {
+      try {
+        replayPondSequentially(readyPondId);
+      } catch (RuntimeException ex) {
+        LOG.warn(
+            "Lỗi xử lý lại sự kiện chờ cho pondId={}: {}", readyPondId, ex.getMessage());
+      }
     }
   }
 
-  private void replayOne(UUID eventId) {
-    Optional<AlertRepository.PendingAlertRow> maybeRow = alertRepository.lockPendingEvent(eventId);
-    if (maybeRow.isEmpty()) {
-      return;
-    }
-    AlertRepository.PendingAlertRow row = maybeRow.get();
+  private void replayPondSequentially(UUID pondId) {
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          // Serialize replay per pond_id across threads/instances so concurrent triggers never
+          // skip an older event and process a newer one first (r5122816266).
+          if (!alertRepository.tryLockPondReplay(pondId)) {
+            return;
+          }
+          for (int batch = 0; batch < MAX_BATCHES_PER_POND; batch++) {
+            List<AlertRepository.PendingAlertRow> rows =
+                alertRepository.findPendingEventsForPond(pondId, config.batchSize());
+            if (rows.isEmpty()) {
+              break;
+            }
+            for (AlertRepository.PendingAlertRow row : rows) {
+              replayOneRow(row);
+            }
+          }
+        });
+  }
+
+  private void replayOneRow(AlertRepository.PendingAlertRow row) {
+    UUID eventId = row.eventId();
     try {
       JsonNode root = objectMapper.readTree(row.payload());
       switch (row.eventType()) {
