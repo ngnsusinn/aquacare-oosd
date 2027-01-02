@@ -154,7 +154,7 @@ export default function Tile({ card, live, mac, sensors, configure, scheduleRela
     {head}
     {card.w > 1 && value != null && <Waterline level={key === 'LEVEL'}/>}
     {value != null ? <strong><span className="db-number">{value.toFixed(digits)}</span> <span className="db-unit">{unit}</span></strong>
-      : <b>{fault ? 'Lỗi đầu dò' : !mac || live.online === false ? status : states[live.connection]}</b>}
+      : <b>{fault ? 'Lỗi đầu dò' : !mac || live.online === false ? status : live.connection === 'lost' ? states.stale : states[live.connection]}</b>}
     {range && !fault && (card.h > 1 || (card.w > 1 && value != null)) &&
       <div className={'db-range' + (card.h === 1 ? ' db-wide-range' : '')}>
         Ngưỡng <span>{range.min} – {range.max} {unit}</span>

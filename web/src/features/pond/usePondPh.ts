@@ -72,7 +72,7 @@ function useStream<T>(pondId: string, token: string | undefined, mac: string | u
   return useSyncExternalStore(subscribe, () => select(streams.get(JSON.stringify([pondId, mac]))?.value ?? initial));
 }
 export function useDeviceStatus(pondId: string, mac?: string) {
-  return useStream(pondId, undefined, mac, s => s.online);
+  return useStream(pondId, undefined, mac, s => s.connection === 'lost' ? 'lost' : s.online);
 }
 export function usePondLive(pondId: string, token: string | undefined, mac?: string) {
   return useStream(pondId, mock ? token : undefined, mac, s => s);
@@ -91,6 +91,7 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
   let retry: number;
   let delay = 500;
   let disposed = false;
+  let offline = !navigator.onLine;
   const controls = controller(pondId, mac ?? '',
     value => setState(previous => {
       const samples = { ...previous.samples };
@@ -112,8 +113,10 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
     expiry.clear();
   }
 
-  function detach() {
-    clearTimers();
+  function detach(keepExpiry = false) {
+    // Browser network loss does not change the age of the last samples.
+    if (keepExpiry) window.clearTimeout(watchdog);
+    else clearTimers();
     if (!socket) return;
     socket.onopen = socket.onclose = socket.onerror = socket.onmessage = null;
     socket.close();
@@ -124,6 +127,7 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
     detach();
     if (disposed) return;
     if (code === 1007 || (code && [1008, 4401, 4403].includes(code))) {
+      disposed = true;
       controls.close();
       setState({ ...initial, connection: code === 1007 ? 'badPond' : 'denied' });
       return;
@@ -144,8 +148,25 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
     }, SAMPLE_TIMEOUT_MS);
   }
 
-  function connect() {
+  function onOffline() {
     if (disposed) return;
+    offline = true;
+    window.clearTimeout(retry);
+    detach(true);
+    controls.disconnect();
+    setState(previous => ({ ...previous, connection: 'lost', online: undefined }));
+  }
+
+  function onOnline() {
+    if (disposed || !offline) return;
+    offline = false;
+    delay = 500;
+    clearTimers();
+    connect();
+  }
+
+  function connect() {
+    if (disposed || offline || socket) return;
     try {
       socket = new WebSocket(url);
     } catch {
@@ -225,9 +246,14 @@ function connectPond(pondId: string, token: string | undefined, mac: string | un
   }
 
   // StrictMode mounts twice in development. Only open a socket for a retained effect.
-  retry = window.setTimeout(connect, 0);
+  window.addEventListener('offline', onOffline);
+  window.addEventListener('online', onOnline);
+  if (offline) onOffline();
+  else retry = window.setTimeout(connect, 0);
   return () => {
     disposed = true;
+    window.removeEventListener('offline', onOffline);
+    window.removeEventListener('online', onOnline);
     controls.close();
     window.clearTimeout(retry);
     detach();
