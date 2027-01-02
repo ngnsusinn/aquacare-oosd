@@ -289,16 +289,16 @@
 .db-configure:hover,.db-configure:focus-visible{background:var(--navy);color:white}
 .db-featured .db-configure{margin-left:4px}
 .db-featured:has(.db-configure) .db-sensor-head{padding-right:94px}
-.db-switch button{width:60px;max-width:100%;min-height:44px;padding:0;background:transparent;
+.db-switch button[role=switch]{width:60px;max-width:100%;min-height:44px;padding:0;background:transparent;
   color:var(--navy);border:none;position:relative;border-radius:22px;display:grid;align-items:center}
-.db-switch button::before,.db-switch button span{content:"";display:block;grid-area:1/1}
-.db-switch button::before{height:30px;border:2px solid;border-radius:20px;background:white}
-.db-switch button span{background:var(--navy);width:22px;height:22px;border-radius:50%;margin:0 6px;z-index:1}
-.db-switch button[aria-checked=true]::before{background:var(--navy)}
-.db-switch button[aria-checked=true] span{background:white;justify-self:end}
-.db-switch button:disabled::before{border-style:dashed}
-.db-switch button[data-unknown=true] span{justify-self:center;background:none;border:2px solid}
-.db-switch button[aria-busy=true]{cursor:progress}
+.db-switch button[role=switch]::before,.db-switch button[role=switch] span{content:"";display:block;grid-area:1/1}
+.db-switch button[role=switch]::before{height:30px;border:2px solid;border-radius:20px;background:white}
+.db-switch button[role=switch] span{background:var(--navy);width:22px;height:22px;border-radius:50%;margin:0 6px;z-index:1}
+.db-switch button[role=switch][aria-checked=true]::before{background:var(--navy)}
+.db-switch button[role=switch][aria-checked=true] span{background:white;justify-self:end}
+.db-switch button[role=switch]:disabled::before{border-style:dashed}
+.db-switch button[role=switch][data-unknown=true] span{justify-self:center;background:none;border:2px solid}
+.db-switch button[role=switch][aria-busy=true]{cursor:progress}
 .db-switch small,.db-sensor-head button{font-weight:600}
 body:has(.db-dialog[open]){overflow:hidden}
 .db-dialog{margin:auto;width:min(460px,calc(100% - 24px));max-height:90dvh;overflow:auto;
@@ -312,10 +312,26 @@ body:has(.db-dialog[open]){overflow:hidden}
 .db-option p{margin:6px 0 0}
 .db-dialog [role=alert]{font-weight:700}
 .db-dialog button:focus-visible,.db-tile button:focus-visible{outline:3px double var(--navy);outline-offset:3px}
+.db-switch .db-sched-btn{width:auto;min-width:52px;height:34px;padding:0 12px;border-radius:999px;font-size:13px;letter-spacing:0}
+.db-sched-dialog{width:min(580px,calc(100% - 24px))}
+.db-sched-list{margin-top:14px;display:grid;gap:10px}
+.db-sched-list ul{display:grid;gap:8px}
+.db-sched-list li{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;border:1px solid var(--navy);border-radius:14px}
+.db-sched-list li small{display:block;font-size:13px;margin-top:2px}
+.db-sched-list li .btn{min-height:36px;padding:6px 14px;font-size:13px;border:1px solid var(--navy)}
+.db-sched-empty{margin:4px 0;font-style:italic}
+.db-sched-form{margin-top:18px;padding-top:16px;border-top:1px dashed var(--navy);display:grid;gap:12px}
+.db-sched-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.db-sched-days{display:flex;gap:6px;flex-wrap:wrap}
+.db-sched-days button{min-height:36px;padding:6px 12px;border:1px solid var(--navy);border-radius:999px;background:white;color:var(--navy);font-weight:600;font-size:13px}
+.db-sched-days button[aria-pressed=true]{background:var(--navy);color:white}
+.db-sched-dialog .btn{border:1px solid var(--navy)}
+@media (max-width:480px){.db-sched-fields{grid-template-columns:minmax(0,1fr)}}
 @container (max-width:260px){
   .db-sensor-head{justify-content:space-between}
   .db-featured:has(.db-configure) .db-sensor-head{padding-right:0;padding-top:28px}
-  .db-sensor-head .db-configure{width:36px;height:36px}
+  .db-sensor-head .db-configure:not(.db-sched-btn){width:36px;height:36px}
+  .db-sensor-head .db-sched-btn{width:auto;padding:0 10px;height:32px}
 }
 @container (max-width:172px){
   .db-sensor-head:has(.db-configure) h4 svg{display:none}

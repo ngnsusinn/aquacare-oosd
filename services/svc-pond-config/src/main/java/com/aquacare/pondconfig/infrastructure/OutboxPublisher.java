@@ -1,12 +1,15 @@
 package com.aquacare.pondconfig.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
+import com.aquacare.pondconfig.domain.RelayCode;
+import com.aquacare.pondconfig.domain.RelaySchedule;
 import com.aquacare.pondconfig.domain.SensorChannel;
 import com.aquacare.pondconfig.domain.ThresholdRule;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -26,10 +29,12 @@ public class OutboxPublisher {
   public static final String ROUTING_MAC_BOUND = "pond.mac.bound";
   public static final String ROUTING_MAC_UNBOUND = "pond.mac.unbound";
   public static final String ROUTING_THRESHOLD_UPDATED = "pond.threshold.updated";
+  public static final String ROUTING_RELAY_SCHEDULE_CHANGED = "pond.relay-schedule.changed";
   public static final String ROUTING_AUDIT_SENSITIVE_ACTION = "audit.sensitive-action.performed";
   public static final String EVENT_MAC_BOUND = "MacBound";
   public static final String EVENT_MAC_UNBOUND = "MacUnbound";
   public static final String EVENT_THRESHOLD_UPDATED = "ThresholdUpdated";
+  public static final String EVENT_RELAY_SCHEDULE_CHANGED = "RelayScheduleChanged";
   public static final String EVENT_SENSITIVE_ACTION = "SensitiveActionPerformed";
   public static final String AUDIT_ACTION_MAC_BOUND = "MAC_BOUND";
   public static final String AUDIT_ACTION_MAC_UNBOUND = "MAC_UNBOUND";
@@ -305,6 +310,58 @@ public class OutboxPublisher {
         pondId,
         EVENT_THRESHOLD_UPDATED,
         ROUTING_THRESHOLD_UPDATED,
+        correlation,
+        serializeJson(payload),
+        enqueueAt);
+  }
+
+  /**
+   * Appends {@code RelayScheduleChanged} matching contracts/asyncapi.yaml inside the active TX and
+   * triggers outbox relay after commit (OOP-87, FR-DEV-001).
+   */
+  public void appendRelayScheduleChanged(
+      UUID pondId,
+      String deviceMac,
+      RelayCode relay,
+      List<RelaySchedule> schedules,
+      Instant now) {
+    appendRelayScheduleSnapshot(pondId, deviceMac, relay, schedules, now, now);
+    LOGGER.info(
+        "Relay schedule changed: pondId={} deviceMac={} relay={} count={}",
+        pondId,
+        deviceMac,
+        relay,
+        schedules == null ? 0 : schedules.size());
+    scheduleRelayAfterCommit();
+  }
+
+  /**
+   * Appends a {@code RelayScheduleChanged} snapshot without triggering relay immediately; caller
+   * must ensure {@link #triggerRelayAfterCommit()} is invoked in the same transaction.
+   */
+  public void appendRelayScheduleSnapshot(
+      UUID pondId,
+      String deviceMac,
+      RelayCode relay,
+      List<RelaySchedule> schedules,
+      Instant occurredAt,
+      Instant enqueueAt) {
+    String correlation = resolveCorrelationId();
+    UUID eventId = UUID.randomUUID();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("eventId", eventId.toString());
+    payload.put("eventType", EVENT_RELAY_SCHEDULE_CHANGED);
+    payload.put("occurredAt", occurredAt.toString());
+    payload.put("correlationId", correlation);
+    payload.put("pondId", pondId.toString());
+    payload.put("deviceMac", deviceMac);
+    payload.put("relay", relay.name());
+    payload.put("schedules", schedules == null ? List.of() : schedules);
+    saveOutboxRecord(
+        eventId,
+        pondId,
+        EVENT_RELAY_SCHEDULE_CHANGED,
+        ROUTING_RELAY_SCHEDULE_CHANGED,
         correlation,
         serializeJson(payload),
         enqueueAt);
