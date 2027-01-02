@@ -2,6 +2,7 @@
 /* eslint-disable */
 export * from './Alert';
 export * from './CameraSession';
+export * from './DeviceFirmwareInfo';
 export * from './FeedingProfile';
 export * from './FeedingProfileFeederTimersInner';
 export * from './FeedingProfileScheduleWindowsInner';
@@ -14,6 +15,7 @@ export * from './ModelError';
 export * from './NotifyChannel';
 export * from './Order';
 export * from './OtaJob';
+export * from './OtaJobStatus';
 export * from './PatchPondsSensorsRequest';
 export * from './Pond';
 export * from './PondCreate';

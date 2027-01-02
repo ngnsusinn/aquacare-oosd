@@ -9,6 +9,7 @@ apis/index.ts
 index.ts
 models/Alert.ts
 models/CameraSession.ts
+models/DeviceFirmwareInfo.ts
 models/FeedingProfile.ts
 models/FeedingProfileFeederTimersInner.ts
 models/FeedingProfileScheduleWindowsInner.ts
@@ -21,6 +22,7 @@ models/ModelError.ts
 models/NotifyChannel.ts
 models/Order.ts
 models/OtaJob.ts
+models/OtaJobStatus.ts
 models/PatchPondsSensorsRequest.ts
 models/Pond.ts
 models/PondCreate.ts
