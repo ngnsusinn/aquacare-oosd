@@ -12,7 +12,7 @@ void ConfigStore::setDefaults(DeviceConfig& cfg) {
   cfg.mqttUser = "";
   cfg.mqttPass = "";
   cfg.tlsMode = TlsMode::VerifyCA;
-  cfg.caCertPem = "";
+
   cfg.dataMode = DataMode::Uart;
   cfg.telemetryIntervalSec = DEFAULT_TELEMETRY_INTERVAL_SEC;
   cfg.heartbeatIntervalSec = DEFAULT_HEARTBEAT_INTERVAL_SEC;
@@ -41,12 +41,6 @@ void ConfigStore::load(DeviceConfig& cfg) {
   cfg.mqttPort = prefs.getUShort("mqtt_port", cfg.mqttPort);
   cfg.mqttUser = prefs.getString("mqtt_user", cfg.mqttUser);
   cfg.mqttPass = prefs.getString("mqtt_pass", cfg.mqttPass);
-
-  uint8_t tlsRaw = prefs.getUChar("tls_mode", static_cast<uint8_t>(cfg.tlsMode));
-  if (tlsRaw <= static_cast<uint8_t>(TlsMode::VerifyCA)) {
-    cfg.tlsMode = static_cast<TlsMode>(tlsRaw);
-  }
-  cfg.caCertPem = prefs.getString("ca_pem", "");
 
   uint8_t modeRaw = prefs.getUChar("data_mode", static_cast<uint8_t>(cfg.dataMode));
   if (modeRaw <= static_cast<uint8_t>(DataMode::Sim)) {
@@ -109,14 +103,10 @@ bool ConfigStore::save(const DeviceConfig& cfg) {
   if (hbSec > MAX_HEARTBEAT_INTERVAL_SEC) hbSec = MAX_HEARTBEAT_INTERVAL_SEC;
 
   bool ok = true;
-  ok &= putStringReliable(prefs, "wifi_ssid", cfg.wifiSsid);
-  ok &= putStringReliable(prefs, "wifi_pass", cfg.wifiPass);
   ok &= putStringReliable(prefs, "mqtt_host", cfg.mqttHost);
   ok &= putUShortReliable(prefs, "mqtt_port", cfg.mqttPort);
   ok &= putStringReliable(prefs, "mqtt_user", cfg.mqttUser);
   ok &= putStringReliable(prefs, "mqtt_pass", cfg.mqttPass);
-  ok &= putUCharReliable(prefs, "tls_mode", static_cast<uint8_t>(cfg.tlsMode));
-  ok &= putStringReliable(prefs, "ca_pem", cfg.caCertPem);
   ok &= putUCharReliable(prefs, "data_mode", static_cast<uint8_t>(cfg.dataMode));
   ok &= putUShortReliable(prefs, "tel_sec", telSec);
   ok &= putUShortReliable(prefs, "hb_sec", hbSec);
@@ -124,20 +114,22 @@ bool ConfigStore::save(const DeviceConfig& cfg) {
 
   // Verify critical mode fields persisted cleanly in NVS
   ok &= (prefs.getUChar("data_mode", 0xFF) == static_cast<uint8_t>(cfg.dataMode));
-  ok &= (prefs.getUChar("tls_mode", 0xFF) == static_cast<uint8_t>(cfg.tlsMode));
-
   prefs.end();
   return ok;
 }
 
-bool ConfigStore::reset() {
+bool ConfigStore::saveWifi(const String& ssid, const String& pass) {
   Preferences prefs;
-  if (!prefs.begin(kNamespace, false)) {
-    return false;
-  }
-  bool ok = prefs.clear();
-  prefs.end();
-  return ok;
+  if (!prefs.begin(kNamespace, false)) return false;
+  // Remove the old network before changing its password.
+  if (prefs.isKey("wifi_ssid") && !prefs.remove("wifi_ssid")) return false;
+  if (prefs.isKey("wifi_pass") && !prefs.remove("wifi_pass")) return false;
+  return (pass.isEmpty() || prefs.putString("wifi_pass", pass) == pass.length()) &&
+         (ssid.isEmpty() || prefs.putString("wifi_ssid", ssid) == ssid.length());
+}
+
+bool ConfigStore::resetWifi() {
+  return saveWifi("", "");
 }
 
 uint64_t ConfigStore::loadSeq() {
@@ -171,7 +163,8 @@ String ConfigStore::loadOrCreatePortalPass() {
       pass += kAlphabet[esp_random() % (sizeof(kAlphabet) - 1)];
     }
     if (!opened || prefs.putString("portal_pass", pass) != pass.length()) {
-      Serial.println(F("[CFG] Không lưu được mật khẩu trang cài đặt, lần khởi động sau sẽ đổi."));
+      Serial.println(F("[CFG] Cannot persist setup password"));
+      return "";
     }
   }
   if (opened) prefs.end();

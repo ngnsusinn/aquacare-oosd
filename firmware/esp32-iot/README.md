@@ -34,39 +34,34 @@ MAC MQTT dùng 12 ký tự hex viết hoa không dấu `:` (ví dụ `441BF6FDCA
 
 ## 3. Cấu hình động (lưu NVS, không hardcode mật khẩu)
 
-### Kênh 1: Giao diện Web AquaCare (IP LAN & SoftAP Captive Portal)
-- Giao diện cấu hình nhúng 100% offline đồng bộ hệ thống thiết kế AquaCare (`portal_web.cpp`), phục vụ đồng thời trên cả hai đường truy cập:
-  - **Qua mạng LAN (`http://<IP>/`)**: tự động sẵn sàng ngay khi ESP32-S3 kết nối WiFi STA (xem IP trên Serial log hoặc router), hoạt động bình thường kể cả khi SoftAP đang tắt. Phải đăng nhập: tên `admin`, mật khẩu trang cài đặt của bo.
-  - **Qua SoftAP Captive Portal (`http://192.168.4.1/`)**: tự động phát mạng WiFi WPA2 `AquaCare-Setup-<4 ký tự cuối MAC>` (ví dụ `AquaCare-Setup-CA24`) khi chưa có WiFi SSID trong NVS, khi WiFi STA mất kết nối quá 30 giây (cơ chế fallback tránh bị khóa ngoài), khi giữ nút `GPIO0` (`BOOT`) lúc khởi động hoặc giữ ≥ 3 giây, hoặc khi chạy `ap on` qua Serial CLI. Khi đã có WiFi và 3 phút không ai dùng trang cài đặt, SoftAP tự đóng.
-  - **Mật khẩu trang cài đặt**: 10 ký tự ngẫu nhiên, mỗi bo một mật khẩu, sinh một lần ở lần chạy đầu và giữ nguyên khi reset cấu hình. Xem trên Serial khi SoftAP bật hoặc bằng lệnh `status`. Dùng chung cho WiFi SoftAP và đăng nhập qua LAN.
-- Các tham số và tính năng trên giao diện web:
-  - Cấu hình WiFi SSID/Password (để trống mật khẩu để giữ nguyên giá trị đã lưu; có ô chọn xóa mật khẩu cho mạng mở), MQTT Host (mặc định `192.168.58.26`), Port (`8883` TLS / `1883` non-TLS), Username (để trống = MAC của bo, ví dụ `441BF6FDCA24`; không dùng tài khoản của service vì ACL sẽ chặn), Password, chế độ TLS (`ca` mặc định, kiểm chứng chỉ của broker; `insecure` chỉ để chẩn đoán; `off` cho cổng 1883), chu kỳ Telemetry (`1–3600s`) và Heartbeat (`15–30s`).
-  - **Chọn chế độ dữ liệu (`uart` / `sim`) với nút chọn nhanh**: ngoài ô `<select name="data_mode">`, giao diện có sẵn hai nút chọn nhanh `uart · STM32` và `sim · Test E2E` đồng bộ trực tiếp với form để thao tác tin cậy trên cửa sổ Captive Portal của iOS/di động (form vẫn hoạt động đầy đủ kể cả khi tắt JavaScript).
-  - Ghi NVS bền vững có cơ chế ghi lại và kiểm chứng đọc lại (`config_store.cpp`), kèm trì hoãn tái cấu hình mạng/khởi động lại `350 ms` để phản hồi HTTP `POST /save`, `POST /reboot`, `POST /reset` trả về trọn vẹn không bị cắt kết nối.
-  - Cung cấp endpoint chẩn đoán JSON `GET /api/status` (header `Cache-Control: no-store`, không trả mật khẩu WiFi/MQTT).
+### Xuất xưởng qua USB (Serial 115200)
 
-### Kênh 2: Serial CLI (UART0/CH343 hoặc USB CDC, 115200 baud)
-```text
-help
-status
-set wifi "<SSID>" "<PASSWORD>"
-set mqtt 192.168.58.26 8883 441BF6FDCA24 "<MQTT_PASSWORD>"
-set tls ca
-set mode sim
-set interval 5 20
-ap on
-ap off
-sim-once
-uart-tx {"cmd":"RELAY","commandId":"test-1","relay":"PUMP","on":true}
-reset-cfg
-reboot
-```
+1. Gõ `status`, lấy MAC 12 ký tự in hoa và PASS của SoftAP. Mạch tự tạo mật khẩu riêng khi khởi động lần đầu. Giữ kín log USB và file nhãn.
+2. Tạo tài khoản broker theo MAC. Ví dụ cú pháp Serial (thay tên miền, MAC và mật khẩu bằng giá trị thật)
+   ```text
+   set mqtt mqtt.example.org 8883 441BF6FDCA24 "DEVICE_PASSWORD"
+   ```
+   Broker phải có chứng chỉ đúng tên miền với chuỗi tin cậy đến ISRG Root X1 (Let's Encrypt). Nếu VPS dùng CA khác, thay root công khai trong broker_ca.h trước khi build. Firmware đợi NTP rồi mới kết nối TLS. Các chế độ off/insecure và CA cũ trong NVS bị bỏ qua.
+3. Chạy trong thư mục firmware/esp32-iot, thay URL ví dụ bằng trang kích hoạt thực tế
+   ```powershell
+   python -m pip install qrcode
+   python label.py 441BF6FDCA24 https://example.org/activate
+   ```
+   Nhập PASS của SoftAP khi được hỏi. In SVG trong build/. QR thứ hai dùng quy ước đề xuất `?mac=441BF6FDCA24`, cần đối chiếu với S5-09 và S5-15 trước khi in hàng loạt.
 
-### Chuẩn bị broker cho bo thật
-1. Trong `.env`: `MQTT_NODE_ACCOUNTS=<MAC>:<mật_khẩu>` và `MQTT_TLS_EXTRA_SAN=IP:<IP máy chạy broker>`, rồi chạy `docker compose up -d --build mqtt-broker`.
-2. Lấy CA để dán vào ô **CA Certificate PEM** trên trang cài đặt: `docker compose exec mqtt-broker cat /mosquitto/certs/ca.crt`. Với `ca` mà chưa có PEM, bo không kết nối MQTT và không tự hạ xuống `insecure`.
+### Cài WiFi bằng điện thoại
 
-Bo chỉ gửi số đo sau khi có giờ NTP, để `recordedAt` luôn đúng. Heartbeat không cần giờ nên vẫn gửi ngay khi nối được broker.
+Quét QR 1, giữ kết nối dù điện thoại báo không có Internet. Mở http://192.168.4.1/ nếu trang chưa tự hiện. Nhập WiFi nhà 2,4 GHz. Để trống mật khẩu cho mạng mở. Khi mạch Online, chuyển điện thoại về mạng có Internet để quét QR 2.
+
+Đèn xanh dương nháy khi chờ WiFi, vàng khi kết nối, xanh lá liên tục khi Online (xanh ngọc ở chế độ sim), đỏ nháy khi lỗi xác thực hoặc mất kết nối 30 giây. Giữ BOOT 3 giây để mở lại trang đổi mạng. Giữ BOOT ít nhất 8 giây rồi thả hoặc dùng lệnh USB `reset-cfg` để xóa hai khóa WiFi, giữ MQTT, PASS của SoftAP và số thứ tự bản tin. Giữ tên khóa NVS cũ để nâng cấp tại chỗ.
+
+### Kiểm thử trên bo thật
+
+- Dùng nhãn và điện thoại từ trạng thái chưa có WiFi. Kiểm tra heartbeat trên VPS, sau đó đổi sang hotspot 4G 2,4 GHz và kiểm tra lại.
+- Thử sai mật khẩu và mạng không Internet. Kiểm tra đèn đỏ và khả năng nhập lại WiFi.
+- Dùng tên DNS khác trỏ cùng broker nhưng ngoài SAN. Xác nhận TLS thất bại, khôi phục tên đúng và kiểm tra Online.
+- Thử POST /save thêm mqtt_host (phải trả 400), GET /api/status (không trả thông tin), truy cập từ LAN (bị chặn).
+- Chạy reset-cfg, so sánh status và kết nối lại chỉ với WiFi để kiểm chứng tài khoản MQTT còn hoạt động.
 
 ## 4. Build và nạp bằng Arduino CLI
 

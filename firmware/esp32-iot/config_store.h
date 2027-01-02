@@ -5,6 +5,22 @@
 
 namespace aquacare {
 
+inline bool validBroker(const String& host) {
+  int dot = host.lastIndexOf('.');
+  if (dot < 1 || host.length() > 253 || !isAlpha(host[dot + 1])) return false;
+  int len = 0;
+  for (size_t i = 0; i < host.length(); ++i) {
+    char c = host[i];
+    if (c == '.') {
+      if (!len || host[i - 1] == '-') return false;
+      len = 0;
+    } else if ((!isAlphaNumeric(c) && !(len && c == '-')) || ++len > 63) {
+      return false;
+    }
+  }
+  return len && !host.endsWith("-");
+}
+
 struct DeviceConfig {
   String wifiSsid;
   String wifiPass;
@@ -13,7 +29,7 @@ struct DeviceConfig {
   String mqttUser;  // Trống = dùng MAC (NFR-SEC-001)
   String mqttPass;
   TlsMode tlsMode;
-  String caCertPem;
+
   DataMode dataMode;
   uint16_t telemetryIntervalSec;
   uint16_t heartbeatIntervalSec;
@@ -25,7 +41,8 @@ class ConfigStore {
   bool begin();
   void load(DeviceConfig& cfg);
   bool save(const DeviceConfig& cfg);
-  bool reset();
+  bool resetWifi();
+  bool saveWifi(const String& ssid, const String& pass);
 
   uint64_t loadSeq();
   void saveSeq(uint64_t seq);

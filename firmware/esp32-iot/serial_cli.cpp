@@ -65,14 +65,14 @@ void SerialCli::printHelp() {
   Serial.println(F("  help                                  - Show this command list"));
   Serial.println(F("  status                                - Show device, WiFi, MQTT, UART status"));
   Serial.println(F("  set wifi <ssid> [pass]                - Save WiFi credentials (quote if spaces)"));
-  Serial.println(F("  set mqtt <host> <port> [user] [pass]  - Save MQTT broker settings"));
-  Serial.println(F("  set tls <off|insecure|ca>             - Set MQTT TLS mode"));
+  Serial.println(F("  set mqtt <host> <port> <user> <pass>  - Save MQTT broker settings"));
+
   Serial.println(F("  set mode <uart|sim>                   - Set data mode (uart=STM32, sim=test)"));
   Serial.println(F("  set interval <tel_sec> [hb_sec]       - Set telemetry & heartbeat (15-30s) intervals"));
   Serial.println(F("  ap <on|off>                           - Start or stop SoftAP Captive Portal"));
   Serial.println(F("  sim-once                              - Publish/buffer one simulated telemetry sample"));
   Serial.println(F("  uart-tx <json>                        - Send raw JSON frame with CRC16 to STM32 UART1"));
-  Serial.println(F("  reset-cfg                             - Erase NVS config and restore defaults"));
+  Serial.println(F("  reset-cfg                             - Forget home WiFi only"));
   Serial.println(F("  reboot                                - Restart ESP32-S3"));
   Serial.println(F("===================================="));
 }
@@ -177,7 +177,7 @@ void SerialCli::executeLine(const String& rawLine) {
     return;
   }
   if (cmd == "reset-cfg") {
-    Serial.println(F("[CLI] Resetting NVS configuration..."));
+    Serial.println(F("[CLI] Forgetting home WiFi..."));
     if (cbs_.resetConfig) cbs_.resetConfig();
     return;
   }
@@ -231,8 +231,8 @@ void SerialCli::executeLine(const String& rawLine) {
     }
 
     if (sub == "mqtt") {
-      if (argc < 4) {
-        Serial.println(F("[CLI] Usage: set mqtt <host> <port> [user] [pass]"));
+      if (argc != 6 || tok[5].isEmpty() || !validBroker(tok[2])) {
+        Serial.println(F("[CLI] Usage: set mqtt <host> <port> <user> <pass>"));
         return;
       }
       int port = tok[3].toInt();
@@ -252,19 +252,6 @@ void SerialCli::executeLine(const String& rawLine) {
                       next.mqttPass.isEmpty() ? "empty" : "***");
       } else {
         Serial.println(F("[CLI] Failed to save MQTT config."));
-      }
-      return;
-    }
-
-    if (sub == "tls") {
-      TlsMode tm = next.tlsMode;
-      if (!parseTlsMode(tok[2], tm)) {
-        Serial.println(F("[CLI] Invalid TLS mode. Use: off | insecure | ca"));
-        return;
-      }
-      next.tlsMode = tm;
-      if (cbs_.applyConfig && cbs_.applyConfig(next)) {
-        Serial.printf("[CLI] Saved TLS mode=%s\n", tlsModeToStr(tm));
       }
       return;
     }
