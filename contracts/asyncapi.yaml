@@ -86,7 +86,10 @@ channels:
       message: { $ref: '#/components/messages/SensorMaskChanged' }
     subscribe:
       operationId: subscribePondSensorMaskChanged
-      summary: svc-iot-device tiêu thụ, gửi SET_MASK xuống bo mạch và ngừng so ngưỡng kênh đó
+      summary: >-
+        svc-iot-device gửi SET_MASK xuống bo mạch và ngừng so ngưỡng kênh đó;
+        svc-notification hủy lịch nhắc lại 30 phút cho THRESHOLD:<pondId>:<channel>
+        khi samplingEnabled=false (DLQ svc-notification.pond.sensor-mask.changed.dlq)
       message: { $ref: '#/components/messages/SensorMaskChanged' }
   device.sensor-mask.applied:
     servers: [event-bus]

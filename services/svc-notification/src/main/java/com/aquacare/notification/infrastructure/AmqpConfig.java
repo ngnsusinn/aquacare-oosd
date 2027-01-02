@@ -2,6 +2,7 @@ package com.aquacare.notification.infrastructure;
 
 import com.aquacare.notification.domain.DeviceOfflineEvent;
 import com.aquacare.notification.domain.PondNotificationProfileUpdatedEvent;
+import com.aquacare.notification.domain.SensorMaskChangedEvent;
 import com.aquacare.notification.domain.ThresholdBreachedEvent;
 import com.aquacare.notification.domain.ThresholdRecoveredEvent;
 import com.aquacare.notification.domain.UserContactUpdatedEvent;
@@ -46,6 +47,11 @@ public class AmqpConfig {
       "svc-notification.identity.user-contact.updated";
   public static final String USER_CONTACT_DLQ =
       "svc-notification.identity.user-contact.updated.dlq";
+
+  public static final String SENSOR_MASK_CHANGED_QUEUE =
+      "svc-notification.pond.sensor-mask.changed";
+  public static final String SENSOR_MASK_CHANGED_DLQ =
+      "svc-notification.pond.sensor-mask.changed.dlq";
 
   @Bean
   TopicExchange eventsExchange() {
@@ -171,6 +177,31 @@ public class AmqpConfig {
   @Bean
   Binding userContactDlqBinding(Queue userContactDlq, DirectExchange deadLetterExchange) {
     return BindingBuilder.bind(userContactDlq).to(deadLetterExchange).with(USER_CONTACT_DLQ);
+  }
+
+  @Bean
+  Queue sensorMaskChangedQueue() {
+    return durableQueueWithDlq(SENSOR_MASK_CHANGED_QUEUE, SENSOR_MASK_CHANGED_DLQ);
+  }
+
+  @Bean
+  Queue sensorMaskChangedDlq() {
+    return QueueBuilder.durable(SENSOR_MASK_CHANGED_DLQ).build();
+  }
+
+  @Bean
+  Binding sensorMaskChangedBinding(Queue sensorMaskChangedQueue, TopicExchange eventsExchange) {
+    return BindingBuilder.bind(sensorMaskChangedQueue)
+        .to(eventsExchange)
+        .with(SensorMaskChangedEvent.ROUTING_KEY);
+  }
+
+  @Bean
+  Binding sensorMaskChangedDlqBinding(
+      Queue sensorMaskChangedDlq, DirectExchange deadLetterExchange) {
+    return BindingBuilder.bind(sensorMaskChangedDlq)
+        .to(deadLetterExchange)
+        .with(SENSOR_MASK_CHANGED_DLQ);
   }
 
   private static Queue durableQueueWithDlq(String queueName, String dlqName) {

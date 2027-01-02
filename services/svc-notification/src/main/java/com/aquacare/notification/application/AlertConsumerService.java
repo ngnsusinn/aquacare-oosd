@@ -13,6 +13,7 @@ import com.aquacare.notification.domain.DeviceOfflineEvent;
 import com.aquacare.notification.domain.NotifyChannel;
 import com.aquacare.notification.domain.PondNotificationProjection;
 import com.aquacare.notification.domain.SensorChannel;
+import com.aquacare.notification.domain.SensorMaskChangedEvent;
 import com.aquacare.notification.domain.ThresholdBreachedEvent;
 import com.aquacare.notification.domain.ThresholdRecoveredEvent;
 import com.aquacare.notification.infrastructure.AlertRepository;
@@ -268,6 +269,59 @@ public class AlertConsumerService {
         event.correlationId(),
         ThresholdRecoveredEvent.ROUTING_KEY,
         pond.channelsFor(event.channel()));
+  }
+
+  @Transactional
+  public void handleSensorMaskChanged(SensorMaskChangedEvent event) {
+    Instant now = clock.instant();
+    if (!processedEventRepository.markProcessedIfNew(
+        event.eventId(), event.eventType(), SensorMaskChangedEvent.ROUTING_KEY, now)) {
+      LOG.info("Bỏ qua sự kiện SensorMaskChanged trùng eventId={}", event.eventId());
+      return;
+    }
+    if (event.samplingEnabled()) {
+      LOG.info(
+          "Bỏ qua SensorMaskChanged bật lại kênh pondId={} channel={}",
+          event.pondId(),
+          event.channel());
+      return;
+    }
+    String incidentKey = DedupPolicy.thresholdIncidentKey(event.pondId(), event.channel());
+    AlertRepository.IncidentState existing =
+        alertRepository.ensureAndLockIncidentState(incidentKey, now);
+    if (existing.hasRealEvent() && event.occurredAt().isBefore(existing.lastEventOccurredAt())) {
+      LOG.info(
+          "Bỏ qua SensorMaskChanged cũ eventId={} occurredAt={} < state occurredAt={} ({})",
+          event.eventId(),
+          event.occurredAt(),
+          existing.lastEventOccurredAt(),
+          incidentKey);
+      return;
+    }
+    // Cancel active 30-minute reminders when a sensor channel is disabled (r5122816262), because
+    // svc-iot-device resets breach_state without emitting ThresholdRecovered.
+    alertRepository.updateIncidentState(
+        new AlertRepository.IncidentState(
+            incidentKey,
+            false,
+            existing.lastNotifiedAt(),
+            existing.lastSeverity(),
+            event.occurredAt(),
+            null,
+            0,
+            event.pondId(),
+            event.channel(),
+            event.deviceMac(),
+            existing.lastValue(),
+            existing.lastMin(),
+            existing.lastMax(),
+            event.correlationId()),
+        now);
+    LOG.info(
+        "Đã hủy nhắc lại cho kênh bị vô hiệu hóa pondId={} channel={} ({})",
+        event.pondId(),
+        event.channel(),
+        incidentKey);
   }
 
   @Transactional

@@ -5,6 +5,7 @@ import com.aquacare.notification.application.AlertConsumerService;
 import com.aquacare.notification.application.ProjectionSyncService;
 import com.aquacare.notification.domain.DeviceOfflineEvent;
 import com.aquacare.notification.domain.PondNotificationProfileUpdatedEvent;
+import com.aquacare.notification.domain.SensorMaskChangedEvent;
 import com.aquacare.notification.domain.ThresholdBreachedEvent;
 import com.aquacare.notification.domain.ThresholdRecoveredEvent;
 import com.aquacare.notification.domain.UserContactUpdatedEvent;
@@ -92,6 +93,16 @@ public class NotificationEventListener {
         UserContactUpdatedEvent::from,
         UserContactUpdatedEvent::correlationId,
         projectionSyncService::handleUserContactUpdated);
+  }
+
+  @RabbitListener(queues = AmqpConfig.SENSOR_MASK_CHANGED_QUEUE)
+  public void onSensorMaskChanged(Message message) {
+    handle(
+        message,
+        SensorMaskChangedEvent.EVENT_TYPE,
+        SensorMaskChangedEvent::from,
+        SensorMaskChangedEvent::correlationId,
+        alertConsumerService::handleSensorMaskChanged);
   }
 
   private <T> void handle(
