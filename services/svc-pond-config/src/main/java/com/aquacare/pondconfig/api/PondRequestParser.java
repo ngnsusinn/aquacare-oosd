@@ -9,6 +9,8 @@ import com.aquacare.pondconfig.application.UpdatePondCommand;
 import com.aquacare.pondconfig.domain.MacAddress;
 import com.aquacare.pondconfig.domain.NotifyChannel;
 import com.aquacare.pondconfig.domain.PondType;
+import com.aquacare.pondconfig.domain.RelayCode;
+import com.aquacare.pondconfig.domain.RelaySchedule;
 import com.aquacare.pondconfig.domain.SensorChannel;
 import com.aquacare.pondconfig.domain.WidgetCard;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -305,5 +307,85 @@ public class PondRequestParser {
       throw new PondValidationException("Vị trí hoặc kích thước thẻ không hợp lệ: " + field);
     }
     return value.intValue();
+  }
+
+  public RelayCode parseSchedulableRelay(String rawRelay) {
+    if ("PUMP".equals(rawRelay)) {
+      return RelayCode.PUMP;
+    }
+    if ("AERATOR".equals(rawRelay)) {
+      return RelayCode.AERATOR;
+    }
+    throw new PondValidationException("Rơ-le hẹn giờ chỉ hỗ trợ PUMP hoặc AERATOR.");
+  }
+
+  public List<RelaySchedule> parseRelaySchedules(JsonNode body) {
+    requireJsonObject(body);
+    Set<String> topAllowed = Set.of("schedules");
+    for (Iterator<String> it = body.fieldNames(); it.hasNext(); ) {
+      String field = it.next();
+      if (!topAllowed.contains(field)) {
+        throw new PondValidationException("Trường không được phép trong bảng lịch: " + field + ".");
+      }
+    }
+    JsonNode schedulesNode = body.get("schedules");
+    if (schedulesNode == null || !schedulesNode.isArray()) {
+      throw new PondValidationException("Trường 'schedules' bắt buộc phải là mảng.");
+    }
+    if (schedulesNode.size() > RelaySchedule.MAX_SCHEDULES_PER_RELAY) {
+      throw new PondValidationException(
+          "Mỗi rơ-le chỉ hỗ trợ tối đa "
+              + RelaySchedule.MAX_SCHEDULES_PER_RELAY
+              + " khung giờ hẹn.");
+    }
+    Set<String> itemAllowed = Set.of("startTime", "durationSeconds", "daysOfWeek");
+    List<RelaySchedule> result = new ArrayList<>(schedulesNode.size());
+    for (int i = 0; i < schedulesNode.size(); i++) {
+      JsonNode item = schedulesNode.get(i);
+      if (item == null || !item.isObject()) {
+        throw new PondValidationException("Phần tử schedules[" + i + "] phải là đối tượng JSON.");
+      }
+      for (Iterator<String> it = item.fieldNames(); it.hasNext(); ) {
+        String field = it.next();
+        if (!itemAllowed.contains(field)) {
+          throw new PondValidationException(
+              "Trường không được phép '" + field + "' tại schedules[" + i + "].");
+        }
+      }
+      JsonNode startNode = item.get("startTime");
+      if (startNode == null || !startNode.isTextual()) {
+        throw new PondValidationException(
+            "Thiếu hoặc sai định dạng 'startTime' (HH:mm) tại schedules[" + i + "].");
+      }
+      JsonNode durNode = item.get("durationSeconds");
+      if (durNode == null || !durNode.isIntegralNumber() || !durNode.canConvertToInt()) {
+        throw new PondValidationException(
+            "Trường 'durationSeconds' tại schedules[" + i + "] phải là số nguyên từ 1 đến 86400.");
+      }
+      JsonNode daysNode = item.get("daysOfWeek");
+      if (daysNode == null || !daysNode.isArray() || daysNode.isEmpty()) {
+        throw new PondValidationException(
+            "Trường 'daysOfWeek' tại schedules[" + i + "] phải là mảng không rỗng (1..7).");
+      }
+      List<Integer> days = new ArrayList<>(daysNode.size());
+      for (JsonNode d : daysNode) {
+        if (!d.isIntegralNumber() || !d.canConvertToInt()) {
+          throw new PondValidationException(
+              "Mỗi ngày trong 'daysOfWeek' tại schedules[" + i + "] phải là số nguyên từ 1 đến 7.");
+        }
+        days.add(d.intValue());
+      }
+      try {
+        result.add(new RelaySchedule(startNode.asText(), durNode.intValue(), days));
+      } catch (IllegalArgumentException ex) {
+        throw new PondValidationException(ex.getMessage());
+      }
+    }
+    try {
+      RelaySchedule.validateNonOverlapping(result);
+    } catch (IllegalArgumentException ex) {
+      throw new PondValidationException(ex.getMessage());
+    }
+    return List.copyOf(result);
   }
 }
