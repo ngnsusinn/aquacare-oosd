@@ -23,6 +23,13 @@ function segmentAt(path: string, index: number) {
   catch { return segment; }
 }
 
+function pondRouteFrom(path: string): { id?: string; view: 'dashboard' | 'history' } {
+  return {
+    id: segmentAt(path, 3),
+    view: path.split('/')[4] === 'history' ? 'history' : 'dashboard',
+  };
+}
+
 function GuestShopShell({ packageId }: { packageId?: string }) {
   return (
     <div className="shell">
@@ -92,7 +99,10 @@ function Workspace() {
           <Link className="btn btn-primary" to={home}>Về cổng {portal.name} →</Link></section></div></>
       : isShop ? <ShopPage packageId={segmentAt(path, 2)}/>
       : isOrders ? <OrdersPage orderId={segmentAt(path, 3)}/>
-      : user.role === 'CUSTOMER' ? <Ponds id={segmentAt(path, 3)}/>
+      : user.role === 'CUSTOMER' ? (() => {
+        const route = pondRouteFrom(path);
+        return <Ponds id={route.id} view={route.view}/>;
+      })()
       : <StaffPortal portal={portal}/>}
   </AppShell>;
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { usePondLive } from '../pond/usePondPh';
 import type { Pond } from '../access/model';
 import { code, labels, defaults, extent, projectGrid, equal, featured, isSensor, hasSpotlight, keyOf, pack, pin, place, removeCard, resize, stretch, sizes, title, type Card } from './layout';
@@ -135,6 +136,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
         <button type="button" className="btn db-motion" title={motionLabel} aria-label={motionLabel}
           onClick={() => setPaused(value => !value)}><Icon name={paused ? 'play' : 'pause'}/></button>
         <button className="btn" disabled={saving} onClick={onEditPond}>Sửa ao</button>
+        <Link className="btn" to={'/farmer/ponds/' + encodeURIComponent(summary.id) + '/history'}>Lịch sử số đo</Link>
         {phase === 'ready' && layout.loaded && <button className="btn btn-primary" onClick={() => {
           setHistory([]); setAnnouncement(''); choose(keyOf(projected[0])); layout.begin();
         }}><Icon name="settings"/>Tùy chỉnh</button>}
