@@ -1,16 +1,21 @@
 #include "portal_web.h"
+
 #include <ArduinoJson.h>
 #include <WiFi.h>
+#include <algorithm>
+#include <vector>
 
 namespace aquacare {
 
 namespace {
 const IPAddress kApIp(192, 168, 4, 1);
-constexpr const char* kPortalUser = "admin";
 const IPAddress kApGateway(192, 168, 4, 1);
 const IPAddress kApSubnet(255, 255, 255, 0);
+constexpr const char* kPortalUser = "admin";
+constexpr const char* kFactoryLockedMsg =
+    "Mạch đã hoàn tất cài đặt xuất xưởng. Chỉ có thể thay đổi qua cáp USB.";
 
-// Inline AquaCare wave favicon (100% offline, matches PortalIcon '/farmer' on #22b7ad badge)
+// Inline AquaCare wave favicon (100% offline)
 static const char kFaviconLink[] PROGMEM =
     "<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,"
     "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E"
@@ -20,21 +25,17 @@ static const char kFaviconLink[] PROGMEM =
     "M5 22c2.7 0 2.7-2.6 5.4-2.6s2.7 2.6 5.4 2.6 2.7-2.6 7.2-2.6' "
     "fill='none' stroke='%23082f39' stroke-width='2.1' stroke-linecap='round'/%3E%3C/svg%3E\">";
 
-// Exact AquaCare brand mark SVG (from web/src/components/common/PortalIcon.tsx)
 static const char kBrandWaveSvg[] PROGMEM =
     "<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" "
     "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">"
     "<path d=\"M2 8c3 0 3-3 6-3s3 3 6 3 3-3 8-3M2 14c3 0 3-3 6-3s3 3 6 3 3-3 8-3M2 20c3 0 3-3 6-3s3 3 6 3 3-3 8-3\"/>"
     "</svg>";
 
-// Shared AquaCare Web Design System CSS (synced 1:1 with web/src/styles/global.css & web/src/features/pond/pond.css)
 static const char kAquaCareCss[] PROGMEM = R"rawliteral(
 :root{
   font-family:Inter,"Segoe UI",-apple-system,BlinkMacSystemFont,Arial,sans-serif;
   color:#17313b;
   background:#f3f7f9;
-  font-synthesis:none;
-  text-rendering:optimizeLegibility;
   --bg:#f3f7f9;
   --surface:#ffffff;
   --surface-soft:#eef4f7;
@@ -43,253 +44,208 @@ static const char kAquaCareCss[] PROGMEM = R"rawliteral(
   --muted:#607680;
   --muted-2:#516977;
   --accent:#087f83;
-  --accent-btn:#087478;
   --accent-hover:#065d62;
   --accent-soft:#e3f3f1;
   --brand-mark:#22b7ad;
   --brand-ink:#082f39;
-  --sidebar:#102d3b;
   --border:#dce7eb;
   --input-border:#9fbbc1;
   --focus:#23aeb5;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box}
-body{margin:0;min-width:0;min-height:100vh;background:var(--bg);color:var(--ink);display:flex;flex-direction:column}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);display:flex;flex-direction:column}
 button,a{-webkit-tap-highlight-color:transparent}
 button,input,select,textarea{font:inherit}
 button{cursor:pointer}
-a{color:var(--accent-btn);text-decoration:none}
+a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{
   outline:3px solid var(--focus);outline-offset:2px
 }
 
-.app-header{
-  background:var(--surface);
-  border-bottom:1px solid var(--border);
-  position:sticky;top:0;z-index:10
-}
+.app-header{background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
 .header-inner{
-  max-width:880px;margin:0 auto;min-height:68px;
-  padding:10px 20px;display:flex;align-items:center;justify-content:space-between;gap:14px
+  max-width:680px;margin:0 auto;min-height:62px;padding:10px 16px;
+  display:flex;align-items:center;justify-content:space-between;gap:12px
 }
-.brand{display:flex;align-items:center;gap:11px;color:var(--ink);text-decoration:none;min-width:0}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;min-width:0}
 .brand:hover{text-decoration:none}
 .brand-symbol{
-  display:grid;place-items:center;width:40px;height:40px;flex-shrink:0;
-  border-radius:12px;background:var(--brand-mark);color:var(--brand-ink)
+  display:grid;place-items:center;width:38px;height:38px;flex-shrink:0;
+  border-radius:11px;background:var(--brand-mark);color:var(--brand-ink)
 }
 .brand-text{display:flex;flex-direction:column;gap:2px;min-width:0}
-.brand-text strong{font-size:20px;line-height:1.1;letter-spacing:-.5px;color:var(--ink)}
+.brand-text strong{font-size:19px;line-height:1.1;letter-spacing:-.4px;color:var(--ink)}
 .brand-text small{font-size:9px;font-weight:700;letter-spacing:1.1px;color:var(--muted)}
-.header-meta{display:flex;align-items:center;gap:12px;flex-shrink:0}
-.breadcrumb{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:13px}
-.breadcrumb strong{color:var(--ink);font-weight:600}
-.header-avatar{
-  display:grid;place-items:center;width:36px;height:36px;flex-shrink:0;
-  border-radius:11px;background:#e1eef2;color:#28616c;font-size:12px;font-weight:700
-}
 
 .ph-badge{
   display:inline-flex;align-items:center;gap:7px;
   background:#edf3f8;color:#435975;font-size:12px;font-weight:600;
-  padding:7px 12px;border-radius:100px;white-space:nowrap
+  padding:6px 12px;border-radius:100px;white-space:nowrap
 }
-.ph-badge::before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%;flex-shrink:0}
+.ph-badge::before{content:"";width:8px;height:8px;background:currentColor;border-radius:50%;flex-shrink:0}
 .ph-badge.online{background:#ddf8ee;color:#07654a}
 .ph-badge.online::before{background:#09976a;box-shadow:0 0 0 3px #0fb38326}
-.ph-badge.stale{background:#fff2db;color:#7b4a00}
-.ph-badge.stale::before{background:#d97706}
-.ph-badge.lost{background:#ffebe7;color:#a0321e}
-.ph-badge.lost::before{background:#dc2626}
+.ph-badge.connecting{background:#fff2db;color:#7b4a00}
+.ph-badge.connecting::before{background:#d97706}
+.ph-badge.waiting{background:#e3f1ff;color:#0b4f8a}
+.ph-badge.waiting::before{background:#2563eb}
+.ph-badge.error{background:#ffebe7;color:#a0321e}
+.ph-badge.error::before{background:#dc2626}
 
-.main{flex:1;width:100%;max-width:880px;margin:0 auto;padding:24px 20px 32px}
-.page-heading{margin-bottom:20px}
-.eyebrow{display:inline-block;font-size:10px;font-weight:700;letter-spacing:1.6px;color:var(--accent)}
-.page-heading h1{font-size:clamp(24px,3.4vw,32px);margin:8px 0 6px;letter-spacing:-.03em;line-height:1.2}
-.page-heading p{margin:0;color:var(--muted);font-size:14px;line-height:1.55}
-
+.main{flex:1;width:100%;max-width:680px;margin:0 auto;padding:20px 16px 28px}
 .hero-card{
-  position:relative;isolation:isolate;overflow:hidden;
-  border-radius:18px;padding:24px 26px;margin-bottom:20px;color:#fff;
+  border-radius:18px;padding:20px 22px;margin-bottom:16px;color:#fff;
   background:radial-gradient(ellipse at 98% 0%,#25aca2,transparent 62%),linear-gradient(120deg,#103d4c,#087c7f);
   box-shadow:0 10px 24px #103d4c18
 }
-.hero-content{position:relative;z-index:1;max-width:74%}
-.hero-kicker{
-  display:inline-flex;align-items:center;gap:8px;
-  font-size:10px;letter-spacing:1.4px;color:#c9f3ed;font-weight:700
-}
-.status-dot{display:inline-block;width:7px;height:7px;background:#46c7a1;border-radius:50%;flex-shrink:0}
-.hero-content h2{font-size:clamp(20px,2.8vw,26px);margin:10px 0 6px;letter-spacing:-.5px;line-height:1.25}
-.hero-content p{color:#d1ebed;line-height:1.55;font-size:13px;margin:0 0 14px}
+.hero-kicker{font-size:10px;letter-spacing:1.4px;color:#c9f3ed;font-weight:700;text-transform:uppercase}
+.hero-card h1{font-size:22px;margin:8px 0 6px;letter-spacing:-.4px;line-height:1.25}
+.hero-card p{margin:0 0 12px;color:#d6eff1;font-size:13.5px;line-height:1.5}
 .hero-tags{display:flex;flex-wrap:wrap;gap:8px}
 .hero-tag{
-  display:inline-block;background:#ffffff16;border:1px solid #ffffff35;
-  border-radius:7px;padding:5px 10px;font-size:11px;color:#f1fbfb;
-  font-family:var(--mono);font-variant-numeric:tabular-nums
+  display:inline-block;background:#ffffff1a;border:1px solid #ffffff35;
+  border-radius:7px;padding:4px 10px;font-size:12px;color:#f1fbfb;font-family:var(--mono)
 }
-.hero-art{position:absolute;right:0;top:0;bottom:0;width:44%;color:#80ded5;pointer-events:none}
-.hero-art svg{width:100%;height:100%}
+
+.notice-24g{
+  display:flex;align-items:flex-start;gap:12px;padding:14px 16px;margin-bottom:16px;
+  border-radius:14px;background:#fff8e6;border:1px solid #f0cf85;color:#6b4100
+}
+.notice-24g strong{display:block;font-size:14px;margin-bottom:3px;color:#5c3700}
+.notice-24g p{margin:0;font-size:12.5px;line-height:1.5}
+.notice-badge{
+  display:grid;place-items:center;min-width:44px;height:28px;padding:0 8px;
+  border-radius:8px;background:#f59e0b;color:#fff;font-size:12px;font-weight:800;flex-shrink:0
+}
 
 .card{
   background:var(--surface);border:1px solid var(--border);
-  border-radius:20px;padding:24px;margin-bottom:18px;
-  box-shadow:0 12px 36px #1538530a
+  border-radius:18px;padding:20px;margin-bottom:16px;
+  box-shadow:0 10px 28px #1538530a
 }
-.card-head{
-  display:flex;align-items:flex-start;justify-content:space-between;
-  flex-wrap:wrap;gap:12px;margin-bottom:18px
-}
-.card-title{display:flex;align-items:center;gap:12px;min-width:0}
-.tile-icon{
-  width:40px;height:40px;flex-shrink:0;display:grid;place-items:center;
-  border-radius:10px;background:var(--accent-soft);color:var(--accent)
-}
-.card-title h2{font-size:18px;margin:0;letter-spacing:-.3px;line-height:1.25}
-.card-title p{margin:3px 0 0;font-size:13px;color:var(--muted);line-height:1.45}
-.badge-group{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.card h2{font-size:17px;margin:0 0 4px;letter-spacing:-.2px}
+.card-sub{margin:0 0 16px;font-size:13px;color:var(--muted);line-height:1.45}
 
-.stat-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.stat-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .stat-item{
   background:var(--surface-tint);border:1px solid var(--border);
-  border-radius:12px;padding:12px 14px;min-width:0
+  border-radius:12px;padding:11px 13px;min-width:0
 }
-.stat-label{font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
-.stat-value{
-  font-size:13px;font-weight:600;color:var(--ink);
-  font-family:var(--mono);font-variant-numeric:tabular-nums;
-  word-break:break-word;line-height:1.45
-}
+.stat-label{font-size:10.5px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.stat-value{font-size:13px;font-weight:600;color:var(--ink);font-family:var(--mono);word-break:break-word}
 .stat-sub{font-size:12px;color:var(--muted-2);margin-top:3px;word-break:break-word}
 
-.section-divider{
-  font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;
-  color:var(--accent);margin:20px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--border)
-}
-.section-divider:first-of-type{margin-top:4px}
 .form-grid{display:grid;gap:14px}
-.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .field{min-width:0}
 .field label{display:block;font-size:13px;font-weight:600;color:var(--ink);margin-bottom:6px}
 .field input,.field select,.field textarea{
-  display:block;width:100%;padding:11px 12px;border-radius:8px;
+  display:block;width:100%;padding:11px 12px;border-radius:10px;
   border:1px solid var(--input-border);background:var(--surface);color:var(--ink);
-  font-size:14px;line-height:1.4;transition:border-color .15s,box-shadow .15s
+  font-size:15px;line-height:1.4
 }
-.field input:hover,.field select:hover,.field textarea:hover{border-color:#65b7b2}
 .field input:focus,.field select:focus,.field textarea:focus{
   border-color:var(--accent);box-shadow:0 0 0 3px #23aeb533;outline:none
 }
 .field textarea{font-family:var(--mono);font-size:12px;min-height:92px;resize:vertical}
-.hint{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.5}
-.hint code{
-  font-family:var(--mono);font-size:11.5px;background:#eef4f7;
-  color:#17313b;padding:1px 5px;border-radius:4px;border:1px solid var(--border)
+.pass-wrap{position:relative;display:flex;gap:8px}
+.pass-wrap input{flex:1}
+.btn-eye{
+  padding:0 12px;border-radius:10px;border:1px solid var(--input-border);
+  background:var(--surface-soft);color:var(--ink);font-size:13px;font-weight:600;white-space:nowrap
 }
+.hint{font-size:12px;color:var(--muted);margin-top:5px;line-height:1.5}
+.hint code{font-family:var(--mono);font-size:11.5px;background:#eef4f7;padding:1px 5px;border-radius:4px}
 .check-row{
   display:inline-flex;align-items:center;gap:8px;margin-top:8px;
   font-size:13px;color:var(--muted-2);cursor:pointer;user-select:none
 }
-.check-row input[type="checkbox"]{
-  width:16px;height:16px;margin:0;accent-color:var(--accent);cursor:pointer
-}
+.check-row input[type="checkbox"]{width:16px;height:16px;margin:0;accent-color:var(--accent)}
 
-.mode-presets{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
-.mode-presets button{
-  background:#edf4f6;color:#254b55;border:1px solid #c5d9dd;
-  border-radius:8px;font-size:12px;font-weight:600;padding:7px 11px;
-  transition:background .15s,border-color .15s,color .15s
+.scan-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.scan-list{display:grid;gap:7px;margin-top:8px}
+.scan-item{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;
+  text-align:left;padding:10px 12px;border-radius:10px;border:1px solid var(--border);
+  background:var(--surface-tint);color:var(--ink);font-size:13.5px;font-weight:600
 }
-.mode-presets button:hover{border-color:#69bab6;background:#e3f3f1}
-.mode-presets button[aria-pressed="true"]{
-  background:#dcf8ee;border-color:#148578;color:#075c4e
-}
+.scan-item:hover{border-color:var(--accent);background:var(--accent-soft)}
+.scan-meta{font-size:12px;font-weight:500;color:var(--muted);font-family:var(--mono);white-space:nowrap}
 
-.btn-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:18px}
+.btn-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:16px}
 .btn{
   display:inline-flex;align-items:center;justify-content:center;gap:8px;
-  padding:11px 20px;border-radius:10px;font-size:14px;font-weight:600;
-  border:1px solid transparent;text-decoration:none;transition:background .18s,border-color .18s
+  padding:12px 18px;border-radius:11px;font-size:14.5px;font-weight:600;
+  border:1px solid transparent;text-decoration:none
 }
 .btn:hover{text-decoration:none}
 .btn-pri{background:var(--accent);color:#fff}
 .btn-pri:hover{background:var(--accent-hover)}
 .btn-warn{background:#fff2db;color:#7b4a00;border-color:#e6c688}
-.btn-warn:hover{background:#fde6be}
 .btn-dan{background:#dc2626;color:#fff}
-.btn-dan:hover{background:#b91c1c}
 .btn-soft{background:#edf4f6;color:#254b55;border-color:#c5d9dd}
-.btn-soft:hover{background:#e1eef2}
-
-.foundation-note{
-  display:flex;align-items:flex-start;gap:12px;padding:15px 16px;margin-top:18px;
-  border:1px solid var(--border);border-radius:11px;background:var(--surface-soft)
-}
-.note-icon{
-  display:grid;place-items:center;width:23px;height:23px;flex-shrink:0;
-  border:1px solid #70929f;border-radius:50%;font-size:13px;font-weight:700;color:#527684
-}
-.foundation-note strong{font-size:13px;color:var(--ink)}
-.foundation-note p{margin:4px 0 0;font-size:12px;color:var(--muted);line-height:1.6}
-.foundation-note code{
-  font-family:var(--mono);font-size:11.5px;background:#fff;
-  padding:1px 5px;border-radius:4px;border:1px solid var(--border);color:var(--ink)
-}
+.btn-full{width:100%}
 
 .app-footer{
   display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;
-  max-width:880px;width:100%;margin:0 auto;padding:16px 20px 24px;
+  max-width:680px;width:100%;margin:0 auto;padding:14px 16px 22px;
   border-top:1px solid var(--border);color:var(--muted);font-size:12px
 }
 
 .action-wrap{
-  min-height:100vh;display:grid;place-items:center;padding:24px;
+  min-height:100vh;display:grid;place-items:center;padding:20px;
   background:radial-gradient(ellipse at top right,#d5efed 0%,transparent 50%),var(--bg)
 }
 .action-card{
-  width:100%;max-width:520px;padding:30px;background:var(--surface);
+  width:100%;max-width:500px;padding:26px 22px;background:var(--surface);
   border:1px solid var(--border);border-top:4px solid var(--accent);
-  border-radius:20px;box-shadow:0 16px 48px #102d3b15;overflow-wrap:anywhere
+  border-radius:18px;box-shadow:0 16px 42px #102d3b14;overflow-wrap:anywhere
 }
 .action-card.warn{border-top-color:#d97706}
 .action-card.dan{border-top-color:#dc2626}
 .action-icon{
-  display:grid;place-items:center;width:48px;height:48px;margin-bottom:18px;
-  border-radius:13px;background:#e3f3f1;color:var(--accent);font-size:22px;font-weight:700
+  display:grid;place-items:center;width:46px;height:46px;margin-bottom:16px;
+  border-radius:12px;background:#e3f3f1;color:var(--accent);font-size:21px;font-weight:700
 }
 .action-card.warn .action-icon{background:#fff2db;color:#7b4a00}
 .action-card.dan .action-icon{background:#fef2f2;color:#dc2626}
 .action-label{font-size:10px;font-weight:700;letter-spacing:1.4px;color:var(--accent)}
 .action-card.warn .action-label{color:#b45309}
 .action-card.dan .action-label{color:#dc2626}
-.action-card h1{margin:10px 0 12px;font-size:24px;line-height:1.25;letter-spacing:-.4px;color:var(--ink)}
+.action-card h1{margin:8px 0 10px;font-size:22px;line-height:1.25;color:var(--ink)}
 .action-card p{margin:0;color:var(--muted);font-size:14px;line-height:1.6}
 .action-detail{
-  margin:18px 0;padding:14px;border-radius:11px;background:var(--bg);
-  border:1px solid var(--border);font-size:13px;color:var(--ink);line-height:1.65
+  margin:16px 0;padding:13px;border-radius:11px;background:var(--bg);
+  border:1px solid var(--border);font-size:13px;color:var(--ink);line-height:1.6
 }
-.action-kv{display:grid;grid-template-columns:130px 1fr;gap:4px 10px}
+.action-kv{display:grid;grid-template-columns:128px 1fr;gap:4px 10px}
 .action-kv span{color:var(--muted)}
 .action-kv strong{font-family:var(--mono);font-size:12.5px;word-break:break-word}
 
-@media(max-width:680px){
-  .breadcrumb{display:none}
-  .header-inner{padding:10px 14px;min-height:62px}
-  .main{padding:18px 14px 26px}
-  .hero-content{max-width:100%}
-  .hero-art{opacity:.22;width:62%}
-  .hero-card{padding:20px 18px}
-  .card{padding:18px 16px;border-radius:16px}
+@media(max-width:600px){
   .stat-grid,.row{grid-template-columns:minmax(0,1fr)}
   .btn-bar .btn{width:100%}
-  .action-card{padding:24px 18px}
   .action-kv{grid-template-columns:1fr}
-  .app-footer{padding:14px;justify-content:center;text-align:center}
 }
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 )rawliteral";
+
+const char* badgeClassForLedState(DeviceLedState state) {
+  switch (state) {
+    case DeviceLedState::Online:      return "online";
+    case DeviceLedState::Connecting:  return "connecting";
+    case DeviceLedState::WaitingWifi: return "waiting";
+    case DeviceLedState::Error:       return "error";
+  }
+  return "error";
+}
+
+struct ScannedNetwork {
+  String ssid;
+  int32_t rssi;
+  bool open;
+};
 
 }  // namespace
 
@@ -320,18 +276,34 @@ void PortalWeb::begin(const String& apSsid,
                       const String& portalPass,
                       DeviceConfig* cfg,
                       StatusProvider statusFn,
-                      ConfigSaveCallback onSave,
-                      ActionCallback onReset,
+                      WifiSaveCallback onWifiSave,
+                      FactorySaveCallback onFactorySave,
+                      ActionCallback onWifiReset,
                       ActionCallback onReboot) {
   apSsid_ = apSsid;
   portalPass_ = portalPass;
   cfg_ = cfg;
   statusFn_ = statusFn;
-  onSave_ = onSave;
-  onReset_ = onReset;
+  onWifiSave_ = onWifiSave;
+  onFactorySave_ = onFactorySave;
+  onWifiReset_ = onWifiReset;
   onReboot_ = onReboot;
 
   setupRoutes();
+}
+
+void PortalWeb::setPortalPass(const String& portalPass) {
+  if (!isValidPortalPass(portalPass.c_str())) {
+    return;
+  }
+  bool changed = (portalPass_ != portalPass);
+  portalPass_ = portalPass;
+  if (changed && apActive_) {
+    Serial.println(F("[PORTAL] Updating SoftAP password -> restarting SoftAP."));
+    stopAp();
+    delay(100);
+    startAp();
+  }
 }
 
 void PortalWeb::ensureServerStarted() {
@@ -363,9 +335,9 @@ void PortalWeb::startAp() {
   lastActivityMs_ = millis();
   ensureServerStarted();
 
-  Serial.printf("[PORTAL] SoftAP started: SSID=%s PASS=%s IP=%s (http://%s/)\n",
+  // Không bao giờ in mật khẩu SoftAP ra Serial log
+  Serial.printf("[PORTAL] SoftAP started: SSID=%s IP=%s (http://%s/)\n",
                 apSsid_.c_str(),
-                portalPass_.c_str(),
                 WiFi.softAPIP().toString().c_str(),
                 WiFi.softAPIP().toString().c_str());
 }
@@ -378,7 +350,7 @@ void PortalWeb::stopAp() {
     WiFi.mode(WIFI_STA);
   }
   apActive_ = false;
-  Serial.println("[PORTAL] SoftAP stopped.");
+  Serial.println(F("[PORTAL] SoftAP stopped."));
 }
 
 String PortalWeb::apIp() const {
@@ -395,11 +367,17 @@ void PortalWeb::poll() {
 }
 
 void PortalWeb::setupRoutes() {
+  static const char* kCollectedHeaders[] = {"Host", "Origin"};
+  server_.collectHeaders(kCollectedHeaders, 2);
+
   server_.on("/", HTTP_GET, [this]() { handleRoot(); });
-  server_.on("/api/status", HTTP_GET, [this]() { handleApiStatus(); });
-  server_.on("/save", HTTP_POST, [this]() { handleSave(); });
-  server_.on("/reset", HTTP_POST, [this]() { handleReset(); });
+  server_.on("/factory", HTTP_GET, [this]() { handleFactoryPage(); });
+  server_.on("/factory/save", HTTP_POST, [this]() { handleFactorySave(); });
+  server_.on("/save", HTTP_POST, [this]() { handleCustomerWifiSave(); });
+  server_.on("/wifi-reset", HTTP_POST, [this]() { handleCustomerWifiReset(); });
   server_.on("/reboot", HTTP_POST, [this]() { handleReboot(); });
+  server_.on("/api/status", HTTP_GET, [this]() { handleApiStatus(); });
+  server_.on("/api/scan", HTTP_GET, [this]() { handleApiScan(); });
   server_.on("/favicon.ico", HTTP_GET, [this]() { server_.send(204); });
 
   // Captive portal probe endpoints (Android, iOS/macOS, Windows, Firefox)
@@ -422,13 +400,11 @@ bool PortalWeb::isFromSoftAp() {
   auto inApSubnet = [](const IPAddress& ip) {
     return ip[0] == kApIp[0] && ip[1] == kApIp[1] && ip[2] == kApIp[2];
   };
-  // Mạng nhà trùng dải 192.168.4.x thì không phân biệt được, coi như đến từ LAN
+  // Nếu mạng nhà trùng dải 192.168.4.x thì không phân biệt được, coi như đến từ LAN
   if (WiFi.status() == WL_CONNECTED && inApSubnet(WiFi.localIP())) return false;
   return inApSubnet(server_.client().remoteIP());
 }
 
-// Máy trong SoftAP đã nhập mật khẩu WiFi của bo; máy từ LAN phải đăng nhập bằng cùng mật khẩu đó.
-// Dùng Digest để mật khẩu không đi dạng rõ qua HTTP.
 bool PortalWeb::authorize() {
   if (!isFromSoftAp() && !server_.authenticate(kPortalUser, portalPass_.c_str())) {
     sendNoCacheHeaders();
@@ -439,21 +415,84 @@ bool PortalWeb::authorize() {
   return true;
 }
 
+bool PortalWeb::redirectIfSoftApHostMismatch() {
+  if (!apActive_ || !isFromSoftAp()) {
+    return false;
+  }
+  String apIpStr = WiFi.softAPIP().toString();
+  String host = server_.hostHeader();
+  if (!isSoftApHostMatch(host.c_str(), apIpStr.c_str())) {
+    sendNoCacheHeaders();
+    server_.sendHeader("Location", String("http://") + apIpStr + "/", true);
+    server_.send(302, "text/plain", "Redirecting to AquaCare Setup");
+    return true;
+  }
+  return false;
+}
+
+bool PortalWeb::validatePostRequest() {
+  String host = server_.hostHeader();
+  String matchedHost;
+
+  if (apActive_) {
+    String apIpStr = WiFi.softAPIP().toString();
+    if (isSoftApHostMatch(host.c_str(), apIpStr.c_str())) {
+      matchedHost = apIpStr;
+    }
+  }
+  if (matchedHost.isEmpty() && WiFi.status() == WL_CONNECTED) {
+    String staIpStr = WiFi.localIP().toString();
+    if (isSoftApHostMatch(host.c_str(), staIpStr.c_str())) {
+      matchedHost = staIpStr;
+    }
+  }
+
+  if (matchedHost.isEmpty()) {
+    sendActionPage(403,
+                   "dan",
+                   "AQUACARE / INVALID HOST",
+                   "Yêu cầu không hợp lệ",
+                   "Vui lòng truy cập trực tiếp địa chỉ IP của thiết bị trước khi gửi biểu mẫu.",
+                   "",
+                   0);
+    return false;
+  }
+
+  if (server_.hasHeader("Origin")) {
+    String origin = server_.header("Origin");
+    if (!isOriginAllowedForHost(origin.c_str(), matchedHost.c_str())) {
+      sendActionPage(403,
+                     "dan",
+                     "AQUACARE / ORIGIN BLOCKED",
+                     "Nguồn yêu cầu bị từ chối",
+                     "Yêu cầu không xuất phát từ trang cài đặt chính chủ của thiết bị.",
+                     "",
+                     0);
+      return false;
+    }
+  }
+  return true;
+}
+
 void PortalWeb::handleCaptiveRedirect() {
   if (apActive_) {
+    sendNoCacheHeaders();
     server_.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
     server_.send(302, "text/plain", "Redirecting to AquaCare Setup");
   } else {
+    sendNoCacheHeaders();
     server_.sendHeader("Location", "/", true);
     server_.send(302, "text/plain", "Redirecting to AquaCare Setup");
   }
 }
 
 void PortalWeb::handleNotFound() {
+  if (redirectIfSoftApHostMismatch()) return;
   if (apActive_) {
     String host = server_.hostHeader();
     String staIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "";
-    if (!staIp.isEmpty() && host == staIp) {
+    if (!staIp.isEmpty() && isSoftApHostMatch(host.c_str(), staIp.c_str())) {
+      sendNoCacheHeaders();
       server_.sendHeader("Location", "/", true);
       server_.send(302, "text/plain", "Redirecting to AquaCare Setup");
       return;
@@ -461,59 +500,9 @@ void PortalWeb::handleNotFound() {
     handleCaptiveRedirect();
     return;
   }
+  sendNoCacheHeaders();
   server_.sendHeader("Location", "/", true);
   server_.send(302, "text/plain", "Redirecting to AquaCare Setup");
-}
-
-void PortalWeb::handleApiStatus() {
-  if (!authorize()) return;
-  sendNoCacheHeaders();
-  RuntimeStatus st = statusFn_ ? statusFn_() : RuntimeStatus{};
-  JsonDocument doc;
-  doc["fwVersion"] = FW_VERSION;
-  doc["board"] = BOARD_MODEL;
-  doc["macColon"] = st.macColon;
-  doc["macCompact"] = st.macCompact;
-  doc["uptimeSec"] = st.uptimeSec;
-  doc["wifiConnected"] = st.wifiConnected;
-  doc["wifiSsid"] = cfg_ ? cfg_->wifiSsid : "";
-  doc["wifiIp"] = st.wifiIp;
-  doc["rssi"] = st.rssi;
-  doc["apActive"] = st.apActive;
-  doc["apSsid"] = st.apSsid;
-  doc["apIp"] = st.apIp;
-  doc["webUrl"] = st.wifiConnected
-                      ? (String("http://") + st.wifiIp + "/")
-                      : (st.apActive ? (String("http://") + st.apIp + "/") : String(""));
-  doc["mqttConnected"] = st.mqttConnected;
-  doc["mqttLastError"] = st.mqttLastError;
-  doc["mqttReturnCode"] = st.mqttReturnCode;
-  doc["mqttLastDetail"] = st.mqttLastDetail;
-  doc["ntpSynced"] = st.ntpSynced;
-  doc["isoTime"] = st.isoTime;
-  doc["mode"] = cfg_ ? dataModeToStr(cfg_->dataMode) : "uart";
-  doc["tlsMode"] = cfg_ ? tlsModeToStr(cfg_->tlsMode) : "ca";
-  doc["mqttHost"] = cfg_ ? cfg_->mqttHost : "";
-  doc["mqttPort"] = cfg_ ? cfg_->mqttPort : 0;
-  doc["mqttUser"] = (cfg_ && !cfg_->mqttUser.isEmpty()) ? cfg_->mqttUser : st.macCompact;
-  doc["telemetryIntervalSec"] = cfg_ ? cfg_->telemetryIntervalSec : DEFAULT_TELEMETRY_INTERVAL_SEC;
-  doc["heartbeatIntervalSec"] = cfg_ ? cfg_->heartbeatIntervalSec : DEFAULT_HEARTBEAT_INTERVAL_SEC;
-  doc["hasCaCert"] = cfg_ ? !cfg_->caCertPem.isEmpty() : false;
-  doc["adcMask"] = cfg_ ? cfg_->adcMask : MASK_ALL;
-  doc["nextSeq"] = st.nextSeq;
-  doc["offlineBuffered"] = st.offlineBuffered;
-  doc["offlineCapacity"] = st.offlineCapacity;
-  doc["offlineOverflowed"] = st.offlineOverflowed;
-  doc["txTelemetryCount"] = st.txTelemetryCount;
-  doc["txHeartbeatCount"] = st.txHeartbeatCount;
-  doc["rxCommandCount"] = st.rxCommandCount;
-  doc["uartRxFrames"] = st.uart.rxFrames;
-  doc["uartRxCrcErrors"] = st.uart.rxCrcErrors;
-  doc["uartTxFrames"] = st.uart.txFrames;
-
-  String out;
-  serializeJson(doc, out);
-  server_.send(200, "application/json; charset=utf-8", out);
 }
 
 void PortalWeb::sendActionPage(int httpCode,
@@ -522,10 +511,11 @@ void PortalWeb::sendActionPage(int httpCode,
                                const char* title,
                                const String& message,
                                const String& detailHtml,
-                               int refreshSec) {
+                               int refreshSec,
+                               bool showBackLink) {
   sendNoCacheHeaders();
   String html;
-  html.reserve(6144);
+  html.reserve(5120);
   html += F("<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
   if (refreshSec > 0) {
@@ -560,477 +550,650 @@ void PortalWeb::sendActionPage(int httpCode,
     html += detailHtml;
     html += F("</div>");
   }
-  html += F("<div class=\"btn-bar\"><a class=\"btn btn-pri\" href=\"/\">Quay lại trang cấu hình</a>"
-            "<a class=\"btn btn-soft\" href=\"/api/status\">Xem /api/status</a></div>"
-            "</section></main></body></html>");
+  if (showBackLink) {
+    html += F("<div class=\"btn-bar\"><a class=\"btn btn-pri btn-full\" href=\"/\">Quay lại trang cài đặt</a></div>");
+  }
+  html += F("</section></main></body></html>");
 
   server_.send(httpCode, "text/html; charset=utf-8", html);
 }
 
 void PortalWeb::handleRoot() {
-  if (!authorize()) return;
-  sendNoCacheHeaders();
-  RuntimeStatus st = statusFn_ ? statusFn_() : RuntimeStatus{};
-  const DeviceConfig& c = *cfg_;
+  if (redirectIfSoftApHostMismatch()) return;
+  if (!cfg_) {
+    sendActionPage(500, "dan", "AQUACARE / ERROR", "Lỗi hệ thống",
+                   "Bộ nhớ cấu hình chưa sẵn sàng.", "", 0, false);
+    return;
+  }
 
-  const bool allOnline = st.wifiConnected && st.mqttConnected;
-  const char* headerBadgeClass = allOnline ? "online" : (st.wifiConnected || st.apActive ? "stale" : "lost");
-  const char* headerBadgeText = allOnline
-                                    ? "Đang trực tuyến"
-                                    : (st.wifiConnected ? "Đã nối WiFi · Chờ MQTT"
-                                                        : (st.apActive ? "SoftAP Captive Portal" : "Mất kết nối"));
+  RuntimeStatus st = statusFn_ ? statusFn_() : RuntimeStatus{};
+  if (!cfg_->factory.provisioned) {
+    if (!isFactoryWebAllowed(cfg_->factory.provisioned, isFromSoftAp())) {
+      sendActionPage(403, "dan", "AQUACARE / FORBIDDEN", "Không được phép truy cập",
+                     "Chế độ cài đặt xuất xưởng chỉ khả dụng trực tiếp qua WiFi SoftAP của mạch hoặc cáp USB.",
+                     "", 0, false);
+      return;
+    }
+    lastActivityMs_ = millis();
+    renderFactoryHtml(st);
+    return;
+  }
+
+  if (!authorize()) return;
+  renderCustomerHtml(st);
+}
+
+void PortalWeb::handleFactoryPage() {
+  if (redirectIfSoftApHostMismatch()) return;
+  if (!cfg_) {
+    sendActionPage(500, "dan", "AQUACARE / ERROR", "Lỗi hệ thống",
+                   "Bộ nhớ cấu hình chưa sẵn sàng.", "", 0, false);
+    return;
+  }
+
+  if (cfg_->factory.provisioned) {
+    sendActionPage(403, "dan", "AQUACARE / LOCKED", "Đã khóa cài đặt xuất xưởng",
+                   kFactoryLockedMsg, "", 0, true);
+    return;
+  }
+
+  if (!isFactoryWebAllowed(cfg_->factory.provisioned, isFromSoftAp())) {
+    sendActionPage(403, "dan", "AQUACARE / FORBIDDEN", "Không được phép truy cập",
+                   "Trang cài đặt xuất xưởng chỉ khả dụng khi kết nối trực tiếp vào WiFi SoftAP của mạch.",
+                   "", 0, false);
+    return;
+  }
+
+  lastActivityMs_ = millis();
+  RuntimeStatus st = statusFn_ ? statusFn_() : RuntimeStatus{};
+  renderFactoryHtml(st);
+}
+
+void PortalWeb::renderFactoryHtml(const RuntimeStatus& st) {
+  sendNoCacheHeaders();
+  const FactoryConfig& f = cfg_->factory;
 
   String html;
-  html.reserve(16384);
+  html.reserve(12288);
   html += F("<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             "<meta name=\"theme-color\" content=\"#087f83\">");
   html += FPSTR(kFaviconLink);
-  html += F("<title>AquaCare · Cấu hình ESP32-S3 IoT</title><style>");
+  html += F("<title>AquaCare · Cài đặt xuất xưởng</title><style>");
   html += FPSTR(kAquaCareCss);
   html += F("</style></head><body>");
 
-  // Top Header (matches PortalLayout.tsx)
   html += F("<header class=\"app-header\"><div class=\"header-inner\">"
             "<a class=\"brand\" href=\"/\"><span class=\"brand-symbol\">");
   html += FPSTR(kBrandWaveSvg);
   html += F("</span><span class=\"brand-text\"><strong>AquaCare</strong>"
-            "<small>AQUACULTURE PLATFORM</small></span></a>"
-            "<div class=\"breadcrumb\"><span>Thiết bị IoT</span><span aria-hidden=\"true\">/</span>"
-            "<strong>Cấu hình ESP32-S3</strong></div>"
-            "<div class=\"header-meta\"><span class=\"ph-badge ");
-  html += headerBadgeClass;
-  html += F("\">");
-  html += headerBadgeText;
-  html += F("</span><span class=\"header-avatar\" aria-hidden=\"true\">AC</span></div>"
-            "</div></header>");
+            "<small>FACTORY PROVISIONING</small></span></a>"
+            "<span class=\"ph-badge waiting\">Chưa xuất xưởng</span></div></header>");
 
-  html += F("<main class=\"main\">");
-
-  // Page heading (matches PortalPage.tsx / PondPage.tsx)
-  html += F("<div class=\"page-heading\">"
-            "<span class=\"eyebrow\">THIẾT BỊ IOT · CẤU HÌNH TRỰC TIẾP</span>"
-            "<h1>AquaCare ESP32-S3 IoT Node</h1>"
-            "<p>Quản lý kết nối WiFi, MQTT TLS và chế độ dữ liệu trên bo mạch "
-            "ESP32-S3-N16R8. Hỗ trợ truy cập trực tiếp qua IP LAN và SoftAP Captive Portal.</p>"
-            "</div>");
-
-  // Hero summary card (matches PortalPage.tsx .hero-card)
-  html += F("<section class=\"hero-card\"><div class=\"hero-content\">"
-            "<span class=\"hero-kicker\"><span class=\"status-dot\"></span>AQUACARE / ");
-  html += htmlEscape(String(BOARD_MODEL));
-  html += F("</span><h2>MAC ");
+  html += F("<main class=\"main\">"
+            "<section class=\"hero-card\">"
+            "<span class=\"hero-kicker\">CÀI ĐẶT XUẤT XƯỞNG AQUACARE</span>"
+            "<h1>MAC ");
   html += htmlEscape(st.macColon);
-  html += F("</h2><p>");
-  if (st.wifiConnected) {
-    html += F("Đang kết nối WiFi <strong>");
-    html += htmlEscape(c.wifiSsid);
-    html += F("</strong> tại <strong>http://");
-    html += htmlEscape(st.wifiIp);
-    html += F("/</strong> (");
-    html += String(st.rssi);
-    html += F(" dBm).");
-  } else if (st.apActive) {
-    html += F("Đang phát SoftAP <strong>");
-    html += htmlEscape(st.apSsid);
-    html += F("</strong> tại <strong>http://");
-    html += htmlEscape(st.apIp);
-    html += F("/</strong>.");
-  } else {
-    html += F("Chưa kết nối WiFi. Giữ nút BOOT &ge; 3 giây để bật SoftAP Captive Portal.");
-  }
-  html += F("</p><div class=\"hero-tags\">"
-            "<span class=\"hero-tag\">FW ");
-  html += htmlEscape(String(FW_VERSION));
-  html += F("</span><span class=\"hero-tag\">Mode: ");
-  html += dataModeToStr(c.dataMode);
-  html += F("</span><span class=\"hero-tag\">TLS: ");
-  html += tlsModeToStr(c.tlsMode);
-  html += F("</span><span class=\"hero-tag\">Uptime: ");
-  html += String(static_cast<unsigned long long>(st.uptimeSec));
-  html += F("s</span></div></div>"
-            "<div class=\"hero-art\" aria-hidden=\"true\">"
-            "<svg viewBox=\"0 0 300 200\" fill=\"none\">"
-            "<circle cx=\"205\" cy=\"95\" r=\"83\" stroke=\"currentColor\" opacity=\".25\"/>"
-            "<circle cx=\"205\" cy=\"95\" r=\"62\" stroke=\"currentColor\" opacity=\".4\"/>"
-            "<circle cx=\"205\" cy=\"95\" r=\"42\" stroke=\"currentColor\" opacity=\".6\"/>"
-            "<path d=\"M0 132Q50 94 100 132T200 132T300 132M0 162Q50 124 100 162T200 162T300 162\" "
-            "stroke=\"currentColor\" opacity=\".32\" stroke-width=\"2\"/></svg></div></section>");
-
-  // Device Status Card
-  html += F("<section class=\"card\"><div class=\"card-head\"><div class=\"card-title\">"
-            "<span class=\"tile-icon\" aria-hidden=\"true\">"
-            "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" "
-            "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
-            "<path d=\"M5 12.55a11 11 0 0 1 14.08 0\"/><path d=\"M8.53 16.11a6 6 0 0 1 6.95 0\"/>"
-            "<path d=\"M12 20h.01\"/><path d=\"M1.42 9a16 16 0 0 1 21.16 0\"/></svg></span>"
-            "<div><h2>Trạng thái vận hành</h2><p>Thông số thời gian thực từ bo mạch ESP32-S3.</p></div>"
-            "</div><div class=\"badge-group\">"
-            "<span class=\"ph-badge ");
-  html += st.wifiConnected ? "online" : "lost";
-  html += F("\">WiFi: ");
-  html += st.wifiConnected ? "Đã kết nối" : "Chưa kết nối";
-  html += F("</span><span class=\"ph-badge ");
-  html += st.mqttConnected ? "online" : "lost";
-  html += F("\">MQTT: ");
-  html += st.mqttConnected ? "Đã kết nối" : "Ngắt kết nối";
-  html += F("</span></div></div><div class=\"stat-grid\">");
-
-  html += F("<div class=\"stat-item\"><div class=\"stat-label\">Định danh thiết bị (MAC)</div>"
-            "<div class=\"stat-value\">");
-  html += htmlEscape(st.macColon);
-  html += F("</div><div class=\"stat-sub\">MQTT topic: ");
+  html += F("</h1><p>Thiết lập thông số máy chủ một lần trước khi đóng gói giao khách. "
+            "Sau khi lưu, trang này sẽ tự khóa vĩnh viễn và chỉ thay đổi lại được qua cáp USB.</p>"
+            "<div class=\"hero-tags\">"
+            "<span class=\"hero-tag\">Topic MAC: ");
   html += htmlEscape(st.macCompact);
-  html += F("</div></div>");
+  html += F("</span><span class=\"hero-tag\">FW ");
+  html += htmlEscape(String(FW_VERSION));
+  html += F("</span><span class=\"hero-tag\">TLS VerifyCA</span></div></section>");
 
-  html += F("<div class=\"stat-item\"><div class=\"stat-label\">Mạng WiFi STA (LAN)</div><div class=\"stat-value\">");
-  if (st.wifiConnected) {
-    html += htmlEscape(st.wifiIp);
-    html += F(" (");
-    html += String(st.rssi);
-    html += F(" dBm)</div><div class=\"stat-sub\">SSID: ");
-    html += htmlEscape(c.wifiSsid);
-    html += F("</div></div>");
-  } else {
-    html += F("Chưa kết nối</div><div class=\"stat-sub\">SSID đã lưu: ");
-    html += c.wifiSsid.isEmpty() ? String("(chưa đặt)") : htmlEscape(c.wifiSsid);
-    html += F("</div></div>");
-  }
-
-  html += F("<div class=\"stat-item\"><div class=\"stat-label\">MQTT Broker</div><div class=\"stat-value\">");
-  html += htmlEscape(c.mqttHost);
-  html += F(":");
-  html += String(c.mqttPort);
-  html += F("</div><div class=\"stat-sub\">User: ");
-  html += htmlEscape(c.mqttUser.isEmpty() ? st.macCompact : c.mqttUser);
-  html += F(" · TLS: ");
-  html += tlsModeToStr(c.tlsMode);
-  if (!st.mqttConnected && !st.mqttLastDetail.isEmpty()) {
-    html += F(" · ");
-    html += htmlEscape(st.mqttLastDetail);
-  }
-  html += F("</div></div>");
-
-  html += F("<div class=\"stat-item\"><div class=\"stat-label\">Chế độ dữ liệu &amp; Kênh cảm biến</div>"
-            "<div class=\"stat-value\">");
-  html += dataModeToStr(c.dataMode);
-  html += F(" · adcMask=0x");
-  html += String(c.adcMask, HEX);
-  html += F("</div><div class=\"stat-sub\">Telemetry: ");
-  html += String(c.telemetryIntervalSec);
-  html += F("s · Heartbeat: ");
-  html += String(c.heartbeatIntervalSec);
-  html += F("s</div></div>");
-
-  html += F("<div class=\"stat-item\"><div class=\"stat-label\">SoftAP Captive Portal</div><div class=\"stat-value\">");
-  html += st.apActive ? (String("Đang bật · ") + htmlEscape(st.apIp)) : String("Đang tắt (dùng LAN IP)");
-  html += F("</div><div class=\"stat-sub\">SSID: ");
-  html += htmlEscape(st.apSsid);
-  html += F(" · Giữ BOOT &ge; 3s để bật</div></div>");
-
-  html += F("<div class=\"stat-item\"><div class=\"stat-label\">Thống kê truyền nhận</div><div class=\"stat-value\">hb=");
-  html += String(st.txHeartbeatCount);
-  html += F(" tel=");
-  html += String(st.txTelemetryCount);
-  html += F(" cmd=");
-  html += String(st.rxCommandCount);
-  html += F("</div><div class=\"stat-sub\">buf=");
-  html += String(st.offlineBuffered);
-  html += F("/");
-  html += String(st.offlineCapacity);
-  html += F(" · uartRx=");
-  html += String(st.uart.rxFrames);
-  html += F(" · crcErr=");
-  html += String(st.uart.rxCrcErrors);
-  html += F("</div></div></div></section>");
-
-  // Configuration Form Card (matches PondPage.tsx .pond-form)
-  html += F("<form class=\"card\" method=\"POST\" action=\"/save\" "
+  html += F("<form class=\"card\" method=\"POST\" action=\"/factory/save\" "
             "enctype=\"application/x-www-form-urlencoded\" autocomplete=\"off\">"
-            "<div class=\"card-head\"><div class=\"card-title\">"
-            "<span class=\"tile-icon\" aria-hidden=\"true\">"
-            "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" "
-            "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
-            "<circle cx=\"12\" cy=\"12\" r=\"3\"/>"
-            "<path d=\"m10 3-1 3-3 1-3 3 2 2-2 2 3 3 3 1 1 3h4l1-3 3-1 3-3-2-2 2-2-3-3-3-1-1-3z\"/></svg></span>"
-            "<div><h2>Cấu hình WiFi &amp; MQTT</h2>"
-            "<p>Lưu bền vững vào bộ nhớ NVS của ESP32-S3 và áp dụng tự động.</p></div>"
-            "</div></div>");
-
-  html += F("<div class=\"section-divider\">1. Kết nối WiFi (2.4 GHz)</div><div class=\"form-grid\">"
-            "<div class=\"row\"><div class=\"field\"><label for=\"wifi_ssid\">WiFi SSID</label>"
-            "<input id=\"wifi_ssid\" name=\"wifi_ssid\" value=\"");
-  html += htmlEscape(c.wifiSsid);
-  html += F("\" placeholder=\"Tên mạng WiFi 2.4 GHz\"></div>"
-            "<div class=\"field\"><label for=\"wifi_pass\">WiFi Password</label>"
-            "<input id=\"wifi_pass\" type=\"password\" name=\"wifi_pass\" autocomplete=\"new-password\" placeholder=\"");
-  html += c.wifiPass.isEmpty() ? F("(chưa đặt)") : F("(đã lưu — để trống để giữ nguyên)");
-  html += F("\"><label class=\"check-row\">"
-            "<input type=\"checkbox\" name=\"clear_wifi_pass\" value=\"1\"> Xóa mật khẩu WiFi (mạng mở)</label>"
-            "</div></div></div>");
-
-  html += F("<div class=\"section-divider\">2. Kết nối MQTT Broker &amp; Bảo mật TLS</div><div class=\"form-grid\">"
-            "<div class=\"row\"><div class=\"field\"><label for=\"mqtt_host\">MQTT Host / IP</label>"
-            "<input id=\"mqtt_host\" name=\"mqtt_host\" value=\"");
-  html += htmlEscape(c.mqttHost);
-  html += F("\" placeholder=\"192.168.58.26\"></div>"
-            "<div class=\"field\"><label for=\"mqtt_port\">MQTT Port</label>"
-            "<input id=\"mqtt_port\" type=\"number\" name=\"mqtt_port\" min=\"1\" max=\"65535\" value=\"");
-  html += String(c.mqttPort);
+            "<h2>Thông số xuất xưởng</h2>"
+            "<p class=\"card-sub\">TLS VerifyCA luôn được bật bắt buộc. Để trống ô CA PEM để dùng "
+            "chứng chỉ gốc Let's Encrypt ISRG Root X1 nhúng sẵn.</p>"
+            "<div class=\"form-grid\">"
+            "<div class=\"row\"><div class=\"field\"><label for=\"mqtt_host\">MQTT Host (tên miền / IP)</label>"
+            "<input id=\"mqtt_host\" name=\"mqtt_host\" required maxlength=\"253\" value=\"");
+  html += htmlEscape(f.mqttHost);
+  html += F("\" placeholder=\"mqtt.aquacare.vn\"></div>"
+            "<div class=\"field\"><label for=\"mqtt_port\">MQTT Port (TLS)</label>"
+            "<input id=\"mqtt_port\" type=\"number\" name=\"mqtt_port\" required min=\"1\" max=\"65535\" value=\"");
+  html += String(f.mqttPort);
   html += F("\"></div></div>"
             "<div class=\"row\"><div class=\"field\"><label for=\"mqtt_user\">MQTT Username</label>"
             "<input id=\"mqtt_user\" name=\"mqtt_user\" value=\"");
-  html += htmlEscape(c.mqttUser);
+  html += htmlEscape(f.mqttUser);
   html += F("\" placeholder=\"Để trống = ");
   html += htmlEscape(st.macCompact);
-  html += F("\"></div><div class=\"field\"><label for=\"mqtt_pass\">MQTT Password</label>"
-            "<input id=\"mqtt_pass\" type=\"password\" name=\"mqtt_pass\" autocomplete=\"new-password\" placeholder=\"");
-  html += c.mqttPass.isEmpty() ? F("(trống)") : F("(đã lưu — để trống để giữ nguyên)");
-  html += F("\"></div></div>"
-            "<div class=\"hint\">Mỗi bo dùng tài khoản riêng theo MAC: <code>");
-  html += htmlEscape(st.macCompact);
-  html += F("</code>. Không dùng tài khoản của service.</div></div>");
-
-  html += F("<div class=\"section-divider\">3. Chế độ dữ liệu &amp; Chu kỳ gửi</div><div class=\"form-grid\">"
-            "<div class=\"row\"><div class=\"field\"><label for=\"tls_mode\">TLS Mode</label>"
-            "<select id=\"tls_mode\" name=\"tls_mode\" autocomplete=\"off\">");
-  html += String("<option value=\"ca\"") + (c.tlsMode == TlsMode::VerifyCA ? " selected" : "") +
-          ">ca (TLS 8883, kiểm chứng chỉ broker)</option>";
-  html += String("<option value=\"insecure\"") + (c.tlsMode == TlsMode::Insecure ? " selected" : "") +
-          ">insecure (không an toàn, chỉ để chẩn đoán)</option>";
-  html += String("<option value=\"off\"") + (c.tlsMode == TlsMode::Off ? " selected" : "") +
-          ">off (Plain TCP 1883)</option>";
-  html += F("</select></div>"
+  html += F("\"></div><div class=\"field\"><label for=\"mqtt_pass\">MQTT Password (bắt buộc)</label>"
+            "<input id=\"mqtt_pass\" type=\"password\" name=\"mqtt_pass\" required autocomplete=\"new-password\" "
+            "placeholder=\"Nhập mật khẩu tài khoản MQTT của bo\"></div></div>"
+            "<div class=\"row\"><div class=\"field\"><label for=\"portal_pass\">Mật khẩu WiFi SoftAP (8–63 ký tự)</label>"
+            "<input id=\"portal_pass\" type=\"password\" name=\"portal_pass\" minlength=\"8\" maxlength=\"63\" "
+            "autocomplete=\"new-password\" placeholder=\"Để trống = giữ mật khẩu ngẫu nhiên hiện tại\">"
+            "<div class=\"hint\">Nhập mật khẩu khớp với tem QR in dán trên hộp thiết bị, hoặc để trống để giữ nguyên.</div></div>"
             "<div class=\"field\"><label for=\"data_mode\">Chế độ dữ liệu (Data Mode)</label>"
-            "<select id=\"data_mode\" name=\"data_mode\" autocomplete=\"off\">");
-  html += String("<option value=\"uart\"") + (c.dataMode == DataMode::Uart ? " selected" : "") +
-          ">uart (Heartbeat + cầu nối STM32 GPIO17/18)</option>";
-  html += String("<option value=\"sim\"") + (c.dataMode == DataMode::Sim ? " selected" : "") +
-          ">sim (Heartbeat + telemetry mẫu test E2E)</option>";
-  html += F("</select>"
-            "<div class=\"mode-presets\" role=\"group\" aria-label=\"Chọn nhanh Data Mode\">"
-            "<button type=\"button\" data-mode=\"uart\" aria-pressed=\"");
-  html += (c.dataMode == DataMode::Uart ? "true" : "false");
-  html += F("\">uart · STM32</button><button type=\"button\" data-mode=\"sim\" aria-pressed=\"");
-  html += (c.dataMode == DataMode::Sim ? "true" : "false");
-  html += F("\">sim · Test E2E</button></div></div></div>");
+            "<select id=\"data_mode\" name=\"data_mode\">"
+            "<option value=\"uart\"");
+  if (f.dataMode == DataMode::Uart) html += F(" selected");
+  html += F(">uart (STM32 GPIO17/18)</option><option value=\"sim\"");
+  if (f.dataMode == DataMode::Sim) html += F(" selected");
+  html += F(">sim (Test E2E giả lập)</option></select></div></div>"
+            "<div class=\"field\"><label for=\"ca_pem\">CA Certificate PEM (tùy chọn)</label>"
+            "<textarea id=\"ca_pem\" name=\"ca_pem\" placeholder=\"Để trống = dùng Let's Encrypt ISRG Root X1 nhúng sẵn\"></textarea>"
+            "<div class=\"hint\">Chỉ dán CA PEM riêng nếu dùng broker nội bộ không dùng Let's Encrypt.</div></div>"
+            "</div><div class=\"btn-bar\">"
+            "<button class=\"btn btn-pri btn-full\" type=\"submit\">Lưu &amp; Khóa cài đặt xuất xưởng</button>"
+            "</div></form></main>"
+            "<footer class=\"app-footer\"><span>&copy; AquaCare</span><span>Factory Setup · ");
+  html += htmlEscape(String(FW_VERSION));
+  html += F("</span></footer></body></html>");
 
-  html += F("<div class=\"row\"><div class=\"field\"><label for=\"tel_sec\">Chu kỳ Telemetry sim (giây)</label>"
-            "<input id=\"tel_sec\" type=\"number\" name=\"tel_sec\" min=\"1\" max=\"3600\" value=\"");
-  html += String(c.telemetryIntervalSec);
-  html += F("\"></div><div class=\"field\"><label for=\"hb_sec\">Chu kỳ Heartbeat (15–30 giây)</label>"
-            "<input id=\"hb_sec\" type=\"number\" name=\"hb_sec\" min=\"15\" max=\"30\" value=\"");
-  html += String(c.heartbeatIntervalSec);
-  html += F("\"></div></div>");
+  server_.send(200, "text/html; charset=utf-8", html);
+}
 
-  html += F("<div class=\"field\"><label for=\"ca_pem\">CA Certificate PEM (bắt buộc khi TLS = ca)</label>"
-            "<textarea id=\"ca_pem\" name=\"ca_pem\" placeholder=\"-----BEGIN CERTIFICATE-----\">");
-  html += htmlEscape(c.caCertPem);
-  html += F("</textarea><div class=\"hint\">Dán cả dòng BEGIN và END. Thiếu CA thì bo không kết nối MQTT.</div>"
-            "</div></div>");
-
-  html += F("<div class=\"btn-bar\"><button class=\"btn btn-pri\" type=\"submit\">Lưu &amp; Áp dụng</button></div></form>");
-
-  // Device Control Card
-  html += F("<section class=\"card\"><div class=\"card-head\"><div class=\"card-title\">"
-            "<span class=\"tile-icon\" aria-hidden=\"true\">"
-            "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" "
-            "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
-            "<path d=\"M18.36 6.64a9 9 0 1 1-12.73 0\"/><line x1=\"12\" y1=\"2\" x2=\"12\" y2=\"12\"/></svg></span>"
-            "<div><h2>Điều khiển thiết bị</h2>"
-            "<p>Khởi động lại bo mạch hoặc xóa toàn bộ cấu hình NVS về mặc định ban đầu.</p></div>"
-            "</div></div><div class=\"btn-bar\" style=\"margin-top:0\">"
-            "<form method=\"POST\" action=\"/reboot\" style=\"margin:0\">"
-            "<button class=\"btn btn-warn\" type=\"submit\">Khởi động lại</button></form>"
-            "<form method=\"POST\" action=\"/reset\" style=\"margin:0\" "
-            "onsubmit=\"return confirm('Xóa toàn bộ cấu hình NVS và quay về SoftAP mặc định?')\">"
-            "<button class=\"btn btn-dan\" type=\"submit\">Reset cấu hình gốc</button></form>"
-            "<a class=\"btn btn-soft\" href=\"/api/status\">JSON /api/status</a></div>");
-
-  html += F("<div class=\"foundation-note\"><span class=\"note-icon\" aria-hidden=\"true\">i</span><div>"
-            "<strong>Truy cập &amp; Chẩn đoán</strong><p>"
-            "Giao diện cấu hình hoạt động đồng thời qua mạng LAN");
-  if (st.wifiConnected) {
-    html += F(" (<code>http://");
-    html += htmlEscape(st.wifiIp);
-    html += F("/</code>)");
+void PortalWeb::handleFactorySave() {
+  if (!cfg_) {
+    sendActionPage(500, "dan", "AQUACARE / ERROR", "Lỗi hệ thống",
+                   "Bộ nhớ cấu hình chưa sẵn sàng.", "", 0, false);
+    return;
   }
-  html += F(" và SoftAP Captive Portal (<code>http://192.168.4.1/</code> khi giữ nút <code>BOOT</code> &ge; 3 giây). "
-            "Serial CLI: 115200 baud (<code>help</code>, <code>status</code>).</p></div></div></section>");
+
+  // Luôn khóa vĩnh viễn sau khi đã xuất xưởng
+  if (cfg_->factory.provisioned) {
+    sendActionPage(403, "dan", "AQUACARE / LOCKED", "Đã khóa cài đặt xuất xưởng",
+                   kFactoryLockedMsg, "", 0, true);
+    return;
+  }
+
+  if (!isFactoryWebAllowed(cfg_->factory.provisioned, isFromSoftAp())) {
+    sendActionPage(403, "dan", "AQUACARE / FORBIDDEN", "Không được phép truy cập",
+                   "Chỉ chấp nhận cài đặt xuất xưởng qua WiFi SoftAP của thiết bị.",
+                   "", 0, false);
+    return;
+  }
+
+  if (!validatePostRequest()) return;
+  lastActivityMs_ = millis();
+
+  FactoryConfig nextFac = cfg_->factory;
+
+  String host = server_.hasArg("mqtt_host") ? server_.arg("mqtt_host") : "";
+  host.trim();
+  if (!isValidMqttHost(host.c_str())) {
+    sendActionPage(400, "dan", "AQUACARE / INVALID INPUT", "Tên miền MQTT không hợp lệ",
+                   "Vui lòng nhập tên miền hoặc IP hợp lệ (chỉ gồm chữ cái, chữ số, dấu chấm, dấu gạch ngang).",
+                   "", 0, true);
+    return;
+  }
+
+  int port = server_.hasArg("mqtt_port") ? server_.arg("mqtt_port").toInt() : 0;
+  if (port < 1 || port > 65535) {
+    sendActionPage(400, "dan", "AQUACARE / INVALID INPUT", "Cổng MQTT không hợp lệ",
+                   "Cổng MQTT phải nằm trong khoảng 1 đến 65535 (mặc định 8883).",
+                   "", 0, true);
+    return;
+  }
+
+  String mqttPass = server_.hasArg("mqtt_pass") ? server_.arg("mqtt_pass") : "";
+  if (mqttPass.isEmpty()) {
+    sendActionPage(400, "dan", "AQUACARE / INVALID INPUT", "Thiếu mật khẩu MQTT",
+                   "Mật khẩu tài khoản MQTT của bo mạch không được để trống khi xuất xưởng.",
+                   "", 0, true);
+    return;
+  }
+
+  String portalPass = server_.hasArg("portal_pass") ? server_.arg("portal_pass") : "";
+  if (!portalPass.isEmpty()) {
+    if (!isValidPortalPass(portalPass.c_str())) {
+      sendActionPage(400, "dan", "AQUACARE / INVALID INPUT", "Mật khẩu WiFi SoftAP không hợp lệ",
+                     "Mật khẩu WiFi SoftAP phải dài từ 8 đến 63 ký tự ASCII in được.",
+                     "", 0, true);
+      return;
+    }
+    nextFac.portalPass = portalPass;
+  } else if (!isValidPortalPass(nextFac.portalPass.c_str())) {
+    sendActionPage(400, "dan", "AQUACARE / INVALID INPUT", "Thiếu mật khẩu WiFi SoftAP",
+                   "Vui lòng nhập mật khẩu WiFi SoftAP dài 8–63 ký tự.",
+                   "", 0, true);
+    return;
+  }
+
+  nextFac.mqttHost = host;
+  nextFac.mqttPort = static_cast<uint16_t>(port);
+  nextFac.mqttUser = server_.hasArg("mqtt_user") ? server_.arg("mqtt_user") : "";
+  nextFac.mqttUser.trim();
+  nextFac.mqttPass = mqttPass;
+  nextFac.tlsMode = TlsMode::VerifyCA;
+  nextFac.caCertPem = server_.hasArg("ca_pem") ? server_.arg("ca_pem") : "";
+  nextFac.caCertPem.replace("\r\n", "\n");
+  nextFac.caCertPem.trim();
+  if (!isValidCaPemFormat(nextFac.caCertPem.c_str())) {
+    sendActionPage(400, "dan", "AQUACARE / INVALID INPUT", "Chứng chỉ CA PEM không hợp lệ",
+                   "CA tùy chỉnh phải ở định dạng PEM (gồm BEGIN/END CERTIFICATE, tối đa 3500 ký tự) "
+                   "hoặc để trống để dùng Let's Encrypt ISRG Root X1 tích hợp.",
+                   "", 0, true);
+    return;
+  }
+
+  if (server_.hasArg("data_mode")) {
+    DataMode dm = nextFac.dataMode;
+    if (parseDataMode(server_.arg("data_mode"), dm)) {
+      nextFac.dataMode = dm;
+    }
+  }
+  nextFac.provisioned = true;
+
+  Serial.printf("[PORTAL] Factory provisioned via SoftAP: host=%s:%u mode=%s ca=%s\n",
+                nextFac.mqttHost.c_str(),
+                nextFac.mqttPort,
+                dataModeToStr(nextFac.dataMode),
+                nextFac.caCertPem.isEmpty() ? "embedded-isrg-x1" : "custom-pem");
+
+  bool saved = onFactorySave_ ? onFactorySave_(nextFac) : false;
+  if (!saved) {
+    sendActionPage(500, "dan", "AQUACARE / NVS ERROR", "Lưu cài đặt xuất xưởng thất bại",
+                   "Không thể ghi cấu hình vào phân vùng NVS. Vui lòng thử lại hoặc dùng cáp USB CLI.",
+                   "", 0, true);
+    return;
+  }
+
+  String detail;
+  detail.reserve(384);
+  detail += F("<div class=\"action-kv\">"
+              "<span>Máy chủ</span><strong>");
+  detail += htmlEscape(nextFac.mqttHost) + ":" + String(nextFac.mqttPort);
+  detail += F("</strong><span>Bảo mật</span><strong>TLS VerifyCA (");
+  detail += nextFac.caCertPem.isEmpty() ? F("ISRG Root X1 nhúng") : F("Custom PEM");
+  detail += F(")</strong><span>Chế độ dữ liệu</span><strong>");
+  detail += dataModeToStr(nextFac.dataMode);
+  detail += F("</strong><span>Trạng thái</span><strong>Đã khóa xuất xưởng</strong></div>");
+
+  sendActionPage(200,
+                 "",
+                 "AQUACARE / FACTORY LOCKED",
+                 "Hoàn tất cài đặt xuất xưởng",
+                 "Thông số xuất xưởng đã được lưu an toàn và khóa trang cài đặt kỹ thuật. "
+                 "Thiết bị đã sẵn sàng chuyển sang chế độ cài đặt WiFi cho khách hàng.",
+                 detail,
+                 3,
+                 true);
+}
+
+void PortalWeb::renderCustomerHtml(const RuntimeStatus& st) {
+  sendNoCacheHeaders();
+  const CustomerWifiConfig& w = cfg_->wifi;
+
+  String html;
+  html.reserve(12288);
+  html += F("<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<meta name=\"theme-color\" content=\"#087f83\">");
+  html += FPSTR(kFaviconLink);
+  html += F("<title>AquaCare · Cài đặt WiFi</title><style>");
+  html += FPSTR(kAquaCareCss);
+  html += F("</style></head><body>");
+
+  html += F("<header class=\"app-header\"><div class=\"header-inner\">"
+            "<a class=\"brand\" href=\"/\"><span class=\"brand-symbol\">");
+  html += FPSTR(kBrandWaveSvg);
+  html += F("</span><span class=\"brand-text\"><strong>AquaCare</strong>"
+            "<small>CÀI ĐẶT WIFI THIẾT BỊ</small></span></a>"
+            "<span class=\"ph-badge ");
+  html += badgeClassForLedState(st.ledState);
+  html += F("\">");
+  html += htmlEscape(String(ledStateViLabel(st.ledState)));
+  html += F("</span></div></header>");
+
+  html += F("<main class=\"main\">");
+
+  // Hero status card (customer-friendly, zero technical/factory parameters)
+  html += F("<section class=\"hero-card\">"
+            "<span class=\"hero-kicker\">THIẾT BỊ AQUACARE</span>"
+            "<h1>Cài đặt kết nối WiFi</h1><p>");
+  html += htmlEscape(st.ledStateDetail);
+  html += F("</p><div class=\"hero-tags\">"
+            "<span class=\"hero-tag\">MAC ");
+  html += htmlEscape(st.macColon);
+  html += F("</span>");
+  if (st.wifiConnected && !w.ssid.isEmpty()) {
+    html += F("<span class=\"hero-tag\">WiFi: ");
+    html += htmlEscape(w.ssid);
+    html += F(" (");
+    html += String(st.rssi);
+    html += F(" dBm)</span>");
+  } else if (!w.ssid.isEmpty()) {
+    html += F("<span class=\"hero-tag\">WiFi đã lưu: ");
+    html += htmlEscape(w.ssid);
+    html += F("</span>");
+  }
+  html += F("</div></section>");
+
+  // Prominent 2.4 GHz notice
+  html += F("<section class=\"notice-24g\" role=\"note\">"
+            "<span class=\"notice-badge\">2,4 GHz</span>"
+            "<div><strong>Chỉ hỗ trợ WiFi 2,4 GHz</strong>"
+            "<p>Thiết bị AquaCare chỉ kết nối được mạng WiFi băng tần 2,4 GHz "
+            "(không hỗ trợ mạng 5 GHz). Hãy chọn đúng tên mạng WiFi 2,4 GHz tại ao nuôi.</p></div></section>");
+
+  // WiFi configuration form (ONLY WiFi fields)
+  html += F("<form class=\"card\" method=\"POST\" action=\"/save\" "
+            "enctype=\"application/x-www-form-urlencoded\" autocomplete=\"off\">"
+            "<h2>Kết nối mạng WiFi</h2>"
+            "<p class=\"card-sub\">Chọn mạng WiFi 2,4 GHz bên dưới hoặc nhập thủ công tên mạng và mật khẩu.</p>"
+            "<div class=\"scan-bar\">"
+            "<span class=\"hint\" style=\"margin:0\">Mạng WiFi 2,4 GHz quanh thiết bị</span>"
+            "<button type=\"button\" class=\"btn btn-soft\" id=\"btn_scan\" style=\"padding:8px 14px;font-size:13px\">"
+            "Quét WiFi 2,4 GHz</button></div>"
+            "<div id=\"scan_status\" class=\"hint\" style=\"margin:0 0 8px\"></div>"
+            "<div id=\"scan_list\" class=\"scan-list\"></div>"
+            "<div class=\"form-grid\" style=\"margin-top:12px\">"
+            "<div class=\"field\"><label for=\"wifi_ssid\">Tên WiFi (SSID)</label>"
+            "<input id=\"wifi_ssid\" name=\"wifi_ssid\" required maxlength=\"32\" value=\"");
+  html += htmlEscape(w.ssid);
+  html += F("\" placeholder=\"Nhập tên mạng WiFi 2,4 GHz\"></div>"
+            "<div class=\"field\"><label for=\"wifi_pass\">Mật khẩu WiFi</label>"
+            "<div class=\"pass-wrap\">"
+            "<input id=\"wifi_pass\" type=\"password\" name=\"wifi_pass\" maxlength=\"63\" "
+            "autocomplete=\"new-password\" placeholder=\"");
+  html += w.pass.isEmpty() ? F("Nhập mật khẩu WiFi") : F("Đã lưu — để trống nếu không đổi");
+  html += F("\"><button type=\"button\" class=\"btn-eye\" id=\"btn_toggle_pass\" aria-label=\"Hiện mật khẩu\">Hiện</button>"
+            "</div><label class=\"check-row\">"
+            "<input type=\"checkbox\" id=\"clear_wifi_pass\" name=\"clear_wifi_pass\" value=\"1\">"
+            " Mạng WiFi mở (không có mật khẩu)</label></div>"
+            "</div><div class=\"btn-bar\">"
+            "<button class=\"btn btn-pri btn-full\" type=\"submit\">Lưu &amp; Kết nối WiFi</button>"
+            "</div></form>");
+
+  // Quick device actions (customer-safe)
+  html += F("<section class=\"card\"><h2>Thao tác nhanh</h2>"
+            "<p class=\"card-sub\">Nếu đổi bộ phát WiFi mới, bạn có thể xóa mạng WiFi cũ để cài lại.</p>"
+            "<div class=\"btn-bar\" style=\"margin-top:0\">"
+            "<form method=\"POST\" action=\"/wifi-reset\" style=\"margin:0;flex:1\" "
+            "onsubmit=\"return confirm('Quên mạng WiFi hiện tại để cài mạng WiFi khác?')\">"
+            "<button class=\"btn btn-warn btn-full\" type=\"submit\">Quên WiFi hiện tại</button></form>"
+            "<form method=\"POST\" action=\"/reboot\" style=\"margin:0;flex:1\">"
+            "<button class=\"btn btn-soft btn-full\" type=\"submit\">Khởi động lại thiết bị</button></form>"
+            "</div></section>");
 
   html += F("</main><footer class=\"app-footer\">"
-            "<span>&copy; AquaCare &middot; OOSD</span>"
-            "<span>ESP32-S3 IoT Node &middot; ");
-  html += htmlEscape(String(FW_VERSION));
+            "<span>&copy; AquaCare</span>"
+            "<span>MAC ");
+  html += htmlEscape(st.macColon);
   html += F("</span></footer>");
 
-  // Lightweight offline JS: keeps one-tap Data Mode pills synced with <select name="data_mode">
-  // (helps mobile/iOS Captive Portal sheets where picker wheels can miss 'Done'; form still works 100% with JS off)
+  // Optional progressive enhancement JS (form works 100% even with JS disabled)
   html += F("<script>(function(){"
-            "var s=document.getElementById('data_mode');"
-            "if(!s)return;"
-            "var b=document.querySelectorAll('.mode-presets button');"
-            "function sync(){for(var i=0;i<b.length;i++){b[i].setAttribute('aria-pressed',b[i].getAttribute('data-mode')===s.value?'true':'false');}}"
-            "for(var i=0;i<b.length;i++){b[i].addEventListener('click',function(){s.value=this.getAttribute('data-mode');sync();});}"
-            "s.addEventListener('change',sync);"
+            "var pw=document.getElementById('wifi_pass');"
+            "var tg=document.getElementById('btn_toggle_pass');"
+            "if(pw&&tg){tg.addEventListener('click',function(){"
+            "var show=(pw.type==='password');pw.type=show?'text':'password';tg.textContent=show?'Ẩn':'Hiện';"
+            "});}"
+            "var btn=document.getElementById('btn_scan');"
+            "var st=document.getElementById('scan_status');"
+            "var list=document.getElementById('scan_list');"
+            "var ssidIn=document.getElementById('wifi_ssid');"
+            "var openChk=document.getElementById('clear_wifi_pass');"
+            "if(!btn||!list)return;"
+            "btn.addEventListener('click',function(){"
+            "btn.disabled=true;st.textContent='Đang quét mạng WiFi 2,4 GHz...';list.innerHTML='';"
+            "fetch('/api/scan',{cache:'no-store'}).then(function(r){return r.json();}).then(function(arr){"
+            "btn.disabled=false;"
+            "if(!arr||!arr.length){st.textContent='Không tìm thấy mạng WiFi 2,4 GHz nào. Hãy thử quét lại hoặc nhập thủ công.';return;}"
+            "st.textContent='Chạm vào tên WiFi để tự điền:';"
+            "for(var i=0;i<arr.length;i++){(function(n){"
+            "var b=document.createElement('button');b.type='button';b.className='scan-item';"
+            "var s1=document.createElement('span');s1.textContent=n.ssid;"
+            "var s2=document.createElement('span');s2.className='scan-meta';"
+            "s2.textContent=(n.open?'Mở · ':'Khóa · ')+n.rssi+' dBm';"
+            "b.appendChild(s1);b.appendChild(s2);"
+            "b.addEventListener('click',function(){"
+            "if(ssidIn)ssidIn.value=n.ssid;"
+            "if(openChk)openChk.checked=!!n.open;"
+            "if(pw&&!n.open)pw.focus();"
+            "});list.appendChild(b);})(arr[i]);}"
+            "}).catch(function(){btn.disabled=false;st.textContent='Không quét được WiFi. Bạn vẫn có thể nhập tên WiFi thủ công.';});"
+            "});})();</script></body></html>");
+
+  server_.send(200, "text/html; charset=utf-8", html);
+}
+
+void PortalWeb::sendConnectingPage(const String& targetSsid) {
+  sendNoCacheHeaders();
+  String html;
+  html.reserve(6144);
+  html += F("<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+  html += FPSTR(kFaviconLink);
+  html += F("<title>AquaCare · Đang kết nối WiFi</title><style>");
+  html += FPSTR(kAquaCareCss);
+  html += F("</style></head><body><main class=\"action-wrap\">"
+            "<section class=\"action-card warn\" id=\"status_card\">"
+            "<div class=\"action-icon\" id=\"status_icon\" aria-hidden=\"true\">&#8635;</div>"
+            "<span class=\"action-label\" id=\"status_badge\">AQUACARE / ĐANG KẾT NỐI</span>"
+            "<h1 id=\"status_title\">Đang kết nối WiFi...</h1>"
+            "<p id=\"status_msg\">Thiết bị đang kết nối tới mạng WiFi <strong>");
+  html += htmlEscape(targetSsid);
+  html += F("</strong>. Vui lòng chờ trong giây lát (tối đa 15–20 giây).</p>"
+            "<div class=\"action-detail\"><div class=\"action-kv\">"
+            "<span>Mạng WiFi</span><strong>");
+  html += htmlEscape(targetSsid);
+  html += F("</strong><span>Trạng thái</span><strong id=\"status_live\">Đang kết nối...</strong></div></div>"
+            "<div class=\"btn-bar\"><a class=\"btn btn-pri btn-full\" href=\"/\">Quay lại trang cài đặt WiFi</a></div>"
+            "</section></main>"
+            "<script>(function(){"
+            "var card=document.getElementById('status_card');"
+            "var icon=document.getElementById('status_icon');"
+            "var badge=document.getElementById('status_badge');"
+            "var title=document.getElementById('status_title');"
+            "var msg=document.getElementById('status_msg');"
+            "var live=document.getElementById('status_live');"
+            "var tries=0;"
+            "function poll(){"
+            "tries++;"
+            "fetch('/api/status',{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){"
+            "if(!d)return;"
+            "if(live)live.textContent=d.stateDetail||d.stateLabel||'Đang kết nối...';"
+            "if(d.state==='online'){"
+            "card.className='action-card';"
+            "icon.textContent='✓';"
+            "badge.textContent='AQUACARE / ĐÃ KẾT NỐI';"
+            "title.textContent='Kết nối thành công!';"
+            "msg.textContent='Thiết bị AquaCare đã trực tuyến. Bạn có thể đóng trang này và mở ứng dụng AquaCare.';"
+            "return;"
+            "}"
+            "if(d.state==='error'){"
+            "card.className='action-card dan';"
+            "icon.textContent='!';"
+            "badge.textContent='AQUACARE / LỖI KẾT NỐI';"
+            "title.textContent='Không thể kết nối WiFi';"
+            "msg.textContent=(d.stateDetail||'Sai mật khẩu WiFi hoặc không có Internet.')+' Hãy quay lại để kiểm tra thông tin WiFi.';"
+            "return;"
+            "}"
+            "if(tries<25)setTimeout(poll,2000);"
+            "}).catch(function(){if(tries<25)setTimeout(poll,2500);});"
+            "}"
+            "setTimeout(poll,2000);"
             "})();</script></body></html>");
 
   server_.send(200, "text/html; charset=utf-8", html);
 }
 
-void PortalWeb::handleSave() {
+void PortalWeb::handleCustomerWifiSave() {
   if (!authorize()) return;
+  if (!validatePostRequest()) return;
   if (!cfg_) {
-    sendActionPage(500,
-                   "dan",
-                   "AQUACARE / SYSTEM ERROR",
-                   "Không thể truy cập cấu hình",
-                   "Bộ nhớ cấu hình chưa sẵn sàng trên thiết bị.",
-                   "",
-                   0);
+    sendActionPage(500, "dan", "AQUACARE / ERROR", "Lỗi hệ thống",
+                   "Bộ nhớ cấu hình chưa sẵn sàng.", "", 0, true);
     return;
   }
 
-  DeviceConfig next = *cfg_;
-  if (server_.hasArg("wifi_ssid")) {
-    next.wifiSsid = server_.arg("wifi_ssid");
-    next.wifiSsid.trim();
-  }
-  if (server_.hasArg("clear_wifi_pass") && server_.arg("clear_wifi_pass") == "1") {
-    next.wifiPass = "";
-  } else if (server_.hasArg("wifi_pass") && server_.arg("wifi_pass").length() > 0) {
-    next.wifiPass = server_.arg("wifi_pass");
+  if (!cfg_->factory.provisioned) {
+    sendActionPage(403, "dan", "AQUACARE / UNPROVISIONED", "Thiết bị chưa cài đặt xuất xưởng",
+                   "Vui lòng hoàn tất bước cài đặt xuất xưởng trước khi cấu hình WiFi khách hàng.",
+                   "", 0, true);
+    return;
   }
 
-  if (server_.hasArg("mqtt_host")) {
-    next.mqttHost = server_.arg("mqtt_host");
-    next.mqttHost.trim();
-  }
-  if (server_.hasArg("mqtt_port")) {
-    int p = server_.arg("mqtt_port").toInt();
-    if (p >= 1 && p <= 65535) next.mqttPort = static_cast<uint16_t>(p);
-  }
-  if (server_.hasArg("mqtt_user")) {
-    next.mqttUser = server_.arg("mqtt_user");
-    next.mqttUser.trim();
-  }
-  if (server_.hasArg("mqtt_pass") && server_.arg("mqtt_pass").length() > 0) {
-    next.mqttPass = server_.arg("mqtt_pass");
+  // CHỈ đọc đúng 3 trường WiFi của khách hàng; hoàn toàn bỏ qua mọi tham số khác (mqtt_*, tls_*, ca_*, ...)
+  CustomerWifiConfig nextWifi = cfg_->wifi;
+  String rawSsid = server_.hasArg("wifi_ssid") ? server_.arg("wifi_ssid") : "";
+  rawSsid.trim();
+
+  if (!isValidWifiSsid(rawSsid.c_str())) {
+    sendActionPage(400, "dan", "AQUACARE / INVALID WIFI", "Tên WiFi không hợp lệ",
+                   "Tên WiFi (SSID) không được để trống, dài tối đa 32 ký tự và không chứa ký tự điều khiển.",
+                   "", 0, true);
+    return;
   }
 
-  if (server_.hasArg("tls_mode")) {
-    TlsMode tm = next.tlsMode;
-    if (parseTlsMode(server_.arg("tls_mode"), tm)) {
-      next.tlsMode = tm;
-    }
+  bool ssidChanged = (rawSsid != cfg_->wifi.ssid);
+  nextWifi.ssid = rawSsid;
+
+  bool clearPass = server_.hasArg("clear_wifi_pass") && server_.arg("clear_wifi_pass") == "1";
+  String rawPass = server_.hasArg("wifi_pass") ? server_.arg("wifi_pass") : "";
+  if (!clearPass && !isValidWifiPass(rawPass.c_str())) {
+    sendActionPage(400, "dan", "AQUACARE / INVALID WIFI", "Mật khẩu WiFi không hợp lệ",
+                   "Mật khẩu WiFi tối đa 64 ký tự và không được chứa ký tự điều khiển.",
+                   "", 0, true);
+    return;
+  }
+  if (clearPass) {
+    nextWifi.pass = "";
+  } else if (!rawPass.isEmpty()) {
+    nextWifi.pass = rawPass;
+  } else if (ssidChanged) {
+    // Đổi sang mạng WiFi mới nhưng không nhập mật khẩu -> coi như mạng mở, không dùng mật khẩu mạng cũ
+    nextWifi.pass = "";
   }
 
-  String rawMode;
-  if (server_.hasArg("data_mode")) {
-    rawMode = server_.arg("data_mode");
-  } else if (server_.hasArg("mode")) {
-    rawMode = server_.arg("mode");
-  }
-  if (!rawMode.isEmpty()) {
-    DataMode dm = next.dataMode;
-    if (parseDataMode(rawMode, dm)) {
-      next.dataMode = dm;
-    }
+  Serial.printf("[PORTAL] POST /save (customer WiFi): ssid='%s' pass=%s\n",
+                nextWifi.ssid.c_str(),
+                nextWifi.pass.isEmpty() ? "(open)" : "***");
+
+  bool saved = onWifiSave_ ? onWifiSave_(nextWifi) : false;
+  if (!saved) {
+    sendActionPage(500, "dan", "AQUACARE / NVS ERROR", "Lưu WiFi thất bại",
+                   "Không thể lưu thông tin WiFi vào thiết bị. Vui lòng thử lại.",
+                   "", 0, true);
+    return;
   }
 
-  if (server_.hasArg("tel_sec")) {
-    int t = server_.arg("tel_sec").toInt();
-    if (t >= 1 && t <= 3600) next.telemetryIntervalSec = static_cast<uint16_t>(t);
-  }
-  if (server_.hasArg("hb_sec")) {
-    int h = server_.arg("hb_sec").toInt();
-    if (h < MIN_HEARTBEAT_INTERVAL_SEC) h = MIN_HEARTBEAT_INTERVAL_SEC;
-    if (h > MAX_HEARTBEAT_INTERVAL_SEC) h = MAX_HEARTBEAT_INTERVAL_SEC;
-    next.heartbeatIntervalSec = static_cast<uint16_t>(h);
-  }
-  if (server_.hasArg("ca_pem")) {
-    next.caCertPem = server_.arg("ca_pem");
-    next.caCertPem.trim();
-  }
-
-  Serial.printf("[PORTAL] POST /save args=%d ssid='%s' mqtt=%s:%u user='%s' tls=%s mode=%s(raw='%s') tel=%u hb=%u\n",
-                server_.args(),
-                next.wifiSsid.c_str(),
-                next.mqttHost.c_str(),
-                next.mqttPort,
-                next.mqttUser.c_str(),
-                tlsModeToStr(next.tlsMode),
-                dataModeToStr(next.dataMode),
-                rawMode.c_str(),
-                next.telemetryIntervalSec,
-                next.heartbeatIntervalSec);
-
-  bool saved = onSave_ ? onSave_(next) : false;
-  if (saved) {
-    String detail;
-    detail.reserve(512);
-    detail += F("<div class=\"action-kv\">");
-    detail += F("<span>WiFi SSID</span><strong>");
-    detail += next.wifiSsid.isEmpty() ? String("(chưa đặt)") : htmlEscape(next.wifiSsid);
-    detail += F("</strong><span>MQTT Broker</span><strong>");
-    detail += htmlEscape(next.mqttHost) + ":" + String(next.mqttPort);
-    detail += F("</strong><span>MQTT User</span><strong>");
-    detail += next.mqttUser.isEmpty() ? String("(MAC của bo)") : htmlEscape(next.mqttUser);
-    detail += F("</strong><span>TLS Mode</span><strong>");
-    detail += tlsModeToStr(next.tlsMode);
-    detail += F("</strong><span>Data Mode</span><strong>");
-    detail += dataModeToStr(next.dataMode);
-    detail += F("</strong><span>Chu kỳ</span><strong>tel=");
-    detail += String(next.telemetryIntervalSec) + "s / hb=" + String(next.heartbeatIntervalSec) + "s";
-    detail += F("</strong></div>");
-    const bool missingCa = next.tlsMode == TlsMode::VerifyCA && next.caCertPem.isEmpty();
-    if (missingCa) {
-      detail += F("<p><strong>Chưa có CA Certificate PEM nên bo sẽ không kết nối MQTT.</strong></p>");
-    }
-
-    sendActionPage(200,
-                   missingCa ? "warn" : "",
-                   "AQUACARE / NVS SAVED",
-                   "Đã lưu cấu hình thành công",
-                   "Cấu hình mới đã được ghi vào NVS và đang áp dụng.",
-                   detail,
-                   missingCa ? 0 : 3);
-  } else {
-    sendActionPage(500,
-                   "dan",
-                   "AQUACARE / NVS ERROR",
-                   "Lưu cấu hình thất bại",
-                   "Không thể ghi cấu hình vào phân vùng NVS của ESP32-S3. Vui lòng thử lại hoặc kiểm tra Serial CLI.",
-                   "",
-                   0);
-  }
+  sendConnectingPage(nextWifi.ssid);
 }
 
-void PortalWeb::handleReset() {
+void PortalWeb::handleCustomerWifiReset() {
   if (!authorize()) return;
-  Serial.println(F("[PORTAL] POST /reset requested."));
+  if (!validatePostRequest()) return;
+
+  Serial.println(F("[PORTAL] POST /wifi-reset requested (customer WiFi only)."));
   sendActionPage(200,
-                 "dan",
-                 "AQUACARE / FACTORY RESET",
-                 "Đã đặt lại cấu hình gốc",
-                 "Toàn bộ cấu hình NVS đã được đưa về mặc định. Thiết bị sẽ mở SoftAP AquaCare-Setup tại 192.168.4.1.",
-                 String(F("<div class=\"action-kv\"><span>SoftAP SSID</span><strong>")) + htmlEscape(apSsid_) +
-                     F("</strong><span>Địa chỉ cổng</span><strong>http://192.168.4.1/</strong></div>"),
-                 4);
-  if (onReset_) onReset_();
+                 "warn",
+                 "AQUACARE / WIFI CLEARED",
+                 "Đã quên mạng WiFi hiện tại",
+                 "Thiết bị đã xóa thông tin WiFi cũ và giữ nguyên toàn bộ cài đặt hệ thống. "
+                 "Hãy kết nối lại vào WiFi của thiết bị để cài mạng WiFi mới.",
+                 String(F("<div class=\"action-kv\"><span>WiFi thiết bị</span><strong>")) +
+                     htmlEscape(apSsid_) +
+                     F("</strong><span>Trang cài đặt</span><strong>http://192.168.4.1/</strong></div>"),
+                 4,
+                 true);
+  if (onWifiReset_) onWifiReset_();
 }
 
 void PortalWeb::handleReboot() {
   if (!authorize()) return;
+  if (!validatePostRequest()) return;
+
   Serial.println(F("[PORTAL] POST /reboot requested."));
   sendActionPage(200,
                  "warn",
                  "AQUACARE / REBOOTING",
-                 "Đang khởi động lại ESP32-S3",
-                 "Bo mạch đang khởi động lại với cấu hình NVS hiện có. Trang sẽ tự động tải lại sau 6 giây.",
+                 "Đang khởi động lại thiết bị",
+                 "Thiết bị AquaCare đang khởi động lại. Trang sẽ tự tải lại sau 6 giây.",
                  "",
-                 6);
+                 6,
+                 true);
   if (onReboot_) onReboot_();
+}
+
+void PortalWeb::handleApiStatus() {
+  if (!authorize()) return;
+  sendNoCacheHeaders();
+
+  RuntimeStatus st = statusFn_ ? statusFn_() : RuntimeStatus{};
+  JsonDocument doc;
+  // CHỈ trả về các trường an toàn cho khách hàng; KHÔNG trả MQTT/TLS/CA/mật khẩu
+  doc["fwVersion"] = FW_VERSION;
+  doc["board"] = BOARD_MODEL;
+  doc["macColon"] = st.macColon;
+  doc["provisioned"] = st.factoryProvisioned;
+  doc["state"] = ledStateToStr(st.ledState);
+  doc["stateLabel"] = ledStateViLabel(st.ledState);
+  doc["stateDetail"] = st.ledStateDetail;
+  doc["wifiConnected"] = st.wifiConnected;
+  doc["wifiSsid"] = cfg_ ? cfg_->wifi.ssid : "";
+  doc["rssi"] = st.rssi;
+  doc["mqttConnected"] = st.mqttConnected;
+  doc["apActive"] = st.apActive;
+  doc["apSsid"] = st.apSsid;
+  doc["uptimeSec"] = st.uptimeSec;
+
+  String out;
+  serializeJson(doc, out);
+  server_.send(200, "application/json; charset=utf-8", out);
+}
+
+void PortalWeb::handleApiScan() {
+  if (!authorize()) return;
+  sendNoCacheHeaders();
+
+  // Nếu STA đang dở dang kết nối nền thì tạm dừng để WiFi.scanNetworks không trả WIFI_SCAN_FAILED (-2)
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect(false);
+  }
+  int found = WiFi.scanNetworks(false, false, false, 200);
+  std::vector<ScannedNetwork> uniqueNets;
+  if (found > 0) {
+    uniqueNets.reserve(static_cast<size_t>(found));
+    for (int i = 0; i < found; ++i) {
+      String ssid = WiFi.SSID(i);
+      if (ssid.isEmpty()) continue;
+      int32_t rssi = WiFi.RSSI(i);
+      bool isOpen = (WiFi.encryptionType(i) == WIFI_AUTH_OPEN);
+
+      bool merged = false;
+      for (auto& existing : uniqueNets) {
+        if (existing.ssid == ssid) {
+          if (rssi > existing.rssi) {
+            existing.rssi = rssi;
+            existing.open = isOpen;
+          }
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) {
+        uniqueNets.push_back({ssid, rssi, isOpen});
+      }
+    }
+    std::sort(uniqueNets.begin(), uniqueNets.end(), [](const ScannedNetwork& a, const ScannedNetwork& b) {
+      return a.rssi > b.rssi;
+    });
+  }
+  WiFi.scanDelete();
+
+  JsonDocument doc;
+  JsonArray arr = doc.to<JsonArray>();
+  size_t limit = uniqueNets.size() < 12 ? uniqueNets.size() : 12;
+  for (size_t i = 0; i < limit; ++i) {
+    JsonObject obj = arr.add<JsonObject>();
+    obj["ssid"] = uniqueNets[i].ssid;
+    obj["rssi"] = uniqueNets[i].rssi;
+    obj["open"] = uniqueNets[i].open;
+  }
+
+  String out;
+  serializeJson(doc, out);
+  server_.send(200, "application/json; charset=utf-8", out);
 }
 
 }  // namespace aquacare
