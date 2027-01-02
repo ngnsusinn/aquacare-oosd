@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: AquaCare Events & Device Messaging
-  version: 0.2.3
+  version: 0.2.4
   description: |
     Hợp đồng bất đồng bộ của AquaCare cho Sprint 1–4, gồm ba phần:
 
@@ -257,6 +257,14 @@ channels:
       operationId: publishNodesAck
       summary: Bo mạch xác nhận kết quả lệnh (QoS 1)
       message: { $ref: '#/components/messages/MqttAck' }
+  aquacare/nodes/{mac}/ota-progress:
+    servers: [mqtt-broker]
+    parameters:
+      mac: { $ref: '#/components/parameters/mac' }
+    publish:
+      operationId: publishNodesOtaProgress
+      summary: Bo mạch báo tiến trình và kết quả cập nhật OTA (QoS 1, FR-DEV-003, OOP-57)
+      message: { $ref: '#/components/messages/MqttOtaProgress' }
 
   /ws/v1/ponds/{pondId}/live:
     servers: [ws-gateway]
@@ -287,12 +295,13 @@ channels:
       message: { $ref: '#/components/messages/WsAuthRequest' }
     subscribe:
       operationId: subscribeWsLiveEvents
-      summary: Server đẩy số đo 4 kênh kèm lỗi, trạng thái thiết bị/rơ-le/mặt nạ và kết quả lệnh
+      summary: Server đẩy số đo 4 kênh kèm lỗi, trạng thái thiết bị/rơ-le/mặt nạ, kết quả lệnh và tiến trình OTA
       message:
         oneOf:
           - { $ref: '#/components/messages/WsTelemetry' }
           - { $ref: '#/components/messages/WsDeviceStatus' }
           - { $ref: '#/components/messages/WsCommandResult' }
+          - { $ref: '#/components/messages/WsOtaProgress' }
 
 components:
   parameters:
@@ -350,6 +359,9 @@ components:
     AckStatus:
       type: string
       enum: [APPLIED, REJECTED_LOCAL, DUPLICATE, TIMEOUT]
+    OtaJobStatus:
+      type: string
+      enum: [PENDING, DOWNLOADING, VERIFYING, FLASHING, REBOOTING, SUCCEEDED, ROLLED_BACK, FAILED]
 
   messages:
     DeviceProvisioned:
@@ -591,7 +603,8 @@ components:
         required: [uptimeSec, fwVersion]
         properties:
           uptimeSec: { type: integer }
-          fwVersion: { type: string }
+          fwVersion: { type: string, minLength: 1, maxLength: 64, description: 'Phiên bản firmware ESP32 đang chạy' }
+          stm32FwVersion: { type: string, minLength: 1, maxLength: 64, description: 'Tùy chọn: phiên bản firmware STM32 đang chạy (báo qua cầu nối UART)' }
           rssi: { type: integer }
           relayBitmap:
             type: integer
@@ -693,13 +706,39 @@ components:
     MqttOta:
       payload:
         type: object
-        required: [cmd, commandId, url, sha256]
+        required: [cmd, commandId, jobId, url, sha256, targetMcu, versionTag, sizeBytes, expiresAt]
         properties:
           cmd: { const: OTA }
-          commandId: { type: string }
-          url: { type: string }
-          sha256: { type: string }
+          commandId: { type: string, format: uuid }
+          jobId: { type: string, format: uuid }
+          url: { type: string, description: 'URL HTTPS tải gói firmware đã ký, có mã xác thực HMAC ngắn hạn và hỗ trợ HTTP Range' }
+          sha256: { type: string, pattern: '^[0-9a-f]{64}$', description: 'SHA-256 tính trên toàn bộ tệp `.bin` đã ký' }
           targetMcu: { type: string, enum: [ESP32, STM32_BUNDLE] }
+          versionTag: { type: string, pattern: '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' }
+          sizeBytes: { type: integer, minimum: 1 }
+          expiresAt: { type: string, format: date-time }
+    MqttOtaProgress:
+      name: MqttOtaProgress
+      title: Tiến trình cập nhật OTA từ bo mạch
+      description: >-
+        Bo mạch phát lên `aquacare/nodes/{mac}/ota-progress` (QoS 1) trong suốt quá trình tải,
+        kiểm tra toàn vẹn SHA-256/chữ ký, nạp, khởi động lại self-test và hoàn tất/rollback/lỗi
+        (FR-DEV-003, OOP-57).
+      payload:
+        type: object
+        required: [jobId, status]
+        properties:
+          jobId: { type: string, format: uuid }
+          commandId: { type: string, minLength: 1, maxLength: 64 }
+          status:
+            type: string
+            enum: [DOWNLOADING, VERIFYING, FLASHING, REBOOTING, SUCCEEDED, ROLLED_BACK, FAILED]
+          progressPercent: { type: integer, minimum: 0, maximum: 100 }
+          errorCode: { type: string, minLength: 1, maxLength: 64 }
+          detail: { type: string, minLength: 1, maxLength: 255 }
+          esp32FwVersion: { type: string, minLength: 1, maxLength: 64 }
+          stm32FwVersion: { type: string, minLength: 1, maxLength: 64 }
+          reportedAt: { type: string, format: date-time }
     MqttOfflineSyncAck:
       name: MqttOfflineSyncAck
       title: Xác nhận đã lưu lô đồng bộ bù theo batchId
@@ -821,7 +860,8 @@ components:
           status: { type: string, enum: [ONLINE, OFFLINE, UNBOUND] }
           online: { type: boolean }
           lastHeartbeatAt: { type: [string, 'null'], format: date-time }
-          fwVersion: { type: [string, 'null'] }
+          fwVersion: { type: [string, 'null'], description: 'Phiên bản firmware ESP32 đang chạy' }
+          stm32FwVersion: { type: [string, 'null'], description: 'Phiên bản firmware STM32 đang chạy' }
           rssi: { type: [integer, 'null'] }
           uptimeSec: { type: [integer, 'null'] }
           statusChangedAt: { type: [string, 'null'], format: date-time }
@@ -913,5 +953,42 @@ components:
           desiredAdcMask: { type: integer, minimum: 0, maximum: 15 }
           maskSyncStatus: { type: string, enum: [SYNCED, PENDING_SYNC] }
           detail: { type: [string, 'null'] }
+          updatedAt: { type: string, format: date-time }
+    WsOtaProgress:
+      name: WsOtaProgress
+      title: Tiến trình cập nhật firmware OTA thời gian thực
+      description: >-
+        Server đẩy ngay khi tạo tác vụ OTA (PENDING), khi nhận bản tin `MqttOtaProgress` từ bo
+        mạch, hoặc khi tác vụ chuyển sang FAILED do quá thời gian chờ / mất kết nối (FR-DEV-003,
+        OOP-57).
+      payload:
+        type: object
+        required:
+          - type
+          - jobId
+          - pondId
+          - deviceMac
+          - releaseId
+          - targetMcu
+          - versionTag
+          - status
+          - progressPercent
+          - updatedAt
+        properties:
+          type: { const: ota_progress }
+          jobId: { type: string, format: uuid }
+          pondId: { type: string, format: uuid }
+          deviceMac:
+            type: string
+            pattern: '^([0-9A-F]{2}:){5}[0-9A-F]{2}$'
+          releaseId: { type: string, format: uuid }
+          targetMcu: { type: string, enum: [ESP32, STM32_BUNDLE] }
+          versionTag: { type: string }
+          status: { $ref: '#/components/schemas/OtaJobStatus' }
+          progressPercent: { type: integer, minimum: 0, maximum: 100 }
+          errorCode: { type: [string, 'null'] }
+          detail: { type: [string, 'null'] }
+          esp32FwVersion: { type: [string, 'null'] }
+          stm32FwVersion: { type: [string, 'null'] }
           updatedAt: { type: string, format: date-time }
 
