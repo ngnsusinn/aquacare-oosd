@@ -159,6 +159,31 @@ def download_ota_binary(url, *, resume=False, ca_cert=None):
     return part1 + part2
 
 
+def parse_http_error_code(exc):
+    try:
+        raw = exc.read()
+        if not raw:
+            return None
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        code = data.get("code") if isinstance(data, dict) else None
+        return code if isinstance(code, str) and code.strip() else None
+    except Exception:
+        return None
+
+
+def parse_iso_utc(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    normalized = raw.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(normalized)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
 def simulate_ota(ota_cmd, args, events, current_esp32, current_stm32):
     """Chạy luồng giả lập OTA (gồm success, resume, hash-fail, rollback, drop, expired-url)."""
     job_id = ota_cmd["jobId"]
@@ -196,14 +221,71 @@ def simulate_ota(ota_cmd, args, events, current_esp32, current_stm32):
         events.put(("ota_drop", None))
         return
 
+    if mode == "expired-url":
+        expires_at = parse_iso_utc(ota_cmd.get("expiresAt"))
+        if expires_at is None:
+            emit(
+                "FAILED",
+                25,
+                error_code="INVALID_OTA_EXPIRES_AT",
+                detail="Lệnh OTA thiếu hoặc sai định dạng expiresAt",
+            )
+            return
+        wait_seconds = (expires_at - datetime.now(UTC)).total_seconds() + 1.0
+        if wait_seconds > args.ota_max_wait:
+            emit(
+                "FAILED",
+                25,
+                error_code="EXPIRED_URL_WAIT_EXCEEDED",
+                detail=(
+                    f"Cần chờ {wait_seconds:.1f}s để URL hết hạn, vượt quá "
+                    f"--ota-max-wait={args.ota_max_wait:.1f}s"
+                ),
+            )
+            return
+        if wait_seconds > 0:
+            log.info("Chờ %.1fs cho URL tải OTA hết hạn thật rồi mới tải", wait_seconds)
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline:
+                time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        try:
+            # Giữ nguyên URL do service cấp để kiểm chứng đúng nhánh hết hạn.
+            download_ota_binary(url, resume=False, ca_cert=args.ota_ca_cert)
+        except urllib.error.HTTPError as exc:
+            err_code = parse_http_error_code(exc)
+            if exc.code == 401 and err_code == "DOWNLOAD_TOKEN_EXPIRED":
+                emit(
+                    "FAILED",
+                    25,
+                    error_code="DOWNLOAD_TOKEN_EXPIRED",
+                    detail="Xác nhận URL hết hạn bị từ chối bằng HTTP 401 DOWNLOAD_TOKEN_EXPIRED",
+                )
+            else:
+                emit(
+                    "FAILED",
+                    25,
+                    error_code=err_code or "UNEXPECTED_HTTP_ERROR",
+                    detail=f"Kỳ vọng HTTP 401 DOWNLOAD_TOKEN_EXPIRED nhưng nhận HTTP {exc.code}",
+                )
+            return
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            emit("FAILED", 25, error_code="DOWNLOAD_FAILED", detail=str(exc)[:200])
+            return
+        emit(
+            "FAILED",
+            25,
+            error_code="EXPIRY_CHECK_FAILED",
+            detail="URL đã quá hạn nhưng máy chủ vẫn cho phép tải gói",
+        )
+        return
+
     try:
-        dl_url = url + "tampered" if mode == "expired-url" else url
         blob = download_ota_binary(
-            dl_url, resume=(mode == "resume"), ca_cert=args.ota_ca_cert
+            url, resume=(mode == "resume"), ca_cert=args.ota_ca_cert
         )
     except urllib.error.HTTPError as exc:
-        code = "DOWNLOAD_EXPIRED" if exc.code in (401, 403) else "DOWNLOAD_FAILED"
-        emit("FAILED", 25, error_code=code, detail=f"Tải gói thất bại: HTTP {exc.code}")
+        err_code = parse_http_error_code(exc) or "DOWNLOAD_FAILED"
+        emit("FAILED", 25, error_code=err_code, detail=f"Tải gói thất bại: HTTP {exc.code}")
         return
     except (OSError, ValueError, urllib.error.URLError) as exc:
         emit("FAILED", 25, error_code="DOWNLOAD_FAILED", detail=str(exc)[:200])
@@ -345,6 +427,12 @@ def parse_args(argv):
         type=finite_arg,
         default=0.2,
         help="độ trễ giữa các bản tin ota-progress, giây (mặc định 0.2)",
+    )
+    p.add_argument(
+        "--ota-max-wait",
+        type=positive_arg,
+        default=180.0,
+        help="số giây chờ tối đa trong chế độ expired-url (mặc định 180)",
     )
     args = p.parse_args(argv)
     if args.ota_step_delay < 0:

@@ -132,7 +132,8 @@ Bo chọn topic theo kết nối lúc đo. Mẫu đo khi có mạng đi qua `tel
 |---|---|
 | `--fw-version <ver>` | Ghi đè phiên bản ESP32 ban đầu (mặc định `sim-0.2.0`) |
 | `--stm32-fw-version <ver>` | Ghi đè phiên bản STM32 ban đầu (mặc định `sim-stm32-0.1.0`) |
-| `--ota-mode <mode>` | `success` (tải thật + kiểm SHA-256 → `SUCCEEDED`), `resume` (tải 2 mảnh bằng `HTTP Range`), `hash-fail` (`FAILED`/`SHA256_MISMATCH`), `rollback` (`ROLLED_BACK`/`SELF_TEST_FAILED`), `drop` (gửi dở `DOWNLOADING` rồi ngắt mạng), `expired-url` (làm sai URL để thử `401`/`403`) |
+| `--ota-mode <mode>` | `success` (tải thật + kiểm SHA-256 → `SUCCEEDED`), `resume` (tải 2 mảnh bằng `HTTP Range`), `hash-fail` (`FAILED`/`SHA256_MISMATCH`), `rollback` (`ROLLED_BACK`/`SELF_TEST_FAILED`), `drop` (gửi dở `DOWNLOADING` rồi ngắt mạng), `expired-url` (giữ nguyên URL đã cấp, chờ quá `expiresAt` và kiểm đúng `HTTP 401 DOWNLOAD_TOKEN_EXPIRED`; nên đặt `OTA_DOWNLOAD_TOKEN_TTL_SECONDS < OTA_JOB_TIMEOUT_SECONDS` để server vẫn nhận bản tin tiến trình trước deadline job) |
+| `--ota-max-wait <sec>` | Số giây chờ tối đa cho chế độ `expired-url` (mặc định `180`) |
 | `--ota-ca-cert <file>` | File CA PEM khi tải gói OTA qua HTTPS (mặc định dùng kho CA hệ thống) |
 | `--ota-step-delay <sec>` | Độ trễ giữa các bản tin `ota-progress` (mặc định `0.2`) |
 
