@@ -3,7 +3,6 @@ package com.aquacare.notification.infrastructure;
 import com.aquacare.notification.application.TelegramLinkService;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.List;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,17 +49,13 @@ public class TelegramPollingScheduler {
       return;
     }
     long offset = maybeOffset.get();
-    long nextOffset = offset;
     try {
-      List<TelegramBotClient.TelegramUpdate> updates =
+      TelegramBotClient.GetUpdatesResult batch =
           botClient.getUpdates(offset, config.pollTimeoutSeconds());
-      for (TelegramBotClient.TelegramUpdate update : updates) {
-        if (update.updateId() >= nextOffset) {
-          nextOffset = update.updateId() + 1;
-        }
+      for (TelegramBotClient.TelegramUpdate update : batch.updates()) {
         handleUpdate(update);
       }
-      linkRepository.completePollLease(nextOffset, clock.instant());
+      linkRepository.completePollLease(batch.nextOffset(), clock.instant());
     } catch (TelegramBotClient.TelegramApiException ex) {
       LOG.warn("Telegram getUpdates thất bại: {}", ex.getMessage());
       linkRepository.releasePollLease(clock.instant());
@@ -73,11 +68,6 @@ public class TelegramPollingScheduler {
   private void handleUpdate(TelegramBotClient.TelegramUpdate update) {
     String text = update.text();
     if (!text.startsWith("/start")) {
-      return;
-    }
-    if (!update.isPrivateChat()) {
-      // Never consume a one-time link code or bind alerts to group/supergroup/channel chats (r5121719729).
-      LOG.info("Từ chối lệnh /start từ chat không phải private (type={})", update.chatType());
       return;
     }
     String[] parts = text.split("\\s+");

@@ -78,9 +78,9 @@ public class TelegramBotClient {
     }
   }
 
-  public List<TelegramUpdate> getUpdates(long offset, int timeoutSeconds) {
+  public GetUpdatesResult getUpdates(long offset, int timeoutSeconds) {
     if (!config.configured()) {
-      return List.of();
+      return new GetUpdatesResult(List.of(), offset);
     }
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("offset", offset);
@@ -106,13 +106,22 @@ public class TelegramBotClient {
       }
       JsonNode results = root.get("result");
       if (results == null || !results.isArray()) {
-        return List.of();
+        return new GetUpdatesResult(List.of(), offset);
       }
+      long nextOffset = offset;
       List<TelegramUpdate> updates = new ArrayList<>();
       for (JsonNode item : results) {
         long updateId = item.path("update_id").asLong(-1L);
+        if (updateId < 0) {
+          continue;
+        }
+        // Advance offset across every valid update_id, including skipped group/non-text items
+        // (r5122816261), so polling never stalls on an earlier ignored update.
+        if (updateId >= nextOffset) {
+          nextOffset = updateId + 1;
+        }
         JsonNode message = item.get("message");
-        if (updateId < 0 || message == null || !message.isObject()) {
+        if (message == null || !message.isObject()) {
           continue;
         }
         JsonNode chat = message.get("chat");
@@ -129,7 +138,7 @@ public class TelegramBotClient {
         String username = message.path("from").path("username").textValue();
         updates.add(new TelegramUpdate(updateId, chatId, chatType, username, text.trim()));
       }
-      return updates;
+      return new GetUpdatesResult(updates, nextOffset);
     } catch (InterruptedException ex) {
       Thread.currentThread().interrupt();
       throw new TelegramApiException("Interrupted");
@@ -151,6 +160,8 @@ public class TelegramBotClient {
       return new SendResult(false, code, safeMessage);
     }
   }
+
+  public record GetUpdatesResult(List<TelegramUpdate> updates, long nextOffset) {}
 
   public record TelegramUpdate(
       long updateId, long chatId, String chatType, String username, String text) {
