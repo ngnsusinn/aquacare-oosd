@@ -2,6 +2,7 @@ package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.iotdevice.application.DeviceRuntimeService;
 import com.aquacare.iotdevice.application.ThresholdEventService;
+import com.aquacare.iotdevice.domain.RelayScheduleChangedEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
@@ -32,6 +33,10 @@ public class AmqpConfig {
   public static final String SENSOR_MASK_CHANGED_QUEUE = "svc-iot-device.pond.sensor-mask.changed";
   public static final String SENSOR_MASK_CHANGED_DLQ =
       "svc-iot-device.pond.sensor-mask.changed.dlq";
+  public static final String RELAY_SCHEDULE_CHANGED_QUEUE =
+      "svc-iot-device.pond.relay-schedule.changed";
+  public static final String RELAY_SCHEDULE_CHANGED_DLQ =
+      "svc-iot-device.pond.relay-schedule.changed.dlq";
 
   /**
    * Cùng thuộc tính với infra/rabbitmq/definitions.json (OOP-1): khai báo lại
@@ -139,6 +144,31 @@ public class AmqpConfig {
     return BindingBuilder.bind(sensorMaskChangedDlq)
         .to(deadLetterExchange)
         .with(SENSOR_MASK_CHANGED_DLQ);
+  }
+
+  @Bean
+  Queue relayScheduleChangedQueue() {
+    return durableQueueWithDlq(RELAY_SCHEDULE_CHANGED_QUEUE, RELAY_SCHEDULE_CHANGED_DLQ);
+  }
+
+  @Bean
+  Queue relayScheduleChangedDlq() {
+    return QueueBuilder.durable(RELAY_SCHEDULE_CHANGED_DLQ).build();
+  }
+
+  @Bean
+  Binding relayScheduleChangedBinding(Queue relayScheduleChangedQueue, TopicExchange eventsExchange) {
+    return BindingBuilder.bind(relayScheduleChangedQueue)
+        .to(eventsExchange)
+        .with(RelayScheduleChangedEvent.ROUTING_KEY);
+  }
+
+  @Bean
+  Binding relayScheduleChangedDlqBinding(
+      Queue relayScheduleChangedDlq, DirectExchange deadLetterExchange) {
+    return BindingBuilder.bind(relayScheduleChangedDlq)
+        .to(deadLetterExchange)
+        .with(RELAY_SCHEDULE_CHANGED_DLQ);
   }
 
   private static Queue durableQueueWithDlq(String queueName, String dlqName) {

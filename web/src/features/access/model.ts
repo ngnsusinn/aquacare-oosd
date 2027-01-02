@@ -14,8 +14,14 @@ export type Pond = {
   sensors?: import('../../api/generated').SensorChannelConfig[];
 };
 export function permitted(role: Role, path: string) {
-  return path === homes[role] || (role === 'CUSTOMER'
-    && (/^\/farmer\/ponds(\/[^/]+)?$/.test(path) || /^\/farmer\/ponds\/[^/]+\/history$/.test(path)));
+  if (/^\/shop(\/[^/]+)?$/.test(path)) return true;
+  if (path === homes[role]) return true;
+  if (role === 'CUSTOMER') {
+    return /^\/farmer\/ponds(\/[^/]+)?$/.test(path)
+      || /^\/farmer\/ponds\/[^/]+\/history$/.test(path)
+      || /^\/farmer\/orders(\/[^/]+)?$/.test(path);
+  }
+  return false;
 }
 export function macOf(raw: string) {
   const mac = raw.trim().toUpperCase();

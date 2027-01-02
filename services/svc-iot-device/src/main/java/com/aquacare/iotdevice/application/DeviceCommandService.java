@@ -7,18 +7,23 @@ import com.aquacare.iotdevice.domain.CommandStatus;
 import com.aquacare.iotdevice.domain.DeviceCommand;
 import com.aquacare.iotdevice.domain.DeviceCommandType;
 import com.aquacare.iotdevice.domain.DeviceMac;
+import com.aquacare.iotdevice.domain.DeviceRelayScheduleState;
 import com.aquacare.iotdevice.domain.DeviceRuntimeState;
 import com.aquacare.iotdevice.domain.MaskSyncStatus;
 import com.aquacare.iotdevice.domain.RelayCode;
+import com.aquacare.iotdevice.domain.RelayScheduleChangedEvent;
+import com.aquacare.iotdevice.domain.RelayScheduleEntry;
 import com.aquacare.iotdevice.domain.SensorChannel;
 import com.aquacare.iotdevice.domain.SensorMaskChangedEvent;
 import com.aquacare.iotdevice.infrastructure.DeviceCommandRepository;
 import com.aquacare.iotdevice.infrastructure.DeviceOutboxPublisher;
+import com.aquacare.iotdevice.infrastructure.DeviceRelayScheduleRepository;
 import com.aquacare.iotdevice.infrastructure.DeviceRuntimeStateRepository;
 import com.aquacare.iotdevice.infrastructure.MqttCommandPublisher;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -47,6 +52,7 @@ public class DeviceCommandService {
 
   private final DeviceRuntimeStateRepository stateRepository;
   private final DeviceCommandRepository commandRepository;
+  private final DeviceRelayScheduleRepository scheduleRepository;
   private final DeviceOutboxPublisher outboxPublisher;
   private final MqttCommandPublisher mqttCommandPublisher;
   private final LiveTelemetryHub liveHub;
@@ -57,6 +63,7 @@ public class DeviceCommandService {
   public DeviceCommandService(
       DeviceRuntimeStateRepository stateRepository,
       DeviceCommandRepository commandRepository,
+      DeviceRelayScheduleRepository scheduleRepository,
       DeviceOutboxPublisher outboxPublisher,
       MqttCommandPublisher mqttCommandPublisher,
       LiveTelemetryHub liveHub,
@@ -65,6 +72,7 @@ public class DeviceCommandService {
       Clock clock) {
     this.stateRepository = stateRepository;
     this.commandRepository = commandRepository;
+    this.scheduleRepository = scheduleRepository;
     this.outboxPublisher = outboxPublisher;
     this.mqttCommandPublisher = mqttCommandPublisher;
     this.liveHub = liveHub;
@@ -78,6 +86,12 @@ public class DeviceCommandService {
 
   private record MaskDispatchPlan(
       DeviceCommand command, DeviceRuntimeState runtimeState, boolean shouldPublish) {}
+
+  private record ScheduleDispatchPlan(
+      DeviceCommand command,
+      DeviceRuntimeState runtimeState,
+      RelayCode relay,
+      List<RelayScheduleEntry> schedules) {}
 
   private record AckOutcome(
       DeviceCommand command,
@@ -543,6 +557,339 @@ public class DeviceCommandService {
   }
 
   /**
+   * Nhận sự kiện {@code RelayScheduleChanged} từ {@code svc-pond-config}, lưu bảng lịch vào {@code
+   * device_relay_schedules} ở trạng thái {@code PENDING_SYNC}, phát ngay lệnh MQTT {@code
+   * SET_RELAY_SCHEDULE} nếu bo online hoặc giữ lại chờ bo kết nối (OOP-87, FR-DEV-001).
+   */
+  public void handleRelayScheduleChanged(RelayScheduleChangedEvent event) {
+    ScheduleDispatchPlan plan =
+        transactionTemplate.execute(status -> prepareRelayScheduleChangeTx(event));
+    if (plan != null) {
+      executeScheduleDispatchPlan(plan);
+    }
+  }
+
+  private ScheduleDispatchPlan prepareRelayScheduleChangeTx(RelayScheduleChangedEvent event) {
+    if (commandRepository.isMaskEventProcessed(event.eventId())) {
+      LOG.info("Bỏ sự kiện RelayScheduleChanged trùng lặp eventId={}", event.eventId());
+      return null;
+    }
+
+    Instant now = clock.instant();
+    String compactMac = event.deviceMac().compact();
+    stateRepository.insertIfAbsent(compactMac, now);
+    DeviceRuntimeState state = stateRepository.findByMacForUpdate(compactMac).orElseThrow();
+
+    if (!event.pondId().equals(state.logicalPondId())) {
+      boolean definitivelyObsolete =
+          state.bindingUpdatedAt() != null
+              && (state.logicalPondId() != null
+                  ? !event.occurredAt().isAfter(state.bindingUpdatedAt())
+                  : event.occurredAt().isBefore(state.bindingUpdatedAt()));
+      if (definitivelyObsolete) {
+        commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
+        scheduleRepository.deletePendingScheduleEvent(event.eventId());
+        LOG.info(
+            "Bỏ RelayScheduleChanged cũ eventId={} vì MAC {} không còn gắn pondId={}",
+            event.eventId(),
+            event.deviceMac().colonSeparated(),
+            event.pondId());
+        return null;
+      }
+      scheduleRepository.savePendingScheduleEvent(event, now);
+      LOG.info(
+          "Lưu chờ RelayScheduleChanged eventId={} cho MAC {} (pondId={}, relay={}) vì MacBound"
+              + " chưa tới",
+          event.eventId(),
+          event.deviceMac().colonSeparated(),
+          event.pondId(),
+          event.relay());
+      return null;
+    }
+
+    Instant occurredAt = event.occurredAt().truncatedTo(ChronoUnit.MICROS);
+    Optional<DeviceRelayScheduleState> existingOpt =
+        scheduleRepository.findByMacAndRelayForUpdate(compactMac, event.relay());
+    if (existingOpt.isPresent()
+        && existingOpt.get().scheduleUpdatedAt() != null
+        && occurredAt.isBefore(existingOpt.get().scheduleUpdatedAt())) {
+      commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
+      scheduleRepository.deletePendingScheduleEvent(event.eventId());
+      LOG.info(
+          "Bỏ RelayScheduleChanged cũ hơn mốc hiện tại cho relay {} eventId={} mac={}",
+          event.relay(),
+          event.eventId(),
+          event.deviceMac().colonSeparated());
+      return null;
+    }
+
+    String syncCommandId = UUID.randomUUID().toString();
+    scheduleRepository.upsertSchedule(
+        compactMac,
+        event.relay(),
+        event.pondId(),
+        event.schedules(),
+        MaskSyncStatus.PENDING_SYNC,
+        syncCommandId,
+        occurredAt,
+        now);
+    commandRepository.supersedePendingScheduleCommands(compactMac, event.relay(), now);
+    commandRepository.markMaskEventProcessedIfNew(event.eventId(), event.eventType(), now);
+    scheduleRepository.deletePendingScheduleEvent(event.eventId());
+
+    if (!state.online()) {
+      LOG.info(
+          "Bo {} đang offline: giữ SET_RELAY_SCHEDULE (relay={}, count={}) ở PENDING_SYNC",
+          state.colonMac(),
+          event.relay(),
+          event.schedules().size());
+      return null;
+    }
+
+    DeviceCommand command =
+        new DeviceCommand(
+            syncCommandId,
+            compactMac,
+            event.pondId(),
+            DeviceCommandType.SET_RELAY_SCHEDULE,
+            event.relay(),
+            null,
+            null,
+            CommandStatus.PENDING,
+            null,
+            null,
+            null,
+            event.correlationId(),
+            now,
+            now.plus(properties.command().ackTimeout()),
+            null);
+    commandRepository.insert(command);
+    return new ScheduleDispatchPlan(command, state, event.relay(), event.schedules());
+  }
+
+  /**
+   * Xả các {@code pending_schedule_events} và đặt lại lịch của ao cũ khi MAC chuyển sang ao mới
+   * trong cùng giao dịch {@code handleMacBound}.
+   */
+  public void applyPendingSchedulesOnMacBoundTx(
+      DeviceRuntimeState boundState, boolean pondChanged, Instant now) {
+    String compactMac = boundState.deviceMac();
+    UUID pondId = boundState.logicalPondId();
+    if (pondId == null) {
+      return;
+    }
+
+    if (pondChanged) {
+      for (DeviceRelayScheduleState old : scheduleRepository.findAllByMacForUpdate(compactMac)) {
+        if (!old.schedules().isEmpty()) {
+          scheduleRepository.upsertSchedule(
+              compactMac,
+              old.relayCode(),
+              pondId,
+              List.of(),
+              MaskSyncStatus.PENDING_SYNC,
+              UUID.randomUUID().toString(),
+              boundState.bindingUpdatedAt(),
+              now);
+        }
+      }
+    }
+
+    if (boundState.bindingUpdatedAt() != null) {
+      for (RelayScheduleChangedEvent stale :
+          scheduleRepository.findObsoletePendingForOtherPondsForUpdate(
+              compactMac, pondId, boundState.bindingUpdatedAt())) {
+        commandRepository.markMaskEventProcessedIfNew(stale.eventId(), stale.eventType(), now);
+        scheduleRepository.deletePendingScheduleEvent(stale.eventId());
+      }
+    }
+
+    for (RelayScheduleChangedEvent evt :
+        scheduleRepository.findPendingScheduleEventsForUpdate(compactMac, pondId)) {
+      if (commandRepository.isMaskEventProcessed(evt.eventId())) {
+        scheduleRepository.deletePendingScheduleEvent(evt.eventId());
+        continue;
+      }
+      Instant occurredAt = evt.occurredAt().truncatedTo(ChronoUnit.MICROS);
+      Optional<DeviceRelayScheduleState> current =
+          scheduleRepository.findByMacAndRelayForUpdate(compactMac, evt.relay());
+      if (current.isPresent()
+          && current.get().scheduleUpdatedAt() != null
+          && occurredAt.isBefore(current.get().scheduleUpdatedAt())) {
+        commandRepository.markMaskEventProcessedIfNew(evt.eventId(), evt.eventType(), now);
+        scheduleRepository.deletePendingScheduleEvent(evt.eventId());
+        continue;
+      }
+      scheduleRepository.upsertSchedule(
+          compactMac,
+          evt.relay(),
+          pondId,
+          evt.schedules(),
+          MaskSyncStatus.PENDING_SYNC,
+          UUID.randomUUID().toString(),
+          occurredAt,
+          now);
+      commandRepository.markMaskEventProcessedIfNew(evt.eventId(), evt.eventType(), now);
+      scheduleRepository.deletePendingScheduleEvent(evt.eventId());
+    }
+  }
+
+  public void discardObsoletePendingSchedulesOnUnboundTx(
+      String compactMac, UUID unboundPondId, Instant unboundAt, Instant now) {
+    for (RelayScheduleChangedEvent stale :
+        scheduleRepository.findObsoletePendingForUnboundForUpdate(
+            compactMac, unboundPondId, unboundAt)) {
+      commandRepository.markMaskEventProcessedIfNew(stale.eventId(), stale.eventType(), now);
+      scheduleRepository.deletePendingScheduleEvent(stale.eventId());
+    }
+  }
+
+  /**
+   * Tự động gửi lại mọi lệnh {@code SET_RELAY_SCHEDULE} đang ở trạng thái {@code PENDING_SYNC} khi
+   * bo online, giữ nguyên {@code commandId} cho cùng bản lịch theo contracts/asyncapi.yaml.
+   */
+  public void dispatchPendingSchedulesIfNeeded(String compactMac) {
+    List<ScheduleDispatchPlan> plans =
+        transactionTemplate.execute(status -> preparePendingSchedulesSyncTx(compactMac));
+    if (plans == null || plans.isEmpty()) {
+      return;
+    }
+    for (ScheduleDispatchPlan plan : plans) {
+      executeScheduleDispatchPlan(plan);
+    }
+  }
+
+  private List<ScheduleDispatchPlan> preparePendingSchedulesSyncTx(String compactMac) {
+    Optional<DeviceRuntimeState> stateOpt = stateRepository.findByMacForUpdate(compactMac);
+    if (stateOpt.isEmpty()) {
+      return List.of();
+    }
+    DeviceRuntimeState state = stateOpt.get();
+    if (!state.online() || state.logicalPondId() == null) {
+      return List.of();
+    }
+
+    List<DeviceRelayScheduleState> pending =
+        scheduleRepository.findPendingByMacForUpdate(compactMac);
+    if (pending.isEmpty()) {
+      return List.of();
+    }
+
+    Instant now = clock.instant();
+    Instant expiresAt = now.plus(properties.command().ackTimeout());
+    List<ScheduleDispatchPlan> plans = new ArrayList<>();
+    for (DeviceRelayScheduleState item : pending) {
+      String cmdId =
+          item.syncCommandId() != null ? item.syncCommandId() : UUID.randomUUID().toString();
+      Optional<DeviceCommand> existingCmd =
+          commandRepository.findByMacAndCommandIdForUpdate(compactMac, cmdId);
+      DeviceCommand toSend;
+      if (existingCmd.isPresent()) {
+        DeviceCommand prev = existingCmd.get();
+        if (prev.status() == CommandStatus.PENDING && prev.expiresAt().isAfter(now)) {
+          continue;
+        }
+        if (prev.status() == CommandStatus.REJECTED_LOCAL) {
+          // Bo đã từ chối cục bộ bản lịch này: không gửi lại vô hạn mỗi chu kỳ heartbeat.
+          LOG.warn(
+              "Dừng tự gửi lại SET_RELAY_SCHEDULE commandId={} relay={} cho MAC {} vì bo đã trả"
+                  + " REJECTED_LOCAL",
+              cmdId,
+              item.relayCode(),
+              state.colonMac());
+          continue;
+        }
+        if (prev.status() == CommandStatus.TIMEOUT || prev.status() == CommandStatus.PENDING) {
+          // Giữ nguyên commandId khi gửi lại cùng bản lịch (contracts/asyncapi.yaml), kể cả khi
+          // lệnh PENDING vừa quá hạn trước lúc scheduler kịp chuyển sang TIMEOUT.
+          toSend =
+              commandRepository
+                  .reactivateTimedOutCommand(compactMac, cmdId, expiresAt)
+                  .orElse(null);
+          if (toSend == null) {
+            continue;
+          }
+        } else {
+          // Trạng thái SUPERSEDED/khác: đánh dấu lệnh cũ kết thúc nếu cần và cấp commandId mới.
+          cmdId = UUID.randomUUID().toString();
+          scheduleRepository.upsertSchedule(
+              compactMac,
+              item.relayCode(),
+              state.logicalPondId(),
+              item.schedules(),
+              MaskSyncStatus.PENDING_SYNC,
+              cmdId,
+              item.scheduleUpdatedAt(),
+              now);
+          toSend =
+              new DeviceCommand(
+                  cmdId,
+                  compactMac,
+                  state.logicalPondId(),
+                  DeviceCommandType.SET_RELAY_SCHEDULE,
+                  item.relayCode(),
+                  null,
+                  null,
+                  CommandStatus.PENDING,
+                  null,
+                  null,
+                  null,
+                  CorrelationIdContext.current().orElse(cmdId),
+                  now,
+                  expiresAt,
+                  null);
+          commandRepository.insert(toSend);
+        }
+      } else {
+        toSend =
+            new DeviceCommand(
+                cmdId,
+                compactMac,
+                state.logicalPondId(),
+                DeviceCommandType.SET_RELAY_SCHEDULE,
+                item.relayCode(),
+                null,
+                null,
+                CommandStatus.PENDING,
+                null,
+                null,
+                null,
+                CorrelationIdContext.current().orElse(cmdId),
+                now,
+                expiresAt,
+                null);
+        commandRepository.insert(toSend);
+      }
+      plans.add(new ScheduleDispatchPlan(toSend, state, item.relayCode(), item.schedules()));
+    }
+    return plans;
+  }
+
+  private void executeScheduleDispatchPlan(ScheduleDispatchPlan plan) {
+    DeviceCommand command = plan.command();
+    DeviceRuntimeState state = plan.runtimeState();
+    try {
+      mqttCommandPublisher.publishSetRelayScheduleCommand(
+          command.deviceMac(), command.commandId(), plan.relay(), plan.schedules());
+    } catch (RuntimeException ex) {
+      LOG.warn(
+          "Chưa gửi được SET_RELAY_SCHEDULE commandId={} relay={} tới MAC {} (giữ PENDING_SYNC để"
+              + " thử lại): {}",
+          command.commandId(),
+          plan.relay(),
+          command.colonMac(),
+          ex.getMessage());
+      markCommandPublishFailed(command.commandId());
+      return;
+    }
+    if (state.logicalPondId() != null) {
+      // WsCommandResult.cmd trong contracts/asyncapi.yaml chỉ nhận [RELAY, SET_MASK];
+      // đồng bộ lịch chỉ phát WsDeviceStatus để giữ đúng hợp đồng WebSocket.
+      liveHub.publishDeviceStatus(state.logicalPondId(), DeviceStatusSnapshot.from(state));
+    }
+  }
+
+  /**
    * Xử lý bản tin ACK từ {@code aquacare/nodes/{mac}/ack}. Khóa thứ tự cố định
    * ({@code device_runtime_states} -> {@code device_commands}) để tránh deadlock; bỏ qua ACK của
    * lệnh cũ. ACK muộn hợp lệ chỉ đối soát trạng thái bo, giữ nguyên kết quả TIMEOUT.
@@ -555,7 +902,8 @@ public class DeviceCommandService {
     DeviceRuntimeState state = outcome.runtimeState();
     DeviceCommand command = outcome.command();
     Instant now = command.completedAt() != null ? command.completedAt() : clock.instant();
-    if (outcome.broadcastCommandResult()) {
+    if (outcome.broadcastCommandResult()
+        && command.commandType() != DeviceCommandType.SET_RELAY_SCHEDULE) {
       liveHub.publishCommandResult(
           command.logicalPondId(), CommandResultEvent.from(command, state, now));
     }
@@ -709,6 +1057,15 @@ public class DeviceCommandService {
       }
       return updated;
     }
+    if (command.commandType() == DeviceCommandType.SET_RELAY_SCHEDULE
+        && command.relayCode() != null) {
+      scheduleRepository.markSyncedIfCommandMatches(
+          compactMac, command.relayCode(), command.commandId(), now);
+      if (ack.relayBitmap() != null) {
+        return stateRepository.updateRelayBitmap(compactMac, ack.relayBitmap(), now);
+      }
+      return state;
+    }
     return state;
   }
 
@@ -747,8 +1104,10 @@ public class DeviceCommandService {
           state.colonMac(),
           state.relayBitmap(),
           state.activeAdcMask());
-      liveHub.publishCommandResult(
-          cmd.logicalPondId(), CommandResultEvent.from(cmd, state, cmd.completedAt()));
+      if (cmd.commandType() != DeviceCommandType.SET_RELAY_SCHEDULE) {
+        liveHub.publishCommandResult(
+            cmd.logicalPondId(), CommandResultEvent.from(cmd, state, cmd.completedAt()));
+      }
       if (state.logicalPondId() != null) {
         liveHub.publishDeviceStatus(state.logicalPondId(), DeviceStatusSnapshot.from(state));
       }

@@ -61,13 +61,17 @@ export default function HomePage({ info }: { info: string }) {
         <a href="#cho-an">Cho ăn</a>
         <a href="#mo-hinh">Mô hình nuôi</a>
         <a href="#hoi-dap">Hỏi đáp</a>
+        <Link to="/shop">Cửa hàng</Link>
         <Link className="btn btn-white" to="/login">Đăng nhập</Link>
       </nav>
       <div className="wrap hero-text">
         {info && <p className="notice" role="status">{info}</p>}
         <h1>Trông ao cá từ xa</h1>
         <p>AquaCare đo nước trong ao, báo khi có điều bất thường và chỉ cho cá ăn khi nước an toàn.</p>
-        <Link className="btn btn-white btn-big" to="/register">Tạo tài khoản</Link>
+        <div className="row">
+          <Link className="btn btn-white btn-big" to="/register">Tạo tài khoản</Link>
+          <Link className="btn btn-ghost btn-big" to="/shop">Xem gói thiết bị</Link>
+        </div>
       </div>
       <Wave under="#fff" back="#ffffff59" className="hero-wave"/>
     </header>
