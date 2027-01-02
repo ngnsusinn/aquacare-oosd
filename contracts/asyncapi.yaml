@@ -333,8 +333,9 @@ channels:
         phiên (khi kênh `WEB_PUSH` được bật trên chỉ số tương ứng).
       - Server gửi RFC 6455 Ping định kỳ (mặc định 25 giây, kiểm tra 5 giây, tổng `<= 55000` ms)
         dưới `read_timeout: 60000` của Kong.
-      - Đóng kết nối mã `1008` khi quá 10 giây không gửi `auth`, bản tin đầu không phải `auth`, hoặc
-        token thiếu/hết hạn/sai chữ ký/sai vai trò. Header `Origin` không nằm trong
+      - Đóng kết nối mã `1008` khi quá 10 giây không gửi `auth`, bản tin đầu không phải `auth`,
+        token thiếu/hết hạn/sai chữ ký/sai vai trò, hoặc khi JWT đang dùng hết hạn (yêu cầu kết nối
+        và xác thực lại để tiếp tục nhận cảnh báo). Header `Origin` không nằm trong
         `WS_ALLOWED_ORIGIN_PATTERNS` bị từ chối với HTTP `403`.
     publish:
       operationId: publishWsAlertsAuth

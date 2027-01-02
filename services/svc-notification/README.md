@@ -13,9 +13,12 @@ Dịch vụ nhận sự kiện cảnh báo từ `svc-iot-device`, lưu lịch s�
 | `identity.user-contact.updated` | `svc-notification.identity.user-contact.updated` | `.dlq` | Đồng bộ bản sao họ tên và email (V-36) |
 
 - Khử trùng lũy đẳng theo `eventId` (`notification_schema.processed_events`).
-- Lỗi gửi từng kênh thử lại tối đa 3 lần (backoff `1s`, `2s`), sau đó cập nhật `DLQ_FAILED` và đẩy payload lỗi lên `aquacare.dlx` với routing key `svc-notification.<routingKey>.dlq`.
-- Hai pool thực thi tách biệt (`notif-ws-dispatcher` và `notif-ext-dispatcher-*`) để SMTP hỏng không chặn WebSocket (`<= 3s`) hay Telegram (`<= 10s`).
-- Người dùng chưa liên kết Telegram → bỏ qua `MESSAGING` (`SKIPPED: TELEGRAM_NOT_LINKED`), không retry/DLQ; các kênh khác vẫn gửi.
+- Sự kiện đến trước khi có bản sao ao (`pond_notification_projection`) được lưu vào `pending_alert_events` và tự động xử lý lại theo thứ tự `event_occurred_at` khi bản sao ao tới (không làm rơi vào DLQ sau 3 lần retry).
+- Trạng thái sự cố (`alert_incident_states`) kiểm tra đơn điệu theo `event_occurred_at` để sự kiện cũ đến muộn không ghi đè trạng thái mới; `ThresholdBreached` tự động nhắc lại mỗi 30 phút (V-38) và hủy nhắc khi nhận `ThresholdRecovered` hoặc xóa ao. *(Ghi chú: `DeviceOffline` chưa tự nhắc vô hạn vì `contracts/asyncapi.yaml` / `svc-iot-device` chưa phát sự kiện `DeviceOnline` để hủy nhắc.)*
+- Lỗi gửi từng kênh thử lại tối đa 3 lần (backoff `1s`, `2s`), sau đó cập nhật `DLQ_FAILED` và ghi yêu cầu vào `dlq_outbox` trong cùng giao dịch. `DlqOutboxRelay` chuyển lên `aquacare.dlx` → `svc-notification.<routingKey>.dlq` với publisher confirms + `mandatory` return check, chỉ điền `dlq_published_at` khi broker xác nhận đã định tuyến thành công.
+- Ba làn xử lý độc lập (`WEB_PUSH`, `EMAIL`, `MESSAGING`) với `Semaphore` theo số worker riêng: chỉ nhận việc khi có luồng trống, kiểm tra & gia hạn `lease_token` trước khi gửi và trước mọi cập nhật CSDL. SMTP chậm/lỗi không chặn WebSocket (`<= 3s`) hay Telegram (`<= 10s`).
+- Nội dung WebSocket, Email và Telegram đều ghi `eventOccurredAt` (GMT+7) và gợi ý kiểm tra theo loại sự cố (`FR-MON-002`).
+- Người dùng chưa liên kết Telegram → bỏ qua `MESSAGING` (`SKIPPED: TELEGRAM_NOT_LINKED`), không retry/DLQ; các kênh khác vẫn gửi. Chỉ chấp nhận lệnh liên kết `/start <code>` từ chat riêng (`chat.type=private`).
 - Người dùng tắt hết kênh (`[]`) → vẫn lưu lịch sử `alerts`, không tạo delivery nào.
 
 ## REST & WebSocket (`/api/v1` và `/ws/v1` qua Kong)
@@ -26,7 +29,7 @@ Dịch vụ nhận sự kiện cảnh báo từ `svc-iot-device`, lưu lịch s�
 - `GET /api/v1/notifications/telegram` — trạng thái liên kết Telegram (không lộ `chatId`).
 - `POST /api/v1/notifications/telegram/link-code` — sinh mã dùng 1 lần có hạn (mặc định 10 phút, lưu SHA-256).
 - `DELETE /api/v1/notifications/telegram` — hủy liên kết lũy đẳng.
-- `wss://<host>/ws/v1/alerts/live` — bản tin đầu tiên `{"type":"auth","token":"<JWT>"}`, server đẩy `{"type":"alert","alert":{...}}` và gửi Ping giữ kết nối mỗi 25s.
+- `wss://<host>/ws/v1/alerts/live` — bản tin đầu tiên `{"type":"auth","token":"<JWT>"}`, server lưu `exp` của JWT và tự đóng mã `1008` khi hết hạn (yêu cầu xác thực lại), đẩy `{"type":"alert","alert":{...}}` và gửi Ping giữ kết nối mỗi 25s.
 
 ## Biến môi trường chính
 

@@ -4,6 +4,7 @@ import com.aquacare.notification.domain.AlertRecord;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -14,29 +15,35 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.PingMessage;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 /**
- * Observer hub maintaining authenticated WebSocket sessions per {@code userId} and pushing new
- * alerts in real time (OOP-84, AsyncAPI {@code /ws/v1/alerts/live}).
+ * Observer hub maintaining authenticated WebSocket sessions per {@code userId}, tracking each
+ * session's JWT {@code expiresAt} so expired sessions are closed with {@code 1008} and never
+ * receive further alerts (OOP-84, AsyncAPI {@code /ws/v1/alerts/live}, r5121719733).
  */
 @Component
 public class AlertLiveHub {
 
   private static final Logger LOG = LoggerFactory.getLogger(AlertLiveHub.class);
+  private static final CloseStatus JWT_EXPIRED_STATUS =
+      CloseStatus.POLICY_VIOLATION.withReason("JWT đã hết hạn, vui lòng xác thực lại");
 
   private final ObjectMapper objectMapper;
+  private final Clock clock;
   private final ConcurrentHashMap<UUID, Set<SessionSlot>> sessionsByUser =
       new ConcurrentHashMap<>();
 
-  public AlertLiveHub(ObjectMapper objectMapper) {
+  public AlertLiveHub(ObjectMapper objectMapper, Clock clock) {
     this.objectMapper = objectMapper;
+    this.clock = clock;
   }
 
-  public SessionSlot register(UUID userId, WebSocketSession session) {
-    SessionSlot slot = new SessionSlot(userId, session, Instant.now());
+  public SessionSlot register(UUID userId, WebSocketSession session, Instant jwtExpiresAt) {
+    SessionSlot slot = new SessionSlot(userId, session, jwtExpiresAt, clock.instant());
     sessionsByUser.computeIfAbsent(userId, ignored -> ConcurrentHashMap.newKeySet()).add(slot);
     return slot;
   }
@@ -53,20 +60,37 @@ public class AlertLiveHub {
         });
   }
 
+  /** Closes and removes a session slot if its JWT has expired as of {@code now}. */
+  public void closeIfExpired(SessionSlot slot) {
+    if (slot == null) {
+      return;
+    }
+    if (slot.isExpired(clock.instant())) {
+      slot.closeExpired();
+      unregister(slot);
+    }
+  }
+
   /**
-   * Pushes an alert event to all currently open WebSocket sessions belonging to {@code userId}.
-   * Returns the number of sessions that received the payload.
+   * Pushes an alert event to all currently open, non-expired WebSocket sessions belonging to {@code
+   * userId}. Returns the number of sessions that received the payload.
    */
   public int broadcastToUser(UUID userId, AlertRecord alert) {
     Set<SessionSlot> slots = sessionsByUser.get(userId);
     if (slots == null || slots.isEmpty()) {
       return 0;
     }
+    Instant now = clock.instant();
     String json = encodeWsAlert(alert);
     TextMessage message = new TextMessage(json);
     int delivered = 0;
     for (SessionSlot slot : slots) {
-      if (slot.send(message)) {
+      if (slot.isExpired(now)) {
+        slot.closeExpired();
+        unregister(slot);
+        continue;
+      }
+      if (slot.send(message, now)) {
         delivered++;
       } else {
         unregister(slot);
@@ -76,12 +100,18 @@ public class AlertLiveHub {
   }
 
   public void sendKeepalivePings(Duration interval) {
-    Instant cutoff = Instant.now().minus(interval);
+    Instant now = clock.instant();
+    Instant cutoff = now.minus(interval);
     PingMessage ping = new PingMessage();
     sessionsByUser.forEach(
         (userId, slots) -> {
           for (SessionSlot slot : slots) {
-            if (!slot.pingIfIdle(cutoff, ping)) {
+            if (slot.isExpired(now)) {
+              slot.closeExpired();
+              unregister(slot);
+              continue;
+            }
+            if (!slot.pingIfIdle(cutoff, now, ping)) {
               unregister(slot);
             }
           }
@@ -112,34 +142,46 @@ public class AlertLiveHub {
     }
   }
 
-  /** Thread-safe wrapper serializing writes and keepalive pings on one WebSocket session. */
+  /** Thread-safe wrapper serializing writes, expiry closes, and pings on one WebSocket session. */
   public static final class SessionSlot {
     private final UUID userId;
     private final WebSocketSession session;
+    private final Instant jwtExpiresAt;
     private volatile Instant lastSentAt;
 
-    SessionSlot(UUID userId, WebSocketSession session, Instant connectedAt) {
+    SessionSlot(
+        UUID userId, WebSocketSession session, Instant jwtExpiresAt, Instant connectedAt) {
       this.userId = userId;
       this.session = session;
+      this.jwtExpiresAt = jwtExpiresAt;
       this.lastSentAt = connectedAt;
     }
 
-    synchronized boolean send(TextMessage message) {
-      if (!session.isOpen()) {
+    public boolean isExpired(Instant now) {
+      return !jwtExpiresAt.isAfter(now);
+    }
+
+    public Instant jwtExpiresAt() {
+      return jwtExpiresAt;
+    }
+
+    synchronized boolean send(TextMessage message, Instant now) {
+      if (!session.isOpen() || isExpired(now)) {
         return false;
       }
       try {
         session.sendMessage(message);
-        lastSentAt = Instant.now();
+        lastSentAt = now;
         return true;
       } catch (IOException | IllegalStateException ex) {
-        LOG.debug("Closing broken alert WebSocket session for userId={}: {}", userId, ex.getMessage());
+        LOG.debug(
+            "Closing broken alert WebSocket session for userId={}: {}", userId, ex.getMessage());
         return false;
       }
     }
 
-    synchronized boolean pingIfIdle(Instant cutoff, PingMessage ping) {
-      if (!session.isOpen()) {
+    synchronized boolean pingIfIdle(Instant cutoff, Instant now, PingMessage ping) {
+      if (!session.isOpen() || isExpired(now)) {
         return false;
       }
       if (lastSentAt.isAfter(cutoff)) {
@@ -147,11 +189,22 @@ public class AlertLiveHub {
       }
       try {
         session.sendMessage(ping);
-        lastSentAt = Instant.now();
+        lastSentAt = now;
         return true;
       } catch (IOException | IllegalStateException ex) {
         LOG.debug("Alert WebSocket ping failed for userId={}: {}", userId, ex.getMessage());
         return false;
+      }
+    }
+
+    synchronized void closeExpired() {
+      if (!session.isOpen()) {
+        return;
+      }
+      try {
+        session.close(JWT_EXPIRED_STATUS);
+      } catch (IOException | IllegalStateException ex) {
+        LOG.debug("Failed closing expired WebSocket for userId={}: {}", userId, ex.getMessage());
       }
     }
   }

@@ -75,8 +75,8 @@ public class EmailSender implements NotificationSender {
     return greeting
         + "\n\n"
         + alert.message()
-        + "\nThời điểm: "
-        + TIME_FMT.format(alert.triggeredAt())
+        + "\nThời điểm sự cố: "
+        + TIME_FMT.format(alert.eventOccurredAt())
         + " (GMT+7)"
         + "\nMã cảnh báo: "
         + alert.id()

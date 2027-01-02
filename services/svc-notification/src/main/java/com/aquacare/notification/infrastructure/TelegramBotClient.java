@@ -121,8 +121,13 @@ public class TelegramBotClient {
           continue;
         }
         long chatId = chat.get("id").asLong();
+        String chatType = chat.path("type").textValue();
+        if (!"private".equals(chatType)) {
+          // Reject group/supergroup/channel updates at the Telegram client boundary (r5121719729).
+          continue;
+        }
         String username = message.path("from").path("username").textValue();
-        updates.add(new TelegramUpdate(updateId, chatId, username, text.trim()));
+        updates.add(new TelegramUpdate(updateId, chatId, chatType, username, text.trim()));
       }
       return updates;
     } catch (InterruptedException ex) {
@@ -147,7 +152,13 @@ public class TelegramBotClient {
     }
   }
 
-  public record TelegramUpdate(long updateId, long chatId, String username, String text) {}
+  public record TelegramUpdate(
+      long updateId, long chatId, String chatType, String username, String text) {
+
+    public boolean isPrivateChat() {
+      return "private".equals(chatType);
+    }
+  }
 
   public static class TelegramApiException extends RuntimeException {
     public TelegramApiException(String safeMessage) {

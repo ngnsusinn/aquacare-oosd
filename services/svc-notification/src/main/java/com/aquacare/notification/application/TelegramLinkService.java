@@ -68,8 +68,9 @@ public class TelegramLinkService {
   }
 
   @Transactional
-  public boolean completeLinking(String rawCode, long chatId, String telegramUsername) {
-    if (rawCode == null || rawCode.isBlank()) {
+  public boolean completeLinking(
+      String rawCode, long chatId, String chatType, String telegramUsername) {
+    if (!"private".equals(chatType) || rawCode == null || rawCode.isBlank()) {
       return false;
     }
     Instant now = clock.instant();

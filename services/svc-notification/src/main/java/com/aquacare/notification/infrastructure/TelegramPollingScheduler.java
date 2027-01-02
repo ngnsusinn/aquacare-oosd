@@ -75,6 +75,11 @@ public class TelegramPollingScheduler {
     if (!text.startsWith("/start")) {
       return;
     }
+    if (!update.isPrivateChat()) {
+      // Never consume a one-time link code or bind alerts to group/supergroup/channel chats (r5121719729).
+      LOG.info("Từ chối lệnh /start từ chat không phải private (type={})", update.chatType());
+      return;
+    }
     String[] parts = text.split("\\s+");
     if (parts.length < 2) {
       botClient.sendMessage(
@@ -83,7 +88,8 @@ public class TelegramPollingScheduler {
       return;
     }
     String code = parts[1].trim();
-    boolean linked = linkService.completeLinking(code, update.chatId(), update.username());
+    boolean linked =
+        linkService.completeLinking(code, update.chatId(), update.chatType(), update.username());
     if (linked) {
       botClient.sendMessage(
           update.chatId(), "Liên kết tài khoản AquaCare thành công. Bạn sẽ nhận cảnh báo tại đây.");
