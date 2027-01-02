@@ -211,16 +211,17 @@ Script sẽ:
 
 Thay vì build trực tiếp trên VPS (tốn CPU/RAM và thời gian biên dịch Maven/Node), workflow [`.github/workflows/publish-images.yml`](../../.github/workflows/publish-images.yml) tự động build toàn bộ **10 Docker images** (`linux/amd64`, gồm 7 microservice, `aquacare-web`, `aquacare-mqtt-broker` và `aquacare-postgres` đóng gói sẵn SQL khởi tạo `db/init` theo từng commit) và đẩy lên **GitHub Container Registry (`ghcr.io/<owner>/aquacare-*`)** kèm tag phiên bản + tag commit bất biến (`sha-<7 ký tự>`):
 
-- Tự động chạy khi push vào `main`, `sprint-*`, khi gắn tag phiên bản `v*` (ví dụ `v0.3.0`), hoặc chạy tay qua `workflow_dispatch`.
+- **Tự động phát hành mỗi khi merge vào `main`:** workflow tự tính tag phiên bản SemVer bất biến kế tiếp (`v0.<sprint>.0` khi gộp `sprint-<N>` mới, hoặc tăng patch `vX.Y.(Z+1)` cho bản sửa lỗi/bổ sung), build & push đủ 10 Docker images gắn cả tag phiên bản + `sha-<7 ký tự>` + `main` + `latest`, rồi tự động tạo **GitHub Release** kèm changelog.
+- Cũng hỗ trợ phát hành thủ công khi gắn tag `v*` mới hoặc chạy tay qua `workflow_dispatch` (có tùy chọn `create_release`).
 - Riêng `web` dùng cơ chế tiêm cấu hình lúc khởi động (`/env-config.js` qua `VITE_KONG_BASE_URL`), nên **1 ảnh build sẵn duy nhất** trên GHCR chạy được trên bất kỳ tên miền VPS nào mà không cần build lại trên server.
 - Riêng `aquacare-postgres` đóng gói sẵn đúng hai tệp đã commit (`db/init/01-init-schemas-roles.sh` và `db/init/sql/init-schemas-roles.sql`), không bind-mount thư mục `db/init` từ host VPS nên tệp SQL chưa track không thể lọt vào volume mới.
-- **Quy tắc bất biến tag phát hành:** mỗi lần sửa đổi và phát hành bản mới, **bắt buộc nâng cấp lên tag version mới** chưa tồn tại trong Git (ví dụ `v0.3.0` → `v0.3.1` → `v0.3.2`), tuyệt đối **không** sửa (`git tag -f`) hoặc dùng lại tag cũ để tránh kéo nhầm build/image cũ.
+- **Quy tắc bất biến tag phát hành:** mỗi lần sửa đổi và phát hành bản mới, **bắt buộc nâng cấp lên tag version mới** chưa tồn tại trong Git (ví dụ `v0.3.0` → `v0.3.1` → `v0.4.0`), tuyệt đối **không** sửa (`git tag -f`) hoặc dùng lại tag cũ để tránh kéo nhầm build/image cũ.
 
-Gắn **tag phát hành mới** (chưa tồn tại trong Git) trên revision đã có `aquacare-postgres` từ máy local để kích hoạt GitHub Actions phát hành đủ 10 image (không dùng lại tag cũ `v0.3.0-s3-14` vì tag đó đã trỏ tới `8d7e36a` — bản phát hành 9 image còn bind-mount `db/init`):
+Sau khi merge vào `main` (hoặc nếu cần gắn tag thủ công cho một bản phát hành mới chưa có trên Git, ví dụ `v0.3.1`):
 
 ```bash
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.3.1
+git push origin v0.3.1
 ```
 
 Đợi workflow **Publish Docker Images (GHCR)** trên tab **Actions** của GitHub xanh cả 10 image.
@@ -236,7 +237,7 @@ echo "<GITHUB_PAT_read_packages>" | sudo docker login ghcr.io -u <github-usernam
 Dùng **cùng tag phát hành mới** vừa đẩy lên GHCR ở Bước 3 (nếu VPS đã `git clone` trước khi gắn/push tag ở Bước 3, có thể thêm `--update` để fetch tag mới về `/opt/aquacare` ngay từ đầu):
 
 ```bash
-sudo bash deploy/vps/scripts/deploy.sh --tag v0.3.0
+sudo bash deploy/vps/scripts/deploy.sh --tag v0.3.1
 ```
 
 Script tự động thực hiện:
@@ -251,8 +252,8 @@ Script tự động thực hiện:
 
 ```bash
 cd /opt/aquacare
-# Fetch Git mới nhất và đồng bộ cấu hình + SQL + image đúng phiên bản v0.3.1
-sudo bash deploy/vps/scripts/deploy.sh --update --tag v0.3.1
+# Fetch Git mới nhất và đồng bộ cấu hình + SQL + image đúng phiên bản v0.4.0
+sudo bash deploy/vps/scripts/deploy.sh --update --tag v0.4.0
 
 # Rollback đồng bộ cấu hình, SQL và image về commit/tag trước đó (không dùng --skip-migrate để giữ bước chặn rollback khi schema không tương thích)
 sudo bash deploy/vps/scripts/deploy.sh --tag sha-<7-ky-tu-cu>
