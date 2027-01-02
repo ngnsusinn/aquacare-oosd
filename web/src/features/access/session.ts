@@ -4,19 +4,65 @@ import { REST_API_BASE_URL } from '../../api/gateway';
 import { knownRole, renewalDelay, types, type Pond } from './model';
 
 const key = 'aquacare.session.v1';
+const REQUEST_TIMEOUT_MS = 15_000;
+const BODY_METHODS = new Set(['arrayBuffer', 'blob', 'bytes', 'formData', 'json', 'text']);
+
+function wrapResponseBody(response: Response, onSettled: () => void): Response {
+  const noBody = response.status === 204
+    || response.status === 205
+    || response.status === 304
+    || response.body === null
+    || response.headers.get('content-length') === '0';
+  if (noBody) {
+    onSettled();
+    return response;
+  }
+  // Giữ timeout/signal sống đến khi client đọc xong body (kể cả error.response.clone().json()).
+  return new Proxy(response, {
+    get(target, prop) {
+      if (prop === 'clone') {
+        return () => wrapResponseBody(target.clone(), onSettled);
+      }
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      if (typeof prop === 'string' && BODY_METHODS.has(prop)) {
+        return (...args: unknown[]) => Promise.resolve(value.apply(target, args)).finally(onSettled);
+      }
+      return value.bind(target);
+    },
+  });
+}
+
 function fetchWithTimeout(url: RequestInfo | URL, init?: RequestInit) {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 15000);
   const caller = init?.signal;
-  const onAbort = () => controller.abort(caller?.reason);
-  if (caller) {
-    if (caller.aborted) controller.abort(caller.reason);
-    else caller.addEventListener('abort', onAbort, { once: true });
-  }
-  return fetch(url, { ...init, signal: controller.signal }).finally(() => {
+  let settled = false;
+  let timer = 0;
+  const cleanup = () => {
+    if (settled) return;
+    settled = true;
     window.clearTimeout(timer);
     caller?.removeEventListener('abort', onAbort);
-  });
+  };
+  const onAbort = () => {
+    controller.abort(caller?.reason);
+    cleanup();
+  };
+  timer = window.setTimeout(() => {
+    controller.abort(new DOMException('Hết thời gian chờ phản hồi.', 'TimeoutError'));
+    cleanup();
+  }, REQUEST_TIMEOUT_MS);
+  if (caller) {
+    if (caller.aborted) onAbort();
+    else caller.addEventListener('abort', onAbort, { once: true });
+  }
+  return fetch(url, { ...init, signal: controller.signal }).then(
+    response => wrapResponseBody(response, cleanup),
+    error => {
+      cleanup();
+      throw error;
+    },
+  );
 }
 
 const config = new Configuration({
@@ -155,6 +201,11 @@ type Action = 'login'|'register'|'read'|'create'|'edit'|'bind'|'unbind';
 export async function describe(error: unknown, action: Action) {
   const saving = ['create','edit','bind','unbind'].includes(action);
   if (error instanceof InvalidData) return error.message;
+  const timedOut = (error instanceof DOMException && error.name === 'TimeoutError')
+    || (error instanceof FetchError && error.cause instanceof DOMException && error.cause.name === 'TimeoutError');
+  if (timedOut) return saving
+    ? 'Quá thời gian chờ phản hồi khi lưu. Chưa xác nhận kết quả. Hãy đối chiếu danh sách trước khi thử lại.'
+    : 'Quá thời gian chờ phản hồi từ dịch vụ. Vui lòng thử lại.';
   if (error instanceof FetchError) return saving
     ? 'Mất kết nối khi lưu. Chưa xác nhận kết quả. Kiểm tra mạng và danh sách trước khi thử lại.'
     : 'Không thể kết nối dịch vụ. Kiểm tra mạng và thử lại.';
