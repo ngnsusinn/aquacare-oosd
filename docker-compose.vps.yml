@@ -205,6 +205,7 @@ services:
       FLYWAY_PASSWORD: !reset null
       JWT_PUBLIC_KEY: ""
       JWT_PUBLIC_KEY_LOCATION: file:/run/secrets/jwt-public.pem
+      WS_ALLOWED_ORIGIN_PATTERNS: https://${WEB_DOMAIN:?Missing WEB_DOMAIN in vps.env}
 
   # 2 Python microservices: pull từ GHCR, không mở port ra host, chỉ gắn public key
   svc-feeding-vision:
