@@ -118,6 +118,34 @@ public class DeviceCommandRepository {
         compactMac);
   }
 
+  public int supersedePendingScheduleCommands(String compactMac, RelayCode relayCode, Instant now) {
+    return jdbc.update(
+        "UPDATE iot_device_schema.device_commands "
+            + "SET status = 'SUPERSEDED', detail = 'Bị thay thế bởi lịch hẹn giờ mới hơn', "
+            + "    completed_at = ? "
+            + "WHERE device_mac = ? AND command_type = 'SET_RELAY_SCHEDULE' "
+            + "AND relay_code = ? AND status = 'PENDING'",
+        new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(now)),
+        compactMac,
+        relayCode.name());
+  }
+
+  public Optional<DeviceCommand> reactivateTimedOutCommand(
+      String compactMac, String commandId, Instant newExpiresAt) {
+    List<DeviceCommand> rows =
+        jdbc.query(
+            "UPDATE iot_device_schema.device_commands "
+                + "SET status = 'PENDING', detail = NULL, completed_at = NULL, expires_at = ? "
+                + "WHERE device_mac = ? AND command_id = ? AND status = 'TIMEOUT' "
+                + "RETURNING "
+                + COLUMNS,
+            ROW_MAPPER,
+            new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(newExpiresAt)),
+            compactMac,
+            commandId);
+    return rows.stream().findFirst();
+  }
+
   public int supersedeAllPendingCommands(String compactMac, Instant now) {
     return jdbc.update(
         "UPDATE iot_device_schema.device_commands "
@@ -151,20 +179,24 @@ public class DeviceCommandRepository {
       RelayCode relayCode,
       Instant createdAt,
       String excludeCommandId) {
-    String sql =
+    boolean perRelay =
         commandType == DeviceCommandType.RELAY
+            || commandType == DeviceCommandType.SET_RELAY_SCHEDULE;
+    String sql =
+        perRelay
             ? "SELECT COUNT(*) FROM iot_device_schema.device_commands "
-                + "WHERE device_mac = ? AND command_type = 'RELAY' AND relay_code = ? "
+                + "WHERE device_mac = ? AND command_type = ? AND relay_code = ? "
                 + "AND command_id <> ? AND created_at >= ?"
             : "SELECT COUNT(*) FROM iot_device_schema.device_commands "
                 + "WHERE device_mac = ? AND command_type = ? "
                 + "AND command_id <> ? AND created_at >= ?";
     Integer count =
-        commandType == DeviceCommandType.RELAY
+        perRelay
             ? jdbc.queryForObject(
                 sql,
                 Integer.class,
                 compactMac,
+                commandType.name(),
                 relayCode.name(),
                 excludeCommandId,
                 new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(createdAt)))
