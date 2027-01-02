@@ -1,8 +1,9 @@
 .shell{min-height:100vh;min-height:100svh;background:var(--mist)}
 .shell-bar{background:var(--navy);color:#fff;--brand-fish:var(--navy)}
 .shell-bar .row{min-height:72px;flex-wrap:nowrap;gap:18px}
+.shell-nav{display:inline-flex;align-items:center;gap:14px;flex-wrap:wrap}
 .shell-portal{display:inline-flex;align-items:center;min-height:44px;color:var(--foam);font-size:15px;font-weight:600;line-height:1.25;text-decoration:none;white-space:nowrap}
-.shell-portal:hover{color:#fff}
+.shell-portal:hover,.shell-portal[aria-current="page"]{color:#fff;text-decoration:underline;text-underline-offset:6px;text-decoration-thickness:2px}
 .shell-out{margin-left:auto;min-height:44px;padding-block:8px}
 
 .band{position:relative;background:var(--navy);color:#fff}

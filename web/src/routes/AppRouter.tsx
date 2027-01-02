@@ -13,12 +13,32 @@ import Ponds from '../features/access/Ponds';
 import PondPage from '../features/pond/PondPage';
 import HomePage from '../features/home/HomePage';
 import StaffPortal from '../features/portals/StaffPortal';
+import ShopPage from '../features/shop/ShopPage';
+import OrdersPage from '../features/shop/OrdersPage';
 
-function pondIdFrom(path: string) {
-  const segment = path.split('/')[3];
+function segmentAt(path: string, index: number) {
+  const segment = path.split('/')[index];
   if (!segment) return undefined;
   try { return decodeURIComponent(segment); }
   catch { return segment; }
+}
+
+function GuestShopShell({ packageId }: { packageId?: string }) {
+  return (
+    <div className="shell">
+      <header className="shell-bar">
+        <div className="wrap row">
+          <Link className="brand" to="/"><Brand/></Link>
+          <Link className="shell-portal" aria-current="page" to="/shop">Cửa hàng</Link>
+          <div className="row shell-out">
+            <Link className="btn btn-ghost" to="/login" state={{ returnTo: '/shop' }}>Đăng nhập</Link>
+            <Link className="btn btn-white" to="/register">Đăng ký</Link>
+          </div>
+        </div>
+      </header>
+      <main><ShopPage packageId={packageId}/></main>
+    </div>
+  );
 }
 
 function Workspace() {
@@ -44,6 +64,9 @@ function Workspace() {
       </div>
     </section></div></main>;
   if (!user && path === '/') return <HomePage info={info}/>;
+  if (!user && /^\/shop(\/[^/]+)?$/.test(path)) {
+    return <GuestShopShell packageId={segmentAt(path, 2)}/>;
+  }
   if (!user) return path === '/login' || path === '/register'
     ? <Login key={path} registerMode={path === '/register'} info={info}/>
     : <Navigate replace to="/login" state={{returnTo: path}}/>;
@@ -56,14 +79,18 @@ function Workspace() {
   }
   const found = Object.keys(homes).some(role => permitted(role as keyof typeof homes, path));
   const portal = portals.find(item => item.path === home)!;
-  return <AppShell home={home} portalName={portal.name} onLogout={() => void logout()}>
+  const isShop = /^\/shop(\/[^/]+)?$/.test(path);
+  const isOrders = /^\/farmer\/orders(\/[^/]+)?$/.test(path);
+  return <AppShell home={home} portalName={portal.name} role={user.role} onLogout={() => void logout()}>
     {info && <div className="wrap"><p className="notice shell-info" role="status">{info}</p></div>}
     {!found ? <NotFoundPage/> : !permitted(user.role, path)
       ? <><PageBand title="Không có quyền truy cập"/>
         <div className="wrap page"><section className="panel lost">
           <p role="alert">Tài khoản {portal.name} không thể mở trang này.</p>
           <Link className="btn btn-primary" to={home}>Về cổng {portal.name} →</Link></section></div></>
-      : user.role === 'CUSTOMER' ? <Ponds id={pondIdFrom(path)}/>
+      : isShop ? <ShopPage packageId={segmentAt(path, 2)}/>
+      : isOrders ? <OrdersPage orderId={segmentAt(path, 3)}/>
+      : user.role === 'CUSTOMER' ? <Ponds id={segmentAt(path, 3)}/>
       : <StaffPortal portal={portal}/>}
   </AppShell>;
 }

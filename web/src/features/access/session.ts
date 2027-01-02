@@ -175,7 +175,7 @@ export async function describe(error: unknown, action: Action) {
   return 'Không thể thực hiện yêu cầu. Vui lòng thử lại.';
 }
 
-async function authorized<T>(run: (token: string) => Promise<T>): Promise<T> {
+export async function authorized<T>(run: (token: string) => Promise<T>): Promise<T> {
   const original = pair;
   const version = generation;
   if (!original) throw new InvalidData(expired);
@@ -234,7 +234,7 @@ const bearer = (token: string) => async ({ init }: { init: RequestInit }) => {
 };
 
 // On a phone using a LAN development URL, randomUUID may require HTTPS.
-function commandKey() {
+export function commandKey() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 15) | 64;

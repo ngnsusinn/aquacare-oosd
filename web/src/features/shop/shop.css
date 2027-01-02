@@ -1,0 +1,98 @@
+/* Cửa hàng thiết bị, giỏ hàng và theo dõi đơn hàng (UI-009, FR-COM-001) */
+.shop-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:18px}
+.pkg-card{display:flex;flex-direction:column;gap:14px;background:#fff;border-radius:var(--r-panel);padding:clamp(18px,2.2vw,26px);border:1px solid var(--mist-2);transition:border-color .18s ease,transform .18s var(--ease-out)}
+.pkg-card:hover{border-color:var(--blue);transform:translateY(-2px)}
+.pkg-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.pkg-code{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;background:var(--mist);color:var(--navy);font-size:12px;font-weight:700;letter-spacing:.04em}
+.stock-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+.stock-ok{background:#e3f5ee;color:var(--ok)}
+.stock-low{background:#fef3e2;color:var(--warn)}
+.stock-out{background:#fdeae4;color:var(--danger)}
+.pkg-card h2{font-size:20px;color:var(--navy)}
+.pkg-desc{color:var(--muted);font-size:15px}
+.pkg-specs{display:grid;gap:6px;font-size:14px;color:var(--ink)}
+.pkg-specs li{position:relative;padding-left:18px}
+.pkg-specs li::before{content:"•";position:absolute;left:4px;color:var(--blue);font-weight:700}
+.pkg-price-row{margin-top:auto;padding-top:12px;border-top:1px solid var(--mist);display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.pkg-price{font-size:22px;font-weight:700;color:var(--navy);font-variant-numeric:tabular-nums}
+.pkg-warranty{font-size:13px;color:var(--muted);font-weight:600}
+.pkg-actions{display:flex;gap:10px;flex-wrap:wrap}
+.pkg-actions .btn{flex:1 1 130px}
+
+/* Chi tiết gói */
+.pkg-detail{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:24px;align-items:start}
+.pkg-detail-buy{display:grid;gap:16px;background:var(--mist);border-radius:16px;padding:20px}
+.qty-control{display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid #8ba3c4;border-radius:999px;padding:4px}
+.qty-control button{width:34px;height:34px;border:0;border-radius:50%;background:var(--mist);color:var(--navy);font-weight:700;font-size:18px;line-height:1}
+.qty-control button:hover:not(:disabled){background:var(--mist-2)}
+.qty-control button:disabled{opacity:.45;cursor:not-allowed}
+.qty-control span{min-width:34px;text-align:center;font-weight:700;font-variant-numeric:tabular-nums}
+
+/* Bố cục Cửa hàng + Giỏ hàng & Thanh toán */
+.shop-layout{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:22px;align-items:start}
+.cart-panel{position:sticky;top:20px;display:grid;gap:18px;border:1px solid var(--mist-2)}
+.cart-list{display:grid;gap:12px}
+.cart-row{display:grid;gap:10px;padding:12px 14px;border-radius:14px;background:var(--mist)}
+.cart-row-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.cart-row-top strong{color:var(--navy);font-size:15px}
+.cart-row-bottom{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.cart-remove{background:none;border:0;color:var(--danger);font-size:13px;font-weight:600;padding:4px 8px;border-radius:8px}
+.cart-remove:hover{background:#fdeae4}
+.cart-total{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-top:12px;border-top:2px solid var(--mist-2)}
+.cart-total strong{font-size:22px;color:var(--navy);font-variant-numeric:tabular-nums}
+.field textarea{
+  width:100%;min-height:86px;padding:11px 16px;
+  border:1px solid #8ba3c4;border-radius:var(--r-field);background:#fff;
+  font:inherit;font-weight:400;font-size:16px;resize:vertical;
+  transition:border-color .18s ease,box-shadow .18s ease;
+}
+.field textarea:hover{border-color:var(--blue)}
+.field textarea:focus{outline:0;border-color:var(--blue);box-shadow:0 0 0 3px #1c4f9c33}
+
+/* Bộ lọc tìm kiếm */
+.shop-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.shop-search{flex:1 1 260px;max-width:420px}
+.pill-badge{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 7px;border-radius:999px;background:var(--koi);color:#fff;font-size:12px;font-weight:700}
+
+/* Đơn hàng */
+.orders-list{display:grid;gap:14px}
+.order-card{display:grid;gap:12px;background:#fff;border-radius:var(--r-panel);padding:clamp(16px,2vw,24px);border:1px solid var(--mist-2);text-decoration:none;transition:border-color .18s ease}
+.order-card:hover{border-color:var(--blue)}
+.order-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.order-code{font-size:18px;font-weight:700;color:var(--navy);font-variant-numeric:tabular-nums}
+.status-pill{display:inline-flex;align-items:center;padding:5px 12px;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap}
+.status-pending{background:#fef3e2;color:var(--warn)}
+.status-progress{background:var(--mist-2);color:var(--navy)}
+.status-done{background:#e3f5ee;color:var(--ok)}
+.status-cancelled{background:#fdeae4;color:var(--danger)}
+.order-meta{display:flex;gap:10px 24px;flex-wrap:wrap;font-size:14px;color:var(--muted)}
+.order-card-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--mist)}
+.order-amount{font-size:20px;font-weight:700;color:var(--navy);font-variant-numeric:tabular-nums}
+
+/* Tiến độ vòng đời đơn hàng */
+.order-steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:8px}
+.order-step{display:grid;gap:4px;padding:10px 12px;border-radius:12px;background:var(--mist);color:var(--muted);font-size:13px;font-weight:600;text-align:center}
+.order-step[data-state="done"]{background:#e3f5ee;color:var(--ok)}
+.order-step[data-state="current"]{background:var(--navy);color:#fff}
+
+.order-detail-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px;align-items:start}
+.order-table{width:100%;border-collapse:collapse;font-size:15px}
+.order-table th,.order-table td{padding:11px 10px;text-align:left;border-bottom:1px solid var(--mist-2)}
+.order-table th{color:var(--muted);font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
+.order-table .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.order-dl{display:grid;gap:10px;font-size:15px}
+.order-dl div{display:grid;gap:2px}
+.order-dl dt{font-size:13px;font-weight:600;color:var(--muted)}
+.order-dl dd{color:var(--ink)}
+
+.btn-danger{background:#fdeae4;color:var(--danger)}
+.btn-danger:hover{background:#f9d3c7}
+.cancel-box{display:grid;gap:12px;padding:16px;border-radius:14px;background:#fff7f5;border:1px solid #f4c6b8}
+
+@media (max-width:960px){
+  .shop-layout,.pkg-detail,.order-detail-grid{grid-template-columns:minmax(0,1fr)}
+  .cart-panel{position:static}
+}
+@media (max-width:720px){
+  .order-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
