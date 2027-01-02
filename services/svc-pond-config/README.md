@@ -75,3 +75,37 @@ chủ ao phải nhận 403 khi truy cập hoặc sửa ao.
    Dùng tài khoản khác thử lại A trên ao này phải trả 403.
 5. Gửi đồng thời nhiều bản sao của cùng một thao tác tắt với UUID mới và kiểm tra
    chỉ có một sự kiện tắt. Bật lại bằng UUID mới sau khi thử.
+
+## Camera & Media Gateway (OOP-82 / S4-05)
+
+### POST /api/v1/ponds/{pondId}/camera/token
+
+Cấp phiên xem ngắn hạn (`CameraSession`: `token`, `expiresAt`, `webRtcUrl`, `llHlsUrl`)
+bằng HMAC-SHA256 cho chủ ao (`ROLE_CUSTOMER`). Không cần request body và không bao giờ
+trả về URL RTSP gốc hay thông tin xác thực camera. Trả `404 POND_NOT_FOUND` nếu ao không
+tồn tại, `403 FORBIDDEN` nếu không phải chủ ao (kiểm tra trước khi kiểm tra cấu hình
+camera), `404 CAMERA_NOT_CONFIGURED` nếu ao chưa cấu hình `cameraStreamUrl`, và
+`503 CAMERA_AUTH_NOT_CONFIGURED` nếu dịch vụ chưa cấu hình khóa ký token.
+
+### POST /internal/camera/auth
+
+Webhook nội bộ cho MediaMTX (`authHTTPAddress`, không mở qua Kong) xác thực hai hành động:
+
+- `read`: chỉ cho phép `webrtc` và `hls`, xác thực token (`token` hoặc query `token` duy nhất),
+  khớp nghiêm ngặt `path = pond-<pondId>`, và kiểm tra trực tiếp quyền sở hữu ao + cấu hình
+  camera trong CSDL (`200` / `401` / `403`).
+- `publish`: chỉ cho phép `rtsp`, `rtmp`, `srt`, `webrtc` từ trạm chuyển tiếp OOP-54 bằng
+  `user` + `password` hoặc `token` / query `publishKey` khớp `MEDIA_PUBLISH_SECRET` theo thời gian
+  hằng, và yêu cầu ao đích tồn tại có `cameraStreamUrl`. Mọi hành động khác trả `403`.
+
+### Biến môi trường cấu hình camera (`aquacare.camera.*`)
+
+| Biến môi trường | Mặc định | Ghi chú |
+|---|---|---|
+| `MEDIA_PUBLIC_BASE_URL` | `https://localhost:8443/media` | Bắt buộc HTTPS tuyệt đối, không có query/fragment |
+| `CAMERA_TOKEN_SECRET` | *(trống)* | Bắt buộc `>= 32` byte UTF-8 nếu cấu hình; để trống sẽ fail-closed |
+| `CAMERA_TOKEN_ALLOW_EPHEMERAL` | `false` | Chỉ bật cho dev/local khi `CAMERA_TOKEN_SECRET` trống |
+| `CAMERA_TOKEN_TTL_SECONDS` | `300` | Nằm trong `[30, 3600]` giây |
+| `MEDIA_PUBLISH_USERNAME` | `aquacare-relay` | Tên đăng nhập publisher cho RTSP/RTMP |
+| `MEDIA_PUBLISH_SECRET` | *(trống)* | Bắt buộc `>= 16` byte UTF-8 nếu cấu hình; để trống sẽ từ chối `publish` (`403`) |
+

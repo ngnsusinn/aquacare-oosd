@@ -127,6 +127,10 @@ PW_AI_RAG="$(gen_secret)"
 PW_COMMERCE_OPS="$(gen_secret)"
 PW_NOTIFICATION="$(gen_secret)"
 
+# 256-bit HS256 secret (64 ký tự hex) cho camera token và 128-bit secret cho edge relay publish (OOP-82)
+CAMERA_TOKEN_SECRET="$(openssl rand -hex 32)"
+MEDIA_PUBLISH_SECRET="$(gen_secret)"
+
 NODE_ACCOUNTS_STR=""
 IFS=',' read -r -a MAC_LIST <<< "$NODE_MACS"
 for raw_mac in "${MAC_LIST[@]}"; do
@@ -221,6 +225,14 @@ LOG_LEVEL=INFO
 APP_LOG_LEVEL=INFO
 
 SEED_USERS_ENABLED=false
+
+MEDIA_PUBLIC_BASE_URL=https://${API_DOMAIN}/media
+CAMERA_TOKEN_SECRET=${CAMERA_TOKEN_SECRET}
+CAMERA_TOKEN_TTL_SECONDS=300
+CAMERA_TOKEN_ALLOW_EPHEMERAL=false
+MEDIA_PUBLISH_USERNAME=aquacare-relay
+MEDIA_PUBLISH_SECRET=${MEDIA_PUBLISH_SECRET}
+MEDIAMTX_WEBRTC_ADDITIONAL_HOSTS=
 EOF
 chmod 0600 "$VPS_ENV_FILE"
 chown root:root "$VPS_ENV_FILE"

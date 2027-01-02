@@ -1,5 +1,7 @@
 package com.aquacare.pondconfig.api;
 
+import com.aquacare.pondconfig.application.CameraSession;
+import com.aquacare.pondconfig.application.CameraTokenService;
 import com.aquacare.pondconfig.application.CreatePondCommand;
 import com.aquacare.pondconfig.application.PondService;
 import com.aquacare.pondconfig.application.SensorPatchResult;
@@ -37,16 +39,19 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 public class PondController {
 
   private final PondService pondService;
+  private final CameraTokenService cameraTokenService;
   private final PondRequestParser requestParser;
   private final PondMapper pondMapper;
   private final AuthenticatedUserResolver userResolver;
 
   public PondController(
       PondService pondService,
+      CameraTokenService cameraTokenService,
       PondRequestParser requestParser,
       PondMapper pondMapper,
       AuthenticatedUserResolver userResolver) {
     this.pondService = pondService;
+    this.cameraTokenService = cameraTokenService;
     this.requestParser = requestParser;
     this.pondMapper = pondMapper;
     this.userResolver = userResolver;
@@ -167,5 +172,14 @@ public class PondController {
     RelayCode relay = requestParser.parseSchedulableRelay(rawRelay);
     List<RelaySchedule> schedules = requestParser.parseRelaySchedules(body);
     pondService.replaceRelaySchedules(pondId, ownerUserId, relay, schedules, idempotencyKey);
+  }
+
+  @PostMapping("/{pondId}/camera/token")
+  public CameraSessionResponse createCameraToken(
+      @AuthenticationPrincipal Jwt jwt, @PathVariable("pondId") UUID pondId) {
+    UUID ownerUserId = userResolver.requireUserId(jwt);
+    CameraSession session = cameraTokenService.issueSession(pondId, ownerUserId);
+    return new CameraSessionResponse(
+        session.token(), session.expiresAt(), session.webRtcUrl(), session.llHlsUrl());
   }
 }

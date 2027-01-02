@@ -6,15 +6,16 @@ Tài liệu triển khai môi trường production của AquaCare trên **VPS Ub
 
 ## 1. Kiến Trúc Mạng & Phân Tách Tên Miền
 
-Hệ thống chỉ mở ra Internet đúng **3 cổng dịch vụ** ngoài SSH:
+Hệ thống chỉ mở ra Internet đúng **4 nhóm cổng dịch vụ** ngoài SSH:
 
 | Cổng công khai | Thành phần tiếp nhận | Tên miền | Mục đích |
 |---|---|---|---|
 | `80/tcp` | `aquacare-acme-http` (`nginx:1.27-alpine`) | `app.<domain>`, `api.<domain>`, `mqtt.<domain>` | Phục vụ `/.well-known/acme-challenge/` gia hạn Let's Encrypt (HTTP-01) và chuyển hướng `301` HTTP → HTTPS cho Web/API |
-| `443/tcp` | `aquacare-api-gateway` (`kong:3.8`, chấm dứt TLS trực tiếp) | `app.<domain>` (Web SPA) và `api.<domain>` (REST + WSS) | Dùng chứng chỉ SAN Let's Encrypt chung cho cả 2 tên miền; route `/` của `app.<domain>` đi vào container `web` nội bộ; route `/api/v1/*` và `/ws/v1/*` chỉ nhận host `api.<domain>` |
+| `443/tcp` | `aquacare-api-gateway` (`kong:3.8`, chấm dứt TLS trực tiếp) | `app.<domain>` (Web SPA) và `api.<domain>` (REST + WSS + `/media/webrtc` & `/media/hls`) | Dùng chứng chỉ SAN Let's Encrypt chung cho cả 2 tên miền; route `/` của `app.<domain>` đi vào container `web` nội bộ; route `/api/v1/*`, `/ws/v1/*`, `/media/webrtc/*` (WHEP/WHIP) và `/media/hls/*` (LL-HLS) chỉ nhận host `api.<domain>` |
 | `8883/tcp` | `aquacare-mqtt-broker` (`eclipse-mosquitto:2.0`) | `mqtt.<domain>` | MQTT over TLS 1.2+ cho bo mạch ESP32 và `tools/node-simulator` dùng chứng chỉ Let's Encrypt |
+| `8189/udp`, `8189/tcp` | `aquacare-media-gateway` (`bluenviron/mediamtx:1.12.2-ffmpeg`) | `api.<domain>` (`MTX_WEBRTCADDITIONALHOSTS`) | Kênh media WebRTC ICE (DTLS-SRTP) cho camera trực tiếp (OOP-82); cổng RTSP `8554` **không** mở ra host VPS |
 
-Mọi cổng nội bộ (`1883` Mosquitto plain, `5432` PostgreSQL, `5672`/`15672` RabbitMQ, `8081`–`8087` 7 microservices, `80` của `web`) **chỉ tồn tại trong mạng bridge `aquacare-net`**, không publish ra host.
+Mọi cổng nội bộ (`1883` Mosquitto plain, `5432` PostgreSQL, `5672`/`15672` RabbitMQ, `8554`/`8888`/`8889`/`9997` của `media-gateway`, `8081`–`8087` 7 microservices, `80` của `web`) **chỉ tồn tại trong mạng bridge `aquacare-net`**, không publish ra host.
 
 ```mermaid
 flowchart LR
@@ -142,7 +143,7 @@ docker --version
 docker compose version
 ```
 
-### 4.2 Cấu hình tường lửa UFW (chỉ mở SSH, 80, 443, 8883)
+### 4.2 Cấu hình tường lửa UFW (chỉ mở SSH, 80, 443, 8883, 8189/udp+tcp)
 
 > **Cảnh báo:** Luôn chạy `ufw allow OpenSSH` (hoặc cổng SSH tùy chỉnh nếu bạn đã đổi) **trước** khi `ufw enable` để tránh tự khóa SSH.
 
@@ -153,11 +154,13 @@ sudo ufw allow OpenSSH
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 sudo ufw allow 8883/tcp
+sudo ufw allow 8189/udp
+sudo ufw allow 8189/tcp
 sudo ufw enable
 sudo ufw status verbose
 ```
 
-Nếu nhà cung cấp VPS có **Cloud Firewall / Security Group** ở bảng điều khiển web, chỉ mở đúng 4 cổng tương tự (`SSH`, `80/tcp`, `443/tcp`, `8883/tcp`).
+Nếu nhà cung cấp VPS có **Cloud Firewall / Security Group** ở bảng điều khiển web, chỉ mở đúng các cổng tương tự (`SSH`, `80/tcp`, `443/tcp`, `8883/tcp`, `8189/udp`, `8189/tcp`).
 
 ### 4.3 Clone mã nguồn
 
@@ -190,7 +193,7 @@ sudo ./deploy/vps/scripts/init-vps-secrets.sh \
 Script tự tạo:
 - `/etc/aquacare/secrets/jwt/jwt-private.pem` (`root:10001`, `0640` — chỉ mount vào `svc-identity`)
 - `/etc/aquacare/secrets/jwt/jwt-public.pem` (`root:root`, `0644` — mount `:ro` vào Kong & 7 microservices)
-- `/etc/aquacare/vps.env` (`0600` — biến runtime, `FLYWAY_ENABLED=false`, **không có `FLYWAY_USER`/`FLYWAY_PASSWORD`**)
+- `/etc/aquacare/vps.env` (`0600` — biến runtime, `FLYWAY_ENABLED=false`, **không có `FLYWAY_USER`/`FLYWAY_PASSWORD`**; tự sinh `CAMERA_TOKEN_SECRET` 256-bit cho camera token và `MEDIA_PUBLISH_SECRET` cho OOP-54 relay)
 - `/etc/aquacare/migration.env` (`0600` — **chỉ** dùng cho container tạm `flyway/flyway:10 --rm` trong `migrate.sh`)
 
 > **Lưu ý nếu cần cấp tài khoản cho nhiều bo mạch / bộ giả lập:** truyền thêm MAC vào `--node-macs A1B2C3D4E5F6,B1B2C3D4E5F6` hoặc sửa `MQTT_NODE_ACCOUNTS` trong `/etc/aquacare/vps.env` (mật khẩu tối thiểu 12 ký tự) rồi chạy lại `deploy.sh`.

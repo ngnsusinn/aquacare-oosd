@@ -582,6 +582,43 @@ if [ -n "$(get_env SEED_USER_PASSWORD)" ]; then
   add_error "SEED_USER_PASSWORD" "không được đặt mật khẩu seed dev trên VPS"
 fi
 
+# 5b. Camera & Media Gateway (MediaMTX, OOP-82)
+if require_var "CAMERA_TOKEN_SECRET"; then
+  CAM_SECRET_VAL="$(get_env CAMERA_TOKEN_SECRET)"
+  if is_weak_or_default_secret "$CAM_SECRET_VAL" || [ "${#CAM_SECRET_VAL}" -lt 32 ]; then
+    add_error "CAMERA_TOKEN_SECRET" "còn bí mật mặc định/placeholder hoặc quá ngắn (yêu cầu >= 32 ký tự)"
+  fi
+fi
+
+if require_var "MEDIA_PUBLISH_SECRET"; then
+  PUB_SECRET_VAL="$(get_env MEDIA_PUBLISH_SECRET)"
+  if is_weak_or_default_secret "$PUB_SECRET_VAL" || [ "${#PUB_SECRET_VAL}" -lt 16 ]; then
+    add_error "MEDIA_PUBLISH_SECRET" "còn mật khẩu mặc định/placeholder hoặc quá ngắn (yêu cầu >= 16 ký tự)"
+  fi
+fi
+
+CAM_EPHEMERAL_VAL="$(printf '%s' "$(get_env CAMERA_TOKEN_ALLOW_EPHEMERAL)" | tr '[:upper:]' '[:lower:]')"
+if [ -n "$CAM_EPHEMERAL_VAL" ] && [ "$CAM_EPHEMERAL_VAL" != "false" ]; then
+  add_error "CAMERA_TOKEN_ALLOW_EPHEMERAL" "phải đặt là 'false' trên VPS"
+fi
+
+CAM_TTL_VAL="$(get_env CAMERA_TOKEN_TTL_SECONDS)"
+if [ -n "$CAM_TTL_VAL" ]; then
+  if ! printf '%s' "$CAM_TTL_VAL" | grep -Eq '^[0-9]+$' || [ "$CAM_TTL_VAL" -lt 30 ] || [ "$CAM_TTL_VAL" -gt 3600 ]; then
+    add_error "CAMERA_TOKEN_TTL_SECONDS" "phải là số nguyên trong khoảng 30..3600 giây (hiện tại: '${CAM_TTL_VAL}')"
+  fi
+fi
+
+MEDIA_BASE_VAL="$(get_env MEDIA_PUBLIC_BASE_URL)"
+EXPECTED_MEDIA_BASE_URL="https://${API_DOMAIN}/media"
+if [ -n "$MEDIA_BASE_VAL" ]; then
+  if ! printf '%s' "$MEDIA_BASE_VAL" | grep -Eq '^https://[^[:space:]]+$'; then
+    add_error "MEDIA_PUBLIC_BASE_URL" "phải bắt đầu bằng 'https://' (hiện tại: '${MEDIA_BASE_VAL}')"
+  elif [ -n "$API_DOMAIN" ] && [ "$MEDIA_BASE_VAL" != "$EXPECTED_MEDIA_BASE_URL" ]; then
+    add_error "MEDIA_PUBLIC_BASE_URL" "phải bằng chính xác '${EXPECTED_MEDIA_BASE_URL}' (hiện tại: '${MEDIA_BASE_VAL}')"
+  fi
+fi
+
 # 6. Kiểm tra cấu hình thực tế sau khi Docker Compose phân tích docker-compose.yml + docker-compose.vps.yml
 if [ "$COMPOSE_DIR_EXPLICIT" -eq 1 ] && { [ ! -f "${COMPOSE_DIR}/docker-compose.yml" ] || [ ! -f "${COMPOSE_DIR}/docker-compose.vps.yml" ]; }; then
   add_error "COMPOSE_DIR" "không tìm thấy docker-compose.yml hoặc docker-compose.vps.yml tại ${COMPOSE_DIR}"
@@ -785,12 +822,32 @@ web_env = svc_env("web")
 if web_env.get("VITE_KONG_BASE_URL", "") != expected_api_url:
     emit("VITE_KONG_BASE_URL", f"Compose đang truyền VITE_KONG_BASE_URL='{web_env.get('VITE_KONG_BASE_URL', '')}' cho web (phải là '{expected_api_url}')")
 
-# 3. Kiểm tra chỉ mở đúng các cổng công khai 80, 443, 8883 (từ chối cả cổng ngẫu nhiên không ghi published)
-allowed_ports = {"80", "443", "8883"}
+pond_env = svc_env("svc-pond-config")
+media_base = pond_env.get("MEDIA_PUBLIC_BASE_URL", "")
+expected_media_base = f"https://{api_domain}/media"
+if not media_base.startswith("https://") or (api_domain and media_base != expected_media_base):
+    emit("MEDIA_PUBLIC_BASE_URL", f"Compose đang truyền MEDIA_PUBLIC_BASE_URL='{media_base}' cho svc-pond-config (phải là '{expected_media_base}')")
+cam_secret = pond_env.get("CAMERA_TOKEN_SECRET", "")
+if is_weak(cam_secret) or len(cam_secret) < 32:
+    emit("CAMERA_TOKEN_SECRET", "Compose đang truyền CAMERA_TOKEN_SECRET yếu/mặc định hoặc ngắn (< 32 ký tự) cho svc-pond-config")
+if pond_env.get("CAMERA_TOKEN_ALLOW_EPHEMERAL", "").lower() == "true":
+    emit("CAMERA_TOKEN_ALLOW_EPHEMERAL", "container runtime svc-pond-config vẫn bật CAMERA_TOKEN_ALLOW_EPHEMERAL=true")
+pub_secret = pond_env.get("MEDIA_PUBLISH_SECRET", "")
+if is_weak(pub_secret) or len(pub_secret) < 16:
+    emit("MEDIA_PUBLISH_SECRET", "Compose đang truyền MEDIA_PUBLISH_SECRET yếu/mặc định hoặc ngắn (< 16 ký tự) cho svc-pond-config")
+
+# 3. Kiểm tra chỉ mở đúng các cổng công khai cho đúng từng service (80, 443, 8883, 8189)
+allowed_service_ports = {
+    "acme-http": {"80"},
+    "api-gateway": {"443"},
+    "mqtt-broker": {"8883"},
+    "media-gateway": {"8189"},
+}
 for svc_name, svc_def in services.items():
+    svc_allowed = allowed_service_ports.get(svc_name, set())
     for port in (svc_def or {}).get("ports") or []:
         pub = str(port.get("published", "") or "") if isinstance(port, dict) else str(port)
-        if pub not in allowed_ports:
+        if pub not in svc_allowed:
             emit("COMPOSE_PORTS", f"service '{svc_name}' đang publish cổng không được phép ra host: {pub or '(ephemeral)'}")
 PY
     then
