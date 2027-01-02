@@ -6,6 +6,7 @@ import { code, labels, defaults, extent, projectGrid, equal, featured, isSensor,
 import { useLayout } from './useLayout';
 import { useGridDrag } from './useGridDrag';
 import SensorDialog from './SensorDialog';
+import RelayScheduleDialog from './RelayScheduleDialog';
 import { pending } from '../pond/controls';
 import { channels, type Channel } from '../pond/telemetry';
 import Tile from './Tile';
@@ -45,6 +46,7 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const width = extent(layout.cards);
   const columns = compact || width <= 2 ? 2 : Math.max(4, width);
   const [channel, configure] = useState<Channel>();
+  const [schedulingRelay, setSchedulingRelay] = useState<'PUMP' | 'AERATOR'>();
   // The PATCH response has no config version. Compare each channel with the
   // last sync observed when its request started, including ACKs before HTTP returns.
   const [baseline, setBaseline] = useState<Partial<Record<Channel, number>>>({});
@@ -107,7 +109,15 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
   const drag = useGridDrag(cards,columns,commit);
   const ghost = drag.preview;
   const moving = cards.find(c => keyOf(c) === ghost?.key);
-  const tileProps = { editing, pendingChannels, configure: !editing && phase === 'ready' ? configure : undefined, live, sensors:layout.sensors, mac };
+  const tileProps = {
+    editing,
+    pendingChannels,
+    configure: !editing && phase === 'ready' ? configure : undefined,
+    scheduleRelay: !editing && phase === 'ready' ? setSchedulingRelay : undefined,
+    live,
+    sensors: layout.sensors,
+    mac,
+  };
   const extras = <div className="db-actions db-extra">
     {!equal(cards,pack(cards,columns)) && <button className="btn" disabled={saving}
       onClick={() => commit(pack(cards,columns))}>Xếp gọn</button>}
@@ -148,6 +158,8 @@ export default function Dashboard({ summary, mac, name, info, onEditPond, onEdit
         }
         layout.updateSensor(next);
       }}/>}
+    {schedulingRelay && <RelayScheduleDialog pondId={summary.id} relay={schedulingRelay}
+      bound={!!mac} close={() => setSchedulingRelay(undefined)}/>}
     {(phase === 'saving' || phase === 'loading') && <p role="status">{phase === 'saving' ? 'Đang lưu…' : 'Đang tải bố cục…'}</p>}
     {layout.message && <div className={phase === 'ready' && !editing ? 'db-saved' : 'notice'} role="status">
       {layout.message}

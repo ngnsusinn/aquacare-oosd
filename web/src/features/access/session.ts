@@ -1,5 +1,5 @@
 import { Configuration, FetchError, IdentityApi, IotDeviceApi, PondConfigApi, ResponseError } from '../../api/generated';
-import type { ModelError, PatchPondsSensorsRequest, SensorChannel, Pond as ApiPond, PondCreate, TokenPair, WidgetCard } from '../../api/generated';
+import type { ModelError, PatchPondsSensorsRequest, RelaySchedule, SensorChannel, Pond as ApiPond, PondCreate, TokenPair, WidgetCard } from '../../api/generated';
 import { REST_API_BASE_URL } from '../../api/gateway';
 import { knownRole, renewalDelay, types, type Pond } from './model';
 
@@ -234,7 +234,7 @@ const bearer = (token: string) => async ({ init }: { init: RequestInit }) => {
 };
 
 // On a phone using a LAN development URL, randomUUID may require HTTPS.
-function commandKey() {
+export function commandKey() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 15) | 64;
@@ -254,5 +254,30 @@ export function changeSensor(pondId: string, channel: SensorChannel, patch: Patc
   const idempotencyKey = commandKey();
   return authorized(token => ponds.patchPondsSensors({
     pondId, channel, idempotencyKey, patchPondsSensorsRequest: patch,
+  }, bearer(token)));
+}
+
+export function getRelaySchedules(pondId: string, relay: 'PUMP' | 'AERATOR') {
+  return authorized(token => ponds.getPondRelaySchedules(
+    { pondId, relay },
+    async ({ init }) => {
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', 'Bearer ' + token);
+      return { headers, cache: 'no-store' as RequestCache };
+    },
+  ));
+}
+
+export function saveRelaySchedules(
+  pondId: string,
+  relay: 'PUMP' | 'AERATOR',
+  schedules: RelaySchedule[],
+  idempotencyKey = commandKey(),
+) {
+  return authorized(token => ponds.putPondRelaySchedules({
+    pondId,
+    relay,
+    idempotencyKey,
+    relaySchedules: { schedules },
   }, bearer(token)));
 }
