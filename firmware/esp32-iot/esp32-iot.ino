@@ -10,9 +10,11 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include "broker_ca.h"
 #include "config_store.h"
 #include "portal_web.h"
 #include "protocol_contract.h"
+#include "provisioning_logic.h"
 #include "relay_scheduler.h"
 #include "serial_cli.h"
 #include "uart_bridge.h"
@@ -26,11 +28,10 @@ constexpr size_t kOfflineRingCapacity = 512;
 constexpr size_t kOfflineBatchSize = 5;
 constexpr uint32_t kPendingCmdTimeoutMs = 2500;
 constexpr uint32_t kWifiApFallbackMs = 30000;
-constexpr const char* kMissingCaDetail = "TLS=ca nhưng chưa có CA PEM, chưa kết nối";
 constexpr uint32_t kBootBtnHoldMs = 3000;
 constexpr uint32_t kApIdleCloseMs = 180000;  // Đóng SoftAP khi đã có WiFi và 3 phút không ai dùng trang cài đặt
 constexpr uint32_t kMqttMaxBackoffMs = 30000;
-constexpr int64_t kNtpValidEpoch = 1700000000LL;      // 2023-11-14 UTC
+constexpr int64_t kNtpValidEpoch = 1700000000LL;  // 2023-11-14 UTC
 
 struct OfflineRecord {
   uint64_t seq;
@@ -64,11 +65,13 @@ SerialCli gCli;
 WiFiClient gPlainNet;
 WiFiClientSecure gTlsNet;
 MQTTClient gMqtt(4096, 4096);
+// Dedicated backing buffers because MQTTClient::begin() and WiFiClientSecure::setCACert() store raw pointers
+String gActiveMqttHost;
+String gActiveCaPem;
 
 String gMacCompact;
 String gMacColon;
 String gApSsid;
-String gPortalPass;
 
 bool gNtpConfigured = false;
 uint64_t gNextSeq = 1;
@@ -86,14 +89,21 @@ PendingUartCmd gPendingCmd;
 SimChannelState gSimState;
 uint8_t gRelayBitmap = 0;
 
+// WiFi STA state & disconnect reason tracking (populated via WiFi.onEvent)
+volatile uint8_t gLastWifiDisconnectReason = 0;
+volatile bool gWifiDisconnectEventPending = false;
+WifiErrorKind gWifiError = WifiErrorKind::None;
+uint8_t gWifiAuthFailCount = 0;
 uint32_t gLastWifiAttemptMs = 0;
 uint32_t gWifiDisconnectedSinceMs = 0;
 uint32_t gWifiConnectedSinceMs = 0;
 bool gWifiWasConnected = false;
 
+// MQTT state & error classification
 uint32_t gLastMqttAttemptMs = 0;
 uint32_t gMqttBackoffMs = 2000;
-bool gMqttAuthFailed = false;
+MqttErrorKind gMqttError = MqttErrorKind::None;
+uint8_t gMqttConsecutiveFailures = 0;
 String gMqttLastDetail = "idle";
 
 uint32_t gLastHeartbeatMs = 0;
@@ -110,12 +120,28 @@ uint32_t gBootBtnDownSinceMs = 0;
 bool gBootBtnHandled = false;
 uint32_t gLastLedUpdateMs = 0;
 
+// Deferred actions so HTTP responses flush cleanly before tearing down WiFi/SoftAP
 bool gPendingMqttReconfig = false;
 bool gPendingWifiReconnect = false;
+bool gPendingPortalPassUpdate = false;
 uint32_t gPendingReconfigAtMs = 0;
-bool gPendingReset = false;
+bool gPendingWifiReset = false;
 bool gPendingReboot = false;
 uint32_t gPendingActionAtMs = 0;
+
+inline void writeStatusRgb(uint8_t r, uint8_t g, uint8_t b) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+  rgbLedWrite(PIN_STATUS_RGB_LED, r, g, b);
+#else
+  neopixelWrite(PIN_STATUS_RGB_LED, r, g, b);
+#endif
+}
+
+void onWifiStaDisconnected(WiFiEvent_t event, WiFiEventInfo_t info) {
+  (void)event;
+  gLastWifiDisconnectReason = info.wifi_sta_disconnected.reason;
+  gWifiDisconnectEventPending = true;
+}
 
 uint64_t uptimeSeconds() {
   return static_cast<uint64_t>(esp_timer_get_time() / 1000000ULL);
@@ -226,7 +252,7 @@ bool publishAck(const String& commandId,
   doc["commandId"] = commandId;
   doc["status"] = status;
   doc["relayBitmap"] = gRelayBitmap;
-  doc["adcMask"] = gCfg.adcMask;
+  doc["adcMask"] = gCfg.factory.adcMask;
   if (pulsesDone >= 0) doc["pulsesDone"] = pulsesDone;
   if (localMinterm >= 0) doc["localMinterm"] = localMinterm;
   if (detail && detail[0] != '\0') doc["detail"] = detail;
@@ -262,16 +288,16 @@ bool publishOrBufferTelemetry(uint64_t seq,
     double val = kv.value().as<double>();
     if (!isfinite(val)) continue;
 
-    if (strcmp(key, "PH") == 0 && (gCfg.adcMask & MASK_PH)) {
+    if (strcmp(key, "PH") == 0 && (gCfg.factory.adcMask & MASK_PH)) {
       dstReadings["PH"] = val;
       validCount++;
-    } else if (strcmp(key, "TDS") == 0 && (gCfg.adcMask & MASK_TDS)) {
+    } else if (strcmp(key, "TDS") == 0 && (gCfg.factory.adcMask & MASK_TDS)) {
       dstReadings["TDS"] = val;
       validCount++;
-    } else if (strcmp(key, "TEMP") == 0 && (gCfg.adcMask & MASK_TEMP)) {
+    } else if (strcmp(key, "TEMP") == 0 && (gCfg.factory.adcMask & MASK_TEMP)) {
       dstReadings["TEMP"] = val;
       validCount++;
-    } else if (strcmp(key, "LEVEL") == 0 && (gCfg.adcMask & MASK_LEVEL)) {
+    } else if (strcmp(key, "LEVEL") == 0 && (gCfg.factory.adcMask & MASK_LEVEL)) {
       dstReadings["LEVEL"] = val;
       validCount++;
     }
@@ -325,7 +351,7 @@ void publishHeartbeat() {
   doc["uptimeSec"] = uptimeSeconds();
   doc["fwVersion"] = FW_VERSION;
   doc["relayBitmap"] = gRelayBitmap;
-  doc["adcMask"] = gCfg.adcMask;
+  doc["adcMask"] = gCfg.factory.adcMask;
   if (WiFi.status() == WL_CONNECTED) {
     doc["rssi"] = WiFi.RSSI();
   }
@@ -390,7 +416,7 @@ void generateAndSendSimTelemetry() {
     Serial.println(F("[SIM] Chưa có giờ NTP, chưa gửi số đo."));
     return;
   }
-  if (gCfg.adcMask == 0) {
+  if (gCfg.factory.adcMask == 0) {
     Serial.println(F("[SIM] All channels disabled (adcMask=0x0); skipping telemetry."));
     return;
   }
@@ -402,16 +428,16 @@ void generateAndSendSimTelemetry() {
 
   JsonDocument doc;
   JsonObject readings = doc.to<JsonObject>();
-  if (gCfg.adcMask & MASK_PH) readings["PH"] = gSimState.ph;
-  if (gCfg.adcMask & MASK_TDS) readings["TDS"] = gSimState.tds;
-  if (gCfg.adcMask & MASK_TEMP) readings["TEMP"] = gSimState.temp;
-  if (gCfg.adcMask & MASK_LEVEL) readings["LEVEL"] = gSimState.level;
+  if (gCfg.factory.adcMask & MASK_PH) readings["PH"] = gSimState.ph;
+  if (gCfg.factory.adcMask & MASK_TDS) readings["TDS"] = gSimState.tds;
+  if (gCfg.factory.adcMask & MASK_TEMP) readings["TEMP"] = gSimState.temp;
+  if (gCfg.factory.adcMask & MASK_LEVEL) readings["LEVEL"] = gSimState.level;
 
   publishOrBufferTelemetry(allocateSeq(), formatIsoUtcNow(), readings);
 }
 
 void applyScheduledRelay(uint8_t relayIndex, bool on) {
-  if (gCfg.dataMode == DataMode::Uart) {
+  if (gCfg.factory.dataMode == DataMode::Uart) {
     JsonDocument doc;
     doc["cmd"] = "RELAY";
     doc["commandId"] = "sched-" + String(++gSchedCmdSeq) + "-" + String(millis());
@@ -468,8 +494,8 @@ void handleMqttCommand(String& topic, String& payload) {
       publishAck(cmdIdStr, "REJECTED_LOCAL", -1, -1, "adcMask out of range 0..15");
       return;
     }
-    gCfg.adcMask = static_cast<uint8_t>(mask);
-    gStore.save(gCfg);
+    gCfg.factory.adcMask = static_cast<uint8_t>(mask);
+    gStore.saveAdcMask(gCfg.factory.adcMask);
   }
 
   if (strcmp(cmd, "SET_RELAY_SCHEDULE") == 0) {
@@ -510,7 +536,7 @@ void handleMqttCommand(String& topic, String& payload) {
     return;
   }
 
-  if (gCfg.dataMode == DataMode::Sim) {
+  if (gCfg.factory.dataMode == DataMode::Sim) {
     if (strcmp(cmd, "RELAY") == 0) {
       const char* relay = doc["relay"] | "";
       uint8_t relayIdx = 0;
@@ -614,25 +640,36 @@ void handleUartFrameFromStm32(const String& jsonPayload) {
   }
 }
 
-void configureMqttClient() {
-  gMqtt.disconnect();
-  gMqttAuthFailed = false;
+void resetMqttErrorState() {
+  gMqttConsecutiveFailures = 0;
   gMqttBackoffMs = 2000;
   gLastMqttAttemptMs = 0;
+  gMqttError = gCfg.factory.provisioned ? MqttErrorKind::None : MqttErrorKind::Unprovisioned;
+  gMqttLastDetail = gCfg.factory.provisioned ? "idle" : "chưa cài đặt xuất xưởng";
+}
 
-  if (gCfg.tlsMode == TlsMode::Off) {
-    gMqtt.begin(gCfg.mqttHost.c_str(), gCfg.mqttPort, gPlainNet);
+void configureMqttClient() {
+  gMqtt.disconnect();
+  resetMqttErrorState();
+
+  gActiveMqttHost = gCfg.factory.mqttHost;
+  gActiveCaPem = gCfg.factory.caCertPem;
+
+  if (gCfg.factory.tlsMode == TlsMode::Off) {
+    gMqtt.begin(gActiveMqttHost.c_str(), gCfg.factory.mqttPort, gPlainNet);
   } else {
     gTlsNet.stop();
     gTlsNet.setHandshakeTimeout(8);
-    if (gCfg.tlsMode == TlsMode::Insecure) {
+    if (gCfg.factory.tlsMode == TlsMode::Insecure) {
       Serial.println(F("[MQTT] CẢNH BÁO: TLS=insecure, bo không kiểm chứng chỉ của broker."));
       gTlsNet.setInsecure();
     } else {
-      // Thiếu CA thì pollMqtt() không kết nối, không tự hạ xuống insecure
-      gTlsNet.setCACert(gCfg.caCertPem.c_str());
+      // Mặc định VerifyCA: dùng CA tùy chỉnh trong NVS nếu có, ngược lại dùng ISRG Root X1 nhúng
+      const char* caPem =
+          gActiveCaPem.isEmpty() ? kBrokerRootCaPem : gActiveCaPem.c_str();
+      gTlsNet.setCACert(caPem);
     }
-    gMqtt.begin(gCfg.mqttHost.c_str(), gCfg.mqttPort, gTlsNet);
+    gMqtt.begin(gActiveMqttHost.c_str(), gCfg.factory.mqttPort, gTlsNet);
   }
 
   gMqtt.setOptions(60, true, 5000);
@@ -640,25 +677,51 @@ void configureMqttClient() {
 }
 
 void startWifiStation() {
-  if (gCfg.wifiSsid.isEmpty()) {
+  if (gCfg.wifi.ssid.isEmpty()) {
     gPortal.startAp();
     return;
   }
 
+  gWifiError = WifiErrorKind::None;
+  gWifiAuthFailCount = 0;
+  gWifiDisconnectEventPending = false;
+
   wifi_mode_t targetMode = gPortal.isApActive() ? WIFI_AP_STA : WIFI_STA;
   WiFi.mode(targetMode);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(gCfg.wifiSsid.c_str(), gCfg.wifiPass.c_str());
+  WiFi.begin(gCfg.wifi.ssid.c_str(), gCfg.wifi.pass.c_str());
   gLastWifiAttemptMs = millis();
   gWifiDisconnectedSinceMs = millis();
-  Serial.printf("[WIFI] Connecting to SSID='%s'...\n", gCfg.wifiSsid.c_str());
+  Serial.printf("[WIFI] Connecting to SSID='%s'...\n", gCfg.wifi.ssid.c_str());
 }
 
 void pollWifi() {
+  // Xử lý sự kiện ngắt WiFi từ WiFi task một cách an toàn trên luồng chính
+  if (gWifiDisconnectEventPending) {
+    gWifiDisconnectEventPending = false;
+    uint8_t reason = gLastWifiDisconnectReason;
+    if (!gCfg.wifi.ssid.isEmpty()) {
+      WifiErrorKind kind = classifyWifiDisconnectReason(reason);
+      if (kind != WifiErrorKind::None) {
+        gWifiError = kind;
+      }
+      Serial.printf("[WIFI] STA disconnected (reason=%u)\n", static_cast<unsigned>(reason));
+      if (kind == WifiErrorKind::AuthFailed) {
+        if (gWifiAuthFailCount < 255) gWifiAuthFailCount++;
+        if (gWifiAuthFailCount >= 2 && !gPortal.isApActive()) {
+          Serial.println(F("[WIFI] Auth failed twice -> opening SoftAP immediately."));
+          gPortal.startAp();
+        }
+      }
+    }
+  }
+
   bool connected = (WiFi.status() == WL_CONNECTED);
   if (connected && !gWifiWasConnected) {
     gWifiWasConnected = true;
     gWifiConnectedSinceMs = millis();
+    gWifiError = WifiErrorKind::None;
+    gWifiAuthFailCount = 0;
     String ipStr = WiFi.localIP().toString();
     Serial.printf("[WIFI] Connected! IP=%s RSSI=%d dBm\n",
                   ipStr.c_str(),
@@ -685,13 +748,16 @@ void pollWifi() {
     }
   }
 
-  if (!connected && !gCfg.wifiSsid.isEmpty()) {
+  if (!connected && !gCfg.wifi.ssid.isEmpty()) {
     uint32_t now = millis();
-    if (now - gLastWifiAttemptMs >= 15000) {
+    bool pauseStaForPortal = gPortal.isApActive() &&
+                             (gWifiError == WifiErrorKind::AuthFailed ||
+                              (now - gPortal.lastActivityMs() < 30000));
+    if (!pauseStaForPortal && (now - gLastWifiAttemptMs >= 15000)) {
       gLastWifiAttemptMs = now;
       WiFi.reconnect();
     }
-    // Safety net: open SoftAP fallback if STA cannot connect for 30s so user is never locked out
+    // Safety net: open SoftAP fallback if STA cannot connect for 30s so customer is never locked out
     if (!gPortal.isApActive() && (now - gWifiDisconnectedSinceMs >= kWifiApFallbackMs)) {
       Serial.println(F("[WIFI] STA timeout 30s -> opening SoftAP setup fallback."));
       gPortal.startAp();
@@ -700,20 +766,22 @@ void pollWifi() {
 }
 
 void pollMqtt() {
-  if (WiFi.status() != WL_CONNECTED || gCfg.mqttHost.isEmpty()) {
+  if (gPendingMqttReconfig || gPendingWifiReconnect) {
+    return;
+  }
+
+  if (!gCfg.factory.provisioned || gActiveMqttHost.isEmpty()) {
+    gMqttError = MqttErrorKind::Unprovisioned;
+    gMqttLastDetail = "chưa cài đặt xuất xưởng";
+    return;
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
     return;
   }
 
   if (gMqtt.connected()) {
     gMqtt.loop();
-    return;
-  }
-
-  if (gCfg.tlsMode == TlsMode::VerifyCA && gCfg.caCertPem.isEmpty()) {
-    if (gMqttLastDetail != kMissingCaDetail) {
-      gMqttLastDetail = kMissingCaDetail;
-      Serial.printf("[MQTT] %s\n", kMissingCaDetail);
-    }
     return;
   }
 
@@ -723,19 +791,38 @@ void pollMqtt() {
   }
   gLastMqttAttemptMs = now;
 
+  // Kiểm tra DNS trước để không tái sử dụng _lastError TLS cũ khi WiFi mất Internet / lỗi DNS
+  IPAddress resolvedIp;
+  if (!WiFi.hostByName(gActiveMqttHost.c_str(), resolvedIp)) {
+    if (gMqttConsecutiveFailures < 255) {
+      gMqttConsecutiveFailures++;
+    }
+    gMqttError = MqttErrorKind::NetworkOrNoInternet;
+    gMqttLastDetail = "DNS lookup failed (check internet)";
+    Serial.printf("[MQTT] DNS failed for %s (fails=%u, retry in %lus)\n",
+                  gActiveMqttHost.c_str(),
+                  static_cast<unsigned>(gMqttConsecutiveFailures),
+                  static_cast<unsigned long>(gMqttBackoffMs / 1000));
+    if (gMqttBackoffMs < kMqttMaxBackoffMs) {
+      gMqttBackoffMs = min<uint32_t>(kMqttMaxBackoffMs, gMqttBackoffMs * 2);
+    }
+    return;
+  }
+
   String clientId = "esp32-" + gMacCompact;
-  const char* user = gCfg.mqttUser.isEmpty() ? gMacCompact.c_str() : gCfg.mqttUser.c_str();
-  const char* pass = gCfg.mqttPass.isEmpty() ? nullptr : gCfg.mqttPass.c_str();
+  const char* user = gCfg.factory.mqttUser.isEmpty() ? gMacCompact.c_str() : gCfg.factory.mqttUser.c_str();
+  const char* pass = gCfg.factory.mqttPass.isEmpty() ? nullptr : gCfg.factory.mqttPass.c_str();
 
   Serial.printf("[MQTT] Connecting %s:%u (tls=%s, user=%s)...\n",
-                gCfg.mqttHost.c_str(),
-                gCfg.mqttPort,
-                tlsModeToStr(gCfg.tlsMode),
+                gActiveMqttHost.c_str(),
+                gCfg.factory.mqttPort,
+                tlsModeToStr(gCfg.factory.tlsMode),
                 user);
 
   if (gMqtt.connect(clientId.c_str(), user, pass)) {
     gMqttBackoffMs = 2000;
-    gMqttAuthFailed = false;
+    gMqttError = MqttErrorKind::None;
+    gMqttConsecutiveFailures = 0;
     gMqttLastDetail = "connected";
     String cmdTopic = topicCommands(gMacCompact);
     bool subOk = gMqtt.subscribe(cmdTopic, 1);
@@ -744,30 +831,44 @@ void pollMqtt() {
     publishHeartbeat();
     gLastHeartbeatMs = now;
   } else {
+    if (gMqttConsecutiveFailures < 255) {
+      gMqttConsecutiveFailures++;
+    }
+
     lwmqtt_err_t err = gMqtt.lastError();
     lwmqtt_return_code_t rc = gMqtt.returnCode();
     char tlsErr[96] = {0};
-    if (gCfg.tlsMode != TlsMode::Off) {
-      gTlsNet.lastError(tlsErr, sizeof(tlsErr));
+    int tlsCode = 0;
+    if (gCfg.factory.tlsMode != TlsMode::Off) {
+      tlsCode = gTlsNet.lastError(tlsErr, sizeof(tlsErr));
     }
 
-    // returnCode() giữ giá trị cũ khi lỗi mạng, nên phải xét cả lastError()
-    gMqttAuthFailed = err == LWMQTT_CONNECTION_DENIED &&
+    // returnCode() giữ giá trị cũ khi lỗi mạng, nên phải xét cả lastError().
+    // WiFiClientSecure::_lastError dùng -1 cho lỗi TCP và >0 cho socket fd trước đó,
+    // chỉ coi là lỗi chứng chỉ/bắt tay TLS khi là mã mbedTLS thực (<= -0x0080) lúc connect.
+    bool authDenied = (err == LWMQTT_CONNECTION_DENIED) &&
                       (rc == LWMQTT_BAD_USERNAME_OR_PASSWORD || rc == LWMQTT_NOT_AUTHORIZED);
-    if (gMqttAuthFailed) {
-      // Vẫn thử lại, vì tài khoản có thể được cấp trên broker sau khi bo đã bật
+    bool tlsHandshakeFailed = (gCfg.factory.tlsMode != TlsMode::Off) &&
+                              (err == LWMQTT_NETWORK_FAILED_CONNECT) &&
+                              isMbedTlsHandshakeError(tlsCode);
+    if (authDenied) {
+      gMqttError = MqttErrorKind::AuthRejected;
       gMqttBackoffMs = kMqttMaxBackoffMs;
       gMqttLastDetail = "auth rejected (update MQTT user/pass)";
-    } else if (tlsErr[0] != '\0') {
-      gMqttLastDetail = String("TLS: ") + tlsErr;
+    } else if (tlsHandshakeFailed) {
+      gMqttError = MqttErrorKind::TlsCertFailed;
+      gMqttLastDetail = String("TLS: ") + (tlsErr[0] != '\0' ? tlsErr : "certificate/handshake failed");
     } else {
-      gMqttLastDetail = "connect failed";
+      gMqttError = MqttErrorKind::NetworkOrNoInternet;
+      gMqttLastDetail = "connect failed (check internet/broker)";
     }
 
-    Serial.printf("[MQTT] Connect failed: %s (err=%d rc=%d, retry in %lus)\n",
+    Serial.printf("[MQTT] Connect failed: %s (err=%d rc=%d tls=%d fails=%u, retry in %lus)\n",
                   gMqttLastDetail.c_str(),
                   static_cast<int>(err),
                   static_cast<int>(rc),
+                  tlsCode,
+                  static_cast<unsigned>(gMqttConsecutiveFailures),
                   static_cast<unsigned long>(gMqttBackoffMs / 1000));
 
     if (gMqttBackoffMs < kMqttMaxBackoffMs) {
@@ -776,53 +877,96 @@ void pollMqtt() {
   }
 }
 
-void pollBootButton() {
-  bool pressed = (digitalRead(PIN_BOOT_BTN) == LOW);
-  uint32_t now = millis();
-  if (pressed) {
-    if (gBootBtnDownSinceMs == 0) {
-      gBootBtnDownSinceMs = now;
-      gBootBtnHandled = false;
-    } else if (!gBootBtnHandled && (now - gBootBtnDownSinceMs >= kBootBtnHoldMs)) {
-      gBootBtnHandled = true;
-      Serial.println(F("[BTN] BOOT held 3s -> starting SoftAP Captive Portal."));
-      gPortal.startAp();
-    }
-  } else {
-    gBootBtnDownSinceMs = 0;
-    gBootBtnHandled = false;
+DeviceLedState currentLedState() {
+  LedStateInput in;
+  in.factoryProvisioned = gCfg.factory.provisioned;
+  in.hasWifiSsid = !gCfg.wifi.ssid.isEmpty();
+  in.apActive = gPortal.isApActive();
+  in.wifiConnected = (WiFi.status() == WL_CONNECTED);
+  in.mqttConnected = gMqtt.connected();
+  in.wifiError = gWifiError;
+  in.mqttError = gMqttError;
+  in.mqttConsecutiveFailures = gMqttConsecutiveFailures;
+  return computeLedState(in);
+}
+
+String describeLedState(DeviceLedState state) {
+  switch (state) {
+    case DeviceLedState::Online:
+      return F("Thiết bị đang hoạt động trực tuyến");
+    case DeviceLedState::WaitingWifi:
+      return gCfg.factory.provisioned
+                 ? F("Đang mở WiFi cài đặt — hãy chọn mạng WiFi 2,4 GHz")
+                 : F("Chờ cài đặt xuất xưởng");
+    case DeviceLedState::Connecting:
+      return (WiFi.status() == WL_CONNECTED)
+                 ? F("Đã kết nối WiFi, đang kết nối hệ thống AquaCare...")
+                 : F("Đang kết nối mạng WiFi...");
+    case DeviceLedState::Error:
+      if (!gCfg.factory.provisioned) {
+        return F("Thiết bị chưa hoàn tất cài đặt xuất xưởng");
+      }
+      if (gWifiError == WifiErrorKind::AuthFailed) {
+        return F("Sai mật khẩu WiFi — vui lòng nhập lại");
+      }
+      if (gWifiError == WifiErrorKind::SsidNotFound) {
+        return F("Không tìm thấy mạng WiFi 2,4 GHz đã lưu");
+      }
+      if (gMqttError == MqttErrorKind::TlsCertFailed) {
+        return F("Lỗi xác thực bảo mật kết nối máy chủ");
+      }
+      if (gMqttError == MqttErrorKind::AuthRejected) {
+        return F("Tài khoản thiết bị bị từ chối kết nối");
+      }
+      return F("Không có kết nối Internet hoặc không liên lạc được máy chủ");
   }
+  return F("Lỗi kết nối");
 }
 
 void updateStatusLed() {
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
   uint32_t now = millis();
-  if (now - gLastLedUpdateMs < 250) return;
+  if (now - gLastLedUpdateMs < 50) return;
   gLastLedUpdateMs = now;
-  bool phase = ((now / 500) % 2) == 0;
 
-  if (gMqttAuthFailed) {
-    rgbLedWrite(PIN_STATUS_RGB_LED, phase ? 20 : 0, 0, 0);  // Red blink: auth error
-  } else if (gMqtt.connected()) {
-    if (gCfg.dataMode == DataMode::Sim) {
-      rgbLedWrite(PIN_STATUS_RGB_LED, 0, 12, 16);  // Cyan steady: connected (sim)
-    } else {
-      rgbLedWrite(PIN_STATUS_RGB_LED, 0, 16, 0);   // Green steady: connected (uart)
+  DeviceLedState state = currentLedState();
+  switch (state) {
+    case DeviceLedState::WaitingWifi: {
+      // 1. Xanh dương nhấp nháy (500 ms bật / 500 ms tắt)
+      bool on = ((now / 500) % 2) == 0;
+      writeStatusRgb(0, 0, on ? 20 : 0);
+      break;
     }
-  } else if (gPortal.isApActive() && gCfg.wifiSsid.isEmpty()) {
-    rgbLedWrite(PIN_STATUS_RGB_LED, 0, 0, phase ? 18 : 2);  // Blue blink: SoftAP provisioning
-  } else {
-    rgbLedWrite(PIN_STATUS_RGB_LED, phase ? 16 : 2, phase ? 10 : 1, 0);  // Amber blink: connecting
+    case DeviceLedState::Connecting: {
+      // 2. Vàng cam nhấp nháy (500 ms bật / 500 ms tắt)
+      bool on = ((now / 500) % 2) == 0;
+      writeStatusRgb(on ? 20 : 0, on ? 12 : 0, 0);
+      break;
+    }
+    case DeviceLedState::Online: {
+      // 3. Xanh lá sáng liên tục
+      writeStatusRgb(0, 18, 0);
+      break;
+    }
+    case DeviceLedState::Error: {
+      // 4. Đỏ nhấp nháy nhanh (250 ms bật / 250 ms tắt)
+      bool on = ((now / 250) % 2) == 0;
+      writeStatusRgb(on ? 24 : 0, 0, 0);
+      break;
+    }
   }
-#endif
 }
 
 RuntimeStatus buildStatus() {
+  DeviceLedState ledState = currentLedState();
   RuntimeStatus st;
   st.macCompact = gMacCompact;
   st.macColon = gMacColon;
   st.apSsid = gApSsid;
-  st.portalPass = gPortalPass;
+  st.factoryProvisioned = gCfg.factory.provisioned;
+  st.ledState = ledState;
+  st.ledStateDetail = describeLedState(ledState);
+  st.wifiError = gWifiError;
+  st.mqttError = gMqttError;
   st.apActive = gPortal.isApActive();
   st.apIp = gPortal.apIp();
   st.wifiConnected = (WiFi.status() == WL_CONNECTED);
@@ -847,51 +991,95 @@ RuntimeStatus buildStatus() {
   return st;
 }
 
-bool applyNewConfig(const DeviceConfig& next) {
-  bool wifiChanged = (next.wifiSsid != gCfg.wifiSsid) || (next.wifiPass != gCfg.wifiPass);
-  bool mqttChanged = (next.mqttHost != gCfg.mqttHost) ||
-                     (next.mqttPort != gCfg.mqttPort) ||
-                     (next.mqttUser != gCfg.mqttUser) ||
-                     (next.mqttPass != gCfg.mqttPass) ||
-                     (next.tlsMode != gCfg.tlsMode) ||
-                     (next.caCertPem != gCfg.caCertPem);
-  bool enteredSim = (next.dataMode == DataMode::Sim) && (gCfg.dataMode != DataMode::Sim);
-
-  if (!gStore.save(next)) {
+bool applyCustomerWifiConfig(const CustomerWifiConfig& nextWifi) {
+  if (!gStore.saveCustomerWifi(nextWifi)) {
     return false;
   }
-  gCfg = next;
+  gCfg.wifi = nextWifi;
+  gWifiError = WifiErrorKind::None;
+  gWifiAuthFailCount = 0;
+  gWifiDisconnectEventPending = false;
+  resetMqttErrorState();
+
+  // Defer WiFi reconnect slightly so HTTP /save response flushes cleanly first
+  gPendingWifiReconnect = true;
+  gPendingReconfigAtMs = millis() + 350;
+  return true;
+}
+
+bool applyFactoryConfig(const FactoryConfig& nextFac) {
+  bool mqttChanged = (nextFac.provisioned != gCfg.factory.provisioned) ||
+                     (nextFac.mqttHost != gCfg.factory.mqttHost) ||
+                     (nextFac.mqttPort != gCfg.factory.mqttPort) ||
+                     (nextFac.mqttUser != gCfg.factory.mqttUser) ||
+                     (nextFac.mqttPass != gCfg.factory.mqttPass) ||
+                     (nextFac.tlsMode != gCfg.factory.tlsMode) ||
+                     (nextFac.caCertPem != gCfg.factory.caCertPem);
+  bool portalPassChanged = (nextFac.portalPass != gCfg.factory.portalPass);
+  bool enteredSim = (nextFac.dataMode == DataMode::Sim) && (gCfg.factory.dataMode != DataMode::Sim);
+
+  if (!gStore.saveFactoryConfig(nextFac)) {
+    return false;
+  }
+  gCfg.factory = nextFac;
 
   if (enteredSim) {
     gLastSimMs = 0;
   }
 
-  // Defer WiFi/MQTT tear-down slightly so any in-flight HTTP /save response flushes cleanly first
   if (mqttChanged) {
     gPendingMqttReconfig = true;
   }
-  if (wifiChanged) {
-    gPendingWifiReconnect = true;
+  if (portalPassChanged) {
+    gPendingPortalPassUpdate = true;
   }
-  if (mqttChanged || wifiChanged) {
+  if (mqttChanged || portalPassChanged) {
     gPendingReconfigAtMs = millis() + 350;
   }
   return true;
 }
 
-void resetFactoryConfig() {
-  gStore.reset();
-  gScheduler.clearAll();
-  ConfigStore::setDefaults(gCfg);
+// Xóa CHỈ WiFi của khách ("aquacare-wifi"), giữ nguyên toàn bộ cài đặt xuất xưởng, seq và lịch rơ-le
+void resetCustomerWifi() {
+  gStore.clearCustomerWifi();
+  gCfg.wifi.ssid = "";
+  gCfg.wifi.pass = "";
+  gWifiError = WifiErrorKind::None;
+  gWifiAuthFailCount = 0;
+  gWifiDisconnectEventPending = false;
+  resetMqttErrorState();
+
   gMqtt.disconnect();
-  WiFi.disconnect(true);
+  WiFi.disconnect(false);
   gWifiWasConnected = false;
-  configureMqttClient();
+
+  Serial.println(F("[WIFI] Cleared customer WiFi only (factory config & schedules preserved)."));
   gPortal.startAp();
 }
 
-void schedulePortalReset() {
-  gPendingReset = true;
+// Xóa toàn bộ cài đặt (USB Serial CLI 'factory-reset confirm' ONLY)
+void factoryResetAll() {
+  gStore.clearCustomerWifi();
+  gStore.clearFactoryConfig();
+  gScheduler.clearAll();
+
+  gStore.load(gCfg);  // Khôi phục mặc định & sinh portal_pass mới (provisioned=false)
+  gWifiError = WifiErrorKind::None;
+  gWifiAuthFailCount = 0;
+  gWifiDisconnectEventPending = false;
+
+  gMqtt.disconnect();
+  WiFi.disconnect(true);
+  gWifiWasConnected = false;
+
+  gPortal.setPortalPass(gCfg.factory.portalPass);
+  configureMqttClient();
+  gPortal.startAp();
+  Serial.println(F("[FACTORY] Full factory reset complete -> SoftAP in unprovisioned factory mode."));
+}
+
+void scheduleCustomerWifiReset() {
+  gPendingWifiReset = true;
   gPendingActionAtMs = millis() + 350;
 }
 
@@ -900,44 +1088,87 @@ void schedulePortalReboot() {
   gPendingActionAtMs = millis() + 350;
 }
 
+void pollBootButton() {
+  bool pressed = (digitalRead(PIN_BOOT_BTN) == LOW);
+  uint32_t now = millis();
+  if (pressed) {
+    if (gBootBtnDownSinceMs == 0) {
+      gBootBtnDownSinceMs = now;
+      gBootBtnHandled = false;
+    } else if (!gBootBtnHandled && (now - gBootBtnDownSinceMs >= kBootBtnHoldMs)) {
+      gBootBtnHandled = true;
+      Serial.println(F("[BTN] BOOT held >= 3s -> resetting customer WiFi and opening SoftAP."));
+      resetCustomerWifi();
+    }
+  } else {
+    gBootBtnDownSinceMs = 0;
+    gBootBtnHandled = false;
+  }
+}
+
 }  // namespace
 
 void setup() {
   pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
-  bool bootHeldAtStart = (digitalRead(PIN_BOOT_BTN) == LOW);
+  const uint32_t bootStartMs = millis();
+  bool bootHeldContinuously = (digitalRead(PIN_BOOT_BTN) == LOW);
 
   Serial.begin(115200);
   uint32_t t0 = millis();
   while (!Serial && (millis() - t0) < 2000) {
+    if (bootHeldContinuously && digitalRead(PIN_BOOT_BTN) != LOW) {
+      bootHeldContinuously = false;
+    }
     delay(10);
   }
 
   initMacIdentity();
   initOfflineRing();
+  WiFi.mode(WIFI_STA);  // Bật WiFi RF trước load() để esp_random() đủ entropy khi sinh portal_pass
+  WiFi.onEvent(onWifiStaDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+
   gStore.begin();
   gStore.load(gCfg);
   gScheduler.begin();
-  WiFi.mode(WIFI_STA);  // esp_random() cần bật sóng WiFi để đủ ngẫu nhiên
-  gPortalPass = gStore.loadOrCreatePortalPass();
+
   uint64_t savedSeq = gStore.loadSeq();
   gNextSeq = (savedSeq > 0) ? savedSeq : 1;
+
+  // Kiểm tra giữ nút BOOT >= 3 giây lúc khởi động -> xóa CHỈ WiFi của khách
+  bool bootWifiResetTriggered = false;
+  if (bootHeldContinuously) {
+    while (bootHeldContinuously && (millis() - bootStartMs < kBootBtnHoldMs)) {
+      if (digitalRead(PIN_BOOT_BTN) != LOW) {
+        bootHeldContinuously = false;
+        break;
+      }
+      delay(20);
+    }
+    if (bootHeldContinuously) {
+      bootWifiResetTriggered = true;
+      gBootBtnDownSinceMs = millis();
+      gBootBtnHandled = true;
+    }
+  }
 
   Serial.println();
   Serial.println(F("================================================="));
   Serial.printf("  AquaCare ESP32-S3 IoT Firmware %s\n", FW_VERSION);
   Serial.println(F("================================================="));
-  Serial.printf("Chip   : %s rev %d\n", ESP.getChipModel(), ESP.getChipRevision());
-  Serial.printf("Flash  : %u MB | PSRAM: %u MB (found: %s)\n",
+  Serial.printf("Chip        : %s rev %d\n", ESP.getChipModel(), ESP.getChipRevision());
+  Serial.printf("Flash       : %u MB | PSRAM: %u MB (found: %s)\n",
                 static_cast<unsigned>(ESP.getFlashChipSize() / (1024 * 1024)),
                 static_cast<unsigned>(ESP.getPsramSize() / (1024 * 1024)),
                 psramFound() ? "yes" : "no");
-  Serial.printf("MAC    : %s (MQTT topic MAC: %s)\n", gMacColon.c_str(), gMacCompact.c_str());
-  Serial.printf("Mode   : %s | MQTT: %s:%u (tls=%s) | adcMask=0x%X\n",
-                dataModeToStr(gCfg.dataMode),
-                gCfg.mqttHost.c_str(),
-                gCfg.mqttPort,
-                tlsModeToStr(gCfg.tlsMode),
-                gCfg.adcMask);
+  Serial.printf("MAC         : %s (MQTT topic MAC: %s)\n", gMacColon.c_str(), gMacCompact.c_str());
+  Serial.printf("Provisioned : %s | Mode: %s | MQTT: %s:%u (tls=%s, ca=%s) | adcMask=0x%X\n",
+                gCfg.factory.provisioned ? "YES" : "NO",
+                dataModeToStr(gCfg.factory.dataMode),
+                gCfg.factory.mqttHost.c_str(),
+                gCfg.factory.mqttPort,
+                tlsModeToStr(gCfg.factory.tlsMode),
+                gCfg.factory.caCertPem.isEmpty() ? "ISRG-Root-X1" : "custom-NVS",
+                gCfg.factory.adcMask);
 
   // STM32 UART1 bridge on GPIO18 (RX) / GPIO17 (TX) per hardware/pinout.md
   gUart.begin(PIN_UART_STM_RX, PIN_UART_STM_TX, UART_STM_BAUD);
@@ -948,41 +1179,44 @@ void setup() {
   // Web portal & Captive DNS
   gPortal.begin(
       gApSsid,
-      gPortalPass,
+      gCfg.factory.portalPass,
       &gCfg,
       buildStatus,
-      applyNewConfig,
-      schedulePortalReset,
+      applyCustomerWifiConfig,
+      applyFactoryConfig,
+      scheduleCustomerWifiReset,
       schedulePortalReboot);
 
   // Serial CLI
   CliCallbacks cbs;
   cbs.getStatus = buildStatus;
-  cbs.applyConfig = applyNewConfig;
+  cbs.applyCustomerWifi = applyCustomerWifiConfig;
+  cbs.applyFactory = applyFactoryConfig;
   cbs.setAp = [](bool on) { on ? gPortal.startAp() : gPortal.stopAp(); };
   cbs.triggerSimOnce = generateAndSendSimTelemetry;
   cbs.sendUartJson = [](const String& payload) { return gUart.sendJson(payload); };
-  cbs.resetConfig = resetFactoryConfig;
+  cbs.resetCustomerWifi = resetCustomerWifi;
+  cbs.factoryResetAll = factoryResetAll;
   cbs.reboot = []() { ESP.restart(); };
   gCli.begin(&gCfg, cbs);
 
   configureMqttClient();
 
-  if (gCfg.wifiSsid.isEmpty() || bootHeldAtStart) {
-    if (bootHeldAtStart) {
-      Serial.println(F("[BOOT] GPIO0 held -> opening SoftAP Captive Portal."));
-    } else {
-      Serial.println(F("[BOOT] WiFi SSID unset in NVS -> opening SoftAP Captive Portal."));
-    }
+  if (bootWifiResetTriggered) {
+    Serial.println(F("[BOOT] GPIO0 held >= 3s at startup -> clearing customer WiFi only & opening SoftAP."));
+    resetCustomerWifi();
+  } else if (!gCfg.factory.provisioned) {
+    Serial.println(F("[BOOT] Device unprovisioned -> opening SoftAP for factory provisioning (or use USB CLI 'provision')."));
     gPortal.startAp();
-    if (!gCfg.wifiSsid.isEmpty()) {
-      startWifiStation();
-    }
+  } else if (gCfg.wifi.ssid.isEmpty()) {
+    Serial.println(F("[BOOT] Customer WiFi unset -> opening SoftAP Captive Portal."));
+    gPortal.startAp();
   } else {
     startWifiStation();
     gPortal.ensureServerStarted();
   }
 
+  updateStatusLed();
   Serial.println(F("[CLI] Ready (115200 baud). Type 'help' or 'status'."));
 }
 
@@ -995,25 +1229,31 @@ void loop() {
   pollBootButton();
 
   // Apply deferred portal actions / network reconfigurations after HTTP responses finish flushing
-  if (gPendingReset && static_cast<int32_t>(now - gPendingActionAtMs) >= 0) {
-    gPendingReset = false;
-    resetFactoryConfig();
+  if (gPendingWifiReset && static_cast<int32_t>(now - gPendingActionAtMs) >= 0) {
+    gPendingWifiReset = false;
+    resetCustomerWifi();
   }
   if (gPendingReboot && static_cast<int32_t>(now - gPendingActionAtMs) >= 0) {
     gPendingReboot = false;
     ESP.restart();
   }
-  if ((gPendingMqttReconfig || gPendingWifiReconnect) &&
+  if ((gPendingMqttReconfig || gPendingWifiReconnect || gPendingPortalPassUpdate) &&
       static_cast<int32_t>(now - gPendingReconfigAtMs) >= 0) {
     bool doMqtt = gPendingMqttReconfig;
     bool doWifi = gPendingWifiReconnect;
+    bool doPortalPass = gPendingPortalPassUpdate;
     gPendingMqttReconfig = false;
     gPendingWifiReconnect = false;
+    gPendingPortalPassUpdate = false;
+    if (doPortalPass) {
+      gPortal.setPortalPass(gCfg.factory.portalPass);
+    }
     if (doMqtt) {
       configureMqttClient();
     }
     if (doWifi) {
       gMqtt.disconnect();
+      resetMqttErrorState();
       WiFi.disconnect(false);
       gWifiWasConnected = false;
       startWifiStation();
@@ -1048,14 +1288,14 @@ void loop() {
 
   // Periodic Heartbeat (QoS 0, 15..30s per contracts/asyncapi.yaml)
   if (gMqtt.connected() &&
-      (now - gLastHeartbeatMs >= static_cast<uint32_t>(gCfg.heartbeatIntervalSec) * 1000UL)) {
+      (now - gLastHeartbeatMs >= static_cast<uint32_t>(gCfg.factory.heartbeatIntervalSec) * 1000UL)) {
     gLastHeartbeatMs = now;
     publishHeartbeat();
   }
 
   // Periodic Simulated Telemetry when in 'sim' mode
-  if (gCfg.dataMode == DataMode::Sim &&
-      (now - gLastSimMs >= static_cast<uint32_t>(gCfg.telemetryIntervalSec) * 1000UL)) {
+  if (gCfg.factory.dataMode == DataMode::Sim &&
+      (now - gLastSimMs >= static_cast<uint32_t>(gCfg.factory.telemetryIntervalSec) * 1000UL)) {
     gLastSimMs = now;
     generateAndSendSimTelemetry();
   }

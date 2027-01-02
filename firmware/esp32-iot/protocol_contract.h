@@ -20,7 +20,7 @@ constexpr uint8_t PIN_BOOT_BTN = 0;         // GPIO0 BOOT button (active LOW)
 constexpr uint8_t PIN_STATUS_RGB_LED = 48;  // Onboard WS2812 RGB LED on ESP32-S3-DevKit N16R8
 
 // Defaults aligned with repo (.env.example, infra/mosquitto/mosquitto.conf, contracts/asyncapi.yaml)
-constexpr const char* DEFAULT_MQTT_HOST = "192.168.58.26";
+constexpr const char* DEFAULT_MQTT_HOST = "mqtt.aquacare.vn";
 constexpr uint16_t DEFAULT_MQTT_PORT = 8883;
 
 constexpr uint16_t DEFAULT_TELEMETRY_INTERVAL_SEC = 5;

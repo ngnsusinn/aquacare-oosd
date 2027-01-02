@@ -9,11 +9,13 @@ namespace aquacare {
 
 struct CliCallbacks {
   std::function<RuntimeStatus()> getStatus;
-  std::function<bool(const DeviceConfig&)> applyConfig;
+  std::function<bool(const CustomerWifiConfig&)> applyCustomerWifi;
+  std::function<bool(const FactoryConfig&)> applyFactory;
   std::function<void(bool)> setAp;
   std::function<void()> triggerSimOnce;
   std::function<bool(const String&)> sendUartJson;
-  std::function<void()> resetConfig;
+  std::function<void()> resetCustomerWifi;
+  std::function<void()> factoryResetAll;
   std::function<void()> reboot;
 };
 
