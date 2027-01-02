@@ -337,12 +337,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Syntax-check VPS, CI, Kong, and Web shell scripts
+      - name: Syntax-check VPS, CI, Kong, Mosquitto, and Web shell scripts
         run: |
           for f in deploy/vps/scripts/*.sh scripts/ci/*.sh; do
             bash -n "$f"
           done
           sh -n infra/kong/docker-entrypoint.sh
+          sh -n infra/mosquitto/docker-entrypoint.sh
+          sh -n infra/mosquitto/healthcheck.sh
           sh -n web/docker-entrypoint.d/40-env-config.sh
           sh -n db/init/01-init-schemas-roles.sh
 
@@ -365,8 +367,9 @@ jobs:
           RABBITMQ_DEFAULT_PASS=CiStrongRmqPass123456
           MQTT_USERNAME=aquacare_iot
           MQTT_PASSWORD=CiStrongMqttPass123456
+          MQTT_ADMIN_USERNAME=aquacare_admin
+          MQTT_ADMIN_PASSWORD=CiStrongMqttAdminPass123456
           MQTT_TLS_HEALTHCHECK_HOST=mqtt.aquacare.vn
-          MQTT_NODE_ACCOUNTS=A1B2C3D4E5F6:CiStrongNodePass123456
           DB_MODE=vps
           POSTGRES_USER=postgres
           POSTGRES_DB=postgres

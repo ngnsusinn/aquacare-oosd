@@ -47,6 +47,9 @@ aquacare:
     username: ${MQTT_USERNAME:svc-iot-device}
     password: ${MQTT_PASSWORD}
     client-id: ${MQTT_CLIENT_ID:svc-iot-device}
+    admin-username: ${MQTT_ADMIN_USERNAME:aquacare_admin}
+    admin-password: ${MQTT_ADMIN_PASSWORD:}
+    dynsec-timeout-ms: ${MQTT_DYNSEC_TIMEOUT_MS:5000}
   ws:
     allowed-origin-patterns: ${WS_ALLOWED_ORIGIN_PATTERNS:http://localhost:5173,http://127.0.0.1:5173}
     keepalive-interval-ms: ${WS_KEEPALIVE_INTERVAL_MS:25000}

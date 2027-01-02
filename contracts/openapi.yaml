@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AquaCare Public API (qua api-gateway)
-  version: 0.2.6
+  version: 0.2.7
   description: |
     Hợp đồng REST Bắc – Nam giữa SPA React và 7 microservices, đi qua `api-gateway` (Kong).
     Hợp đồng Sprint 1 và các phần mở rộng cho Sprint 2–4.
@@ -586,6 +586,117 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { description: Phiên bản đã tồn tại }
         '422': { description: 'Gói firmware, chữ ký hoặc thông tin phiên bản không hợp lệ' }
+  /devices/{mac}/credentials:
+    parameters:
+      - name: mac
+        in: path
+        required: true
+        description: Địa chỉ MAC viết hoa có dấu hai chấm (`XX:XX:XX:XX:XX:XX`)
+        schema: { $ref: '#/components/schemas/MacAddress' }
+    post:
+      operationId: issueDeviceMqttCredentials
+      tags: [iot-device]
+      x-service: svc-iot-device
+      summary: ADMIN cấp mới hoặc cấp lại thông tin đăng nhập MQTT theo MAC qua Mosquitto Dynamic Security
+      description: |
+        Tạo mới hoặc xoay vòng thông tin đăng nhập MQTT riêng cho từng bo mạch trên Mosquitto Dynamic Security
+        với tên đăng nhập 12 ký tự hex viết hoa của MAC và vai trò riêng `device-<MAC>` (chỉ ADMIN).
+        - Khi `reissue: false` (mặc định): cấp lần đầu, trả `201 Created`; nếu MAC đã có credential trả `409 CREDENTIAL_ALREADY_EXISTS`.
+        - Khi `reissue: true`: cấp lại mật khẩu mới, vô hiệu mật khẩu cũ ngay lập tức, tăng `rotationCount`, trả `200 OK`;
+          nếu MAC chưa từng được cấp trả `404 CREDENTIAL_NOT_FOUND`.
+        - Mật khẩu dạng rõ (`password`) chỉ trả một lần duy nhất trong phản hồi kèm header `Cache-Control: no-store`
+          và `Pragma: no-cache`, không bao giờ lưu trong CSDL hay ghi log.
+        - Trả `422` cho MAC sai định dạng (`INVALID_MAC`) hoặc JSON đầu vào không hợp lệ (`VALIDATION_ERROR`).
+        - Trả `503 MQTT_BROKER_UNAVAILABLE` nếu Mosquitto không khả dụng; trạng thái CSDL không bị thay đổi và an toàn để thử lại.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IssueDeviceCredentialRequest' }
+      responses:
+        '201':
+          description: Đã cấp thông tin đăng nhập MQTT lần đầu (mật khẩu dạng rõ chỉ trả duy nhất một lần)
+          headers:
+            Cache-Control:
+              description: Không lưu bộ nhớ đệm cho phản hồi chứa mật khẩu MQTT
+              schema: { type: string, example: no-store }
+            Pragma:
+              description: Không lưu bộ nhớ đệm (tương thích HTTP/1.0)
+              schema: { type: string, example: no-cache }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceCredentialIssued' }
+        '200':
+          description: 'Đã cấp lại thông tin đăng nhập MQTT (`reissue: true`), mật khẩu cũ đã bị vô hiệu ngay lập tức'
+          headers:
+            Cache-Control:
+              description: Không lưu bộ nhớ đệm cho phản hồi chứa mật khẩu MQTT
+              schema: { type: string, example: no-store }
+            Pragma:
+              description: Không lưu bộ nhớ đệm (tương thích HTTP/1.0)
+              schema: { type: string, example: no-cache }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceCredentialIssued' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: 'Thông tin đăng nhập MQTT cho MAC đã tồn tại khi `reissue: false` (`CREDENTIAL_ALREADY_EXISTS`)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/InvalidMac' }
+        '503':
+          description: Broker Mosquitto tạm thời không khả dụng (`MQTT_BROKER_UNAVAILABLE`); không thay đổi trạng thái CSDL, an toàn để thử lại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      operationId: revokeDeviceMqttCredentials
+      tags: [iot-device]
+      x-service: svc-iot-device
+      summary: ADMIN thu hồi/khóa thông tin đăng nhập MQTT theo MAC và ngắt ngay mọi phiên đang mở
+      description: |
+        Vô hiệu hóa client của MAC trên Mosquitto Dynamic Security, ngắt ngay các phiên MQTT đang kết nối
+        và chuyển trạng thái vòng đời sang `REVOKED` (chỉ ADMIN).
+        Trả `404 CREDENTIAL_NOT_FOUND` nếu chưa cấp, `409 CREDENTIAL_ALREADY_REVOKED` nếu đã thu hồi trước đó,
+        hoặc `503 MQTT_BROKER_UNAVAILABLE` nếu broker không khả dụng (không thay đổi CSDL).
+      responses:
+        '200':
+          description: Đã thu hồi thông tin đăng nhập MQTT (trạng thái `REVOKED`, không chứa mật khẩu)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceCredential' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Thông tin đăng nhập MQTT của MAC đã bị thu hồi trước đó (`CREDENTIAL_ALREADY_REVOKED`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/InvalidMac' }
+        '503':
+          description: Broker Mosquitto tạm thời không khả dụng (`MQTT_BROKER_UNAVAILABLE`); không thay đổi trạng thái CSDL, an toàn để thử lại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    get:
+      operationId: getDeviceMqttCredentials
+      tags: [iot-device]
+      x-service: svc-iot-device
+      summary: ADMIN xem siêu dữ liệu vòng đời thông tin đăng nhập MQTT theo MAC (không gồm mật khẩu)
+      responses:
+        '200':
+          description: Siêu dữ liệu vòng đời thông tin đăng nhập MQTT của thiết bị (không chứa mật khẩu)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceCredential' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/InvalidMac' }
   /devices/{mac}/ota-jobs:
     parameters:
       - name: mac
@@ -1218,6 +1329,63 @@ components:
           uniqueItems: true
           description: Thứ Hai là 1, Chủ nhật là 7
           items: { type: integer, minimum: 1, maximum: 7 }
+    DeviceCredentialStatus:
+      type: string
+      enum: [ACTIVE, REVOKED]
+    IssueDeviceCredentialRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reissue:
+          type: boolean
+          default: false
+          description: Đặt true để cấp lại mật khẩu mới và vô hiệu mật khẩu cũ ngay lập tức
+    DeviceCredential:
+      type: object
+      required: [deviceMac, username, roleName, status, rotationCount, issuedAt]
+      properties:
+        deviceMac: { $ref: '#/components/schemas/MacAddress' }
+        username:
+          type: string
+          pattern: '^[0-9A-F]{12}$'
+          description: Tên đăng nhập MQTT bằng 12 ký tự hex viết hoa của MAC không dấu hai chấm
+        roleName:
+          type: string
+          pattern: '^device-[0-9A-F]{12}$'
+          description: Tên vai trò Mosquitto Dynamic Security cấp riêng cho MAC (`device-<MAC>`)
+        status: { $ref: '#/components/schemas/DeviceCredentialStatus' }
+        rotationCount: { type: integer, minimum: 0 }
+        issuedAt: { type: string, format: date-time }
+        reissuedAt: { type: [string, 'null'], format: date-time }
+        firstConnectedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+    DeviceCredentialIssued:
+      type: object
+      required: [deviceMac, username, password, roleName, status, reissued, rotationCount, issuedAt]
+      properties:
+        deviceMac: { $ref: '#/components/schemas/MacAddress' }
+        username:
+          type: string
+          pattern: '^[0-9A-F]{12}$'
+          description: Tên đăng nhập MQTT bằng 12 ký tự hex viết hoa của MAC không dấu hai chấm
+        password:
+          type: string
+          minLength: 32
+          writeOnly: false
+          description: Mật khẩu MQTT dạng rõ chỉ trả duy nhất một lần lúc cấp/cấp lại; không bao giờ lưu trong CSDL hay ghi log
+        roleName:
+          type: string
+          pattern: '^device-[0-9A-F]{12}$'
+          description: Tên vai trò Mosquitto Dynamic Security cấp riêng cho MAC (`device-<MAC>`)
+        status: { $ref: '#/components/schemas/DeviceCredentialStatus' }
+        reissued:
+          type: boolean
+          description: true nếu là thao tác cấp lại (`200 OK`), false nếu cấp lần đầu (`201 Created`)
+        rotationCount: { type: integer, minimum: 0 }
+        issuedAt: { type: string, format: date-time }
+        reissuedAt: { type: [string, 'null'], format: date-time }
+        firstConnectedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
     TargetMcu:
       type: string
       enum: [ESP32, STM32_BUNDLE]

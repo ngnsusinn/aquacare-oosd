@@ -1,6 +1,8 @@
 package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
+import com.aquacare.iotdevice.domain.CredentialChangeType;
+import com.aquacare.iotdevice.domain.DeviceMqttCredential;
 import com.aquacare.iotdevice.domain.DeviceRuntimeState;
 import com.aquacare.iotdevice.domain.SensorChannel;
 import com.aquacare.iotdevice.domain.TelemetryRecord;
@@ -40,6 +42,15 @@ public class DeviceOutboxPublisher {
   public static final String EVENT_THRESHOLD_BREACHED = "ThresholdBreached";
   public static final String ROUTING_THRESHOLD_RECOVERED = "device.threshold.recovered";
   public static final String EVENT_THRESHOLD_RECOVERED = "ThresholdRecovered";
+
+  public static final String AGGREGATE_TYPE_DEVICE_CREDENTIAL = "DEVICE_CREDENTIAL";
+  public static final String ROUTING_DEVICE_CREDENTIAL_CHANGED = "device.credential.changed";
+  public static final String EVENT_DEVICE_CREDENTIAL_CHANGED = "DeviceCredentialChanged";
+
+  public static final String AGGREGATE_TYPE_AUDIT = "AUDIT";
+  public static final String ROUTING_SENSITIVE_ACTION_PERFORMED =
+      "audit.sensitive-action.performed";
+  public static final String EVENT_SENSITIVE_ACTION_PERFORMED = "SensitiveActionPerformed";
 
   private final DeviceOutboxRepository outboxRepository;
   private final DeviceOutboxRelay outboxRelay;
@@ -192,6 +203,53 @@ public class DeviceOutboxPublisher {
         thresholdAggregateId(pondId, channel),
         EVENT_THRESHOLD_RECOVERED,
         ROUTING_THRESHOLD_RECOVERED,
+        occurredAt,
+        body);
+  }
+
+  /**
+   * Ghi sự kiện {@code DeviceCredentialChanged} ({@code device.credential.changed}) qua Outbox khi
+   * vòng đời tài khoản MQTT của thiết bị thay đổi (OOP-52). Tuyệt đối không đưa mật khẩu vào sự
+   * kiện.
+   */
+  public UUID appendDeviceCredentialChanged(
+      DeviceMqttCredential credential,
+      CredentialChangeType changeType,
+      UUID actorUserId,
+      Instant occurredAt) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("deviceMac", credential.colonMac());
+    body.put("username", credential.mqttUsername());
+    body.put("changeType", changeType.name());
+    body.put("status", credential.status().name());
+    if (actorUserId != null) {
+      body.put("actorUserId", actorUserId.toString());
+    }
+    return appendEvent(
+        AGGREGATE_TYPE_DEVICE_CREDENTIAL,
+        credential.deviceMac(),
+        EVENT_DEVICE_CREDENTIAL_CHANGED,
+        ROUTING_DEVICE_CREDENTIAL_CHANGED,
+        occurredAt,
+        body);
+  }
+
+  /**
+   * Ghi sự kiện kiểm toán bất biến {@code SensitiveActionPerformed} ({@code
+   * audit.sensitive-action.performed}) qua Outbox để {@code svc-identity} ghi vào {@code
+   * audit_logs} (SRS NFR-SEC-004, OOP-52).
+   */
+  public UUID appendSensitiveActionPerformed(
+      UUID actorUserId, String actionCode, Map<String, Object> detail, Instant occurredAt) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("actorUserId", actorUserId.toString());
+    body.put("actionCode", actionCode);
+    body.put("detail", detail == null ? Map.of() : new LinkedHashMap<>(detail));
+    return appendEvent(
+        AGGREGATE_TYPE_AUDIT,
+        actorUserId.toString(),
+        EVENT_SENSITIVE_ACTION_PERFORMED,
+        ROUTING_SENSITIVE_ACTION_PERFORMED,
         occurredAt,
         body);
   }

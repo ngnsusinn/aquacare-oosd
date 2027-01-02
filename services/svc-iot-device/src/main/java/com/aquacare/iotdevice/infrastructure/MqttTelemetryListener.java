@@ -1,5 +1,6 @@
 package com.aquacare.iotdevice.infrastructure;
 
+import com.aquacare.iotdevice.application.DeviceCredentialService;
 import com.aquacare.iotdevice.application.TelemetryIngestor;
 import com.aquacare.iotdevice.domain.TelemetryRecord;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -10,6 +11,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.integration.mqtt.support.MqttHeaders;
@@ -28,10 +30,20 @@ public class MqttTelemetryListener {
 
   private final ObjectMapper json;
   private final TelemetryIngestor ingestor;
+  private final DeviceCredentialService deviceCredentialService;
 
   public MqttTelemetryListener(ObjectMapper json, TelemetryIngestor ingestor) {
+    this(json, ingestor, null);
+  }
+
+  @Autowired
+  public MqttTelemetryListener(
+      ObjectMapper json,
+      TelemetryIngestor ingestor,
+      DeviceCredentialService deviceCredentialService) {
     this.json = json;
     this.ingestor = ingestor;
+    this.deviceCredentialService = deviceCredentialService;
   }
 
   /**
@@ -46,6 +58,7 @@ public class MqttTelemetryListener {
       return;
     }
     String mac = matcher.group(1);
+    recordFirstConnectionQuietly(mac);
     TelemetryRecord record;
     try {
       record =
@@ -68,6 +81,18 @@ public class MqttTelemetryListener {
         throw e;
       }
       LOG.warn("Bỏ dữ liệu không hợp lệ từ MAC {} seq={} SQLState={}", mac, record.seq(), state);
+    }
+  }
+
+  private void recordFirstConnectionQuietly(String mac) {
+    if (deviceCredentialService == null) {
+      return;
+    }
+    try {
+      deviceCredentialService.recordFirstConnectionIfNeeded(mac);
+    } catch (DataAccessException ex) {
+      LOG.warn(
+          "Không ghi nhận được lần kết nối MQTT đầu tiên cho MAC {}: {}", mac, ex.getMessage());
     }
   }
 }

@@ -1,5 +1,6 @@
 package com.aquacare.iotdevice.infrastructure;
 
+import com.aquacare.iotdevice.application.DeviceCredentialService;
 import com.aquacare.iotdevice.application.DeviceRuntimeService;
 import com.aquacare.iotdevice.domain.HeartbeatRecord;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -9,6 +10,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.integration.mqtt.support.MqttHeaders;
 import org.springframework.messaging.MessageHeaders;
@@ -26,10 +28,20 @@ public class MqttHeartbeatListener {
 
   private final ObjectMapper json;
   private final DeviceRuntimeService deviceRuntimeService;
+  private final DeviceCredentialService deviceCredentialService;
 
   public MqttHeartbeatListener(ObjectMapper json, DeviceRuntimeService deviceRuntimeService) {
+    this(json, deviceRuntimeService, null);
+  }
+
+  @Autowired
+  public MqttHeartbeatListener(
+      ObjectMapper json,
+      DeviceRuntimeService deviceRuntimeService,
+      DeviceCredentialService deviceCredentialService) {
     this.json = json;
     this.deviceRuntimeService = deviceRuntimeService;
+    this.deviceCredentialService = deviceCredentialService;
   }
 
   /**
@@ -44,6 +56,7 @@ public class MqttHeartbeatListener {
       return;
     }
     String mac = matcher.group(1);
+    recordFirstConnectionQuietly(mac);
     HeartbeatRecord record;
     try {
       record =
@@ -61,6 +74,18 @@ public class MqttHeartbeatListener {
       deviceRuntimeService.recordHeartbeat(mac, record);
     } catch (DataAccessException ex) {
       LOG.error("Không lưu được heartbeat cho MAC {}: {}", mac, ex.getMessage());
+    }
+  }
+
+  private void recordFirstConnectionQuietly(String mac) {
+    if (deviceCredentialService == null) {
+      return;
+    }
+    try {
+      deviceCredentialService.recordFirstConnectionIfNeeded(mac);
+    } catch (DataAccessException ex) {
+      LOG.warn(
+          "Không ghi nhận được lần kết nối MQTT đầu tiên cho MAC {}: {}", mac, ex.getMessage());
     }
   }
 }

@@ -2,6 +2,7 @@ package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.common.web.CorrelationIdContext;
 import com.aquacare.iotdevice.application.DeviceCommandService;
+import com.aquacare.iotdevice.application.DeviceCredentialService;
 import com.aquacare.iotdevice.domain.AckPayload;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -11,6 +12,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.integration.mqtt.support.MqttHeaders;
 import org.springframework.messaging.MessageHeaders;
@@ -28,10 +30,20 @@ public class MqttAckListener {
 
   private final ObjectMapper json;
   private final DeviceCommandService commandService;
+  private final DeviceCredentialService deviceCredentialService;
 
   public MqttAckListener(ObjectMapper json, DeviceCommandService commandService) {
+    this(json, commandService, null);
+  }
+
+  @Autowired
+  public MqttAckListener(
+      ObjectMapper json,
+      DeviceCommandService commandService,
+      DeviceCredentialService deviceCredentialService) {
     this.json = json;
     this.commandService = commandService;
+    this.deviceCredentialService = deviceCredentialService;
   }
 
   public void onMessage(MessageHeaders headers, byte[] payload) {
@@ -42,6 +54,7 @@ public class MqttAckListener {
       return;
     }
     String mac = matcher.group(1);
+    recordFirstConnectionQuietly(mac);
     AckPayload ack;
     try {
       ack =
@@ -69,6 +82,18 @@ public class MqttAckListener {
       } else {
         MDC.put(CorrelationIdContext.MDC_KEY, previous);
       }
+    }
+  }
+
+  private void recordFirstConnectionQuietly(String mac) {
+    if (deviceCredentialService == null) {
+      return;
+    }
+    try {
+      deviceCredentialService.recordFirstConnectionIfNeeded(mac);
+    } catch (DataAccessException ex) {
+      LOG.warn(
+          "Không ghi nhận được lần kết nối MQTT đầu tiên cho MAC {}: {}", mac, ex.getMessage());
     }
   }
 }

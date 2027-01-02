@@ -72,8 +72,8 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, offline-sync QoS1, ack QoS1,
 ## Chạy trên máy cá nhân
 
 Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
-Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
-Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql`, `V4__create_threshold_projection.sql`, `V5__index_outbox_pending_aggregate.sql`, `V6__create_offline_sync_batches.sql` và `V7__device_commands_and_mask_sync.sql`.
+Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`), `MQTT_PASSWORD` và `MQTT_ADMIN_PASSWORD` có giá trị.
+Flyway quản lý migration `V1__create_telemetry_logs.sql` đến `V9__create_device_mqtt_credentials.sql` (bao gồm bảng trạng thái tài khoản MQTT động theo MAC không lưu mật khẩu — OOP-52).
 
 Từ thư mục gốc của repo, chạy:
 
@@ -89,6 +89,7 @@ Kiểm tra `http://localhost:8083/health/ready`.
 | `DB_URL`, `DB_USER`, `DB_PASSWORD` | Ghép từ `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_SSLMODE`; dự phòng `DB_USERNAME`, `DB_PASSWORD_IOT_DEVICE` |
 | `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST` | `localhost`, `5672`, `guest`, `guest`, `/` |
 | `MQTT_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` | `tcp://localhost:1883`, `svc-iot-device`, bắt buộc, `svc-iot-device` |
+| `MQTT_ADMIN_USERNAME`, `MQTT_ADMIN_PASSWORD`, `MQTT_DYNSEC_TIMEOUT_MS` | `aquacare_admin`, bắt buộc, `5000` (tài khoản quản trị Mosquitto Dynamic Security dùng cho `POST`/`DELETE /api/v1/devices/{mac}/credentials`, chỉ vai trò `ADMIN` — OOP-52) |
 | `WS_ALLOWED_ORIGIN_PATTERNS` | `http://localhost:5173,http://127.0.0.1:5173` |
 | `WS_KEEPALIVE_INTERVAL_MS` | `25000` (phải `> 0`; tổng với `WS_KEEPALIVE_CHECK_INTERVAL_MS` phải `<= 55000` để chừa dự phòng dưới Kong `read_timeout: 60000`) |
 | `WS_KEEPALIVE_CHECK_INTERVAL_MS` | `5000` (phải `> 0`; tổng với `WS_KEEPALIVE_INTERVAL_MS` phải `<= 55000`) |

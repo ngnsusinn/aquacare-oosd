@@ -19,6 +19,9 @@ public class IotDeviceApplication {
               "DB_PASSWORD or DB_PASSWORD_IOT_DEVICE must not be blank");
           Assert.hasText(
               env.getProperty("aquacare.mqtt.password"), "MQTT_PASSWORD must not be blank");
+          Assert.hasText(
+              env.getProperty("aquacare.mqtt.admin-password"),
+              "MQTT_ADMIN_PASSWORD must not be blank");
         });
     app.run(args);
   }

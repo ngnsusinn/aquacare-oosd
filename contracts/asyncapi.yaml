@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: AquaCare Events & Device Messaging
-  version: 0.2.3
+  version: 0.2.4
   description: |
     Hợp đồng bất đồng bộ của AquaCare cho Sprint 1–4, gồm ba phần:
 
@@ -9,9 +9,10 @@ info:
        Tên channel chính là routing key. Mọi sự kiện được ghi vào bảng `outbox_events` của service phát
        trong cùng giao dịch rồi mới publish (Transactional Outbox). Consumer xử lý lũy đẳng theo `eventId`
        và có hàng đợi DLQ riêng `<service>.<event>.dlq`.
-    2. **MQTT** giữa `svc-iot-device` và bo mạch ESP32 trên `mqtt-broker` (Mosquitto, TLS 8883).
-       ACL: chỉ `svc-iot-device` được publish vào `aquacare/nodes/+/commands`; mỗi bo mạch chỉ publish
-       vào các topic có đúng MAC của mình.
+    2. **MQTT** giữa `svc-iot-device` và bo mạch ESP32 trên `mqtt-broker` (Mosquitto, TLS 8883)
+       sử dụng Mosquitto Dynamic Security với thông tin đăng nhập và vai trò riêng theo từng MAC (`device-<MAC>`).
+       ACL: chỉ `svc-iot-device` được publish vào `aquacare/nodes/+/commands`; mỗi bo mạch chỉ được
+       publish/subscribe trên các topic có đúng MAC của mình và có thể bị thu hồi/ngắt kết nối tức thì.
     3. **WebSocket** giữa SPA và `svc-iot-device` qua Kong tại `/ws/v1/ponds/{pondId}/live`:
        xác thực bằng bản tin đầu tiên, đẩy số đo 4 kênh kèm mã lỗi và trạng thái kết nối thiết bị;
        server gửi RFC 6455 Ping định kỳ (mặc định 25 giây) để giữ kết nối qua `read_timeout` của Kong.
@@ -145,6 +146,17 @@ channels:
       operationId: subscribeDeviceOffline
       summary: svc-notification gửi cảnh báo OFFLINE
       message: { $ref: '#/components/messages/DeviceOffline' }
+  device.credential.changed:
+    servers: [event-bus]
+    description: Thay đổi vòng đời thông tin đăng nhập MQTT theo MAC trên Mosquitto Dynamic Security (không bao giờ chứa mật khẩu).
+    publish:
+      operationId: publishDeviceCredentialChanged
+      summary: svc-iot-device phát qua Outbox khi cấp mới, cấp lại, ghi nhận kết nối lần đầu hoặc thu hồi thông tin đăng nhập MQTT
+      message: { $ref: '#/components/messages/DeviceCredentialChanged' }
+    subscribe:
+      operationId: subscribeDeviceCredentialChanged
+      summary: Các service giám sát/vận hành tiêu thụ biến động vòng đời thông tin đăng nhập MQTT theo MAC
+      message: { $ref: '#/components/messages/DeviceCredentialChanged' }
   feeding.pulse.requested:
     servers: [event-bus]
     description: Yêu cầu xả máy cho ăn. Đây là đường duy nhất để svc-feeding-vision điều khiển máy cho ăn.
@@ -350,6 +362,32 @@ components:
     AckStatus:
       type: string
       enum: [APPLIED, REJECTED_LOCAL, DUPLICATE, TIMEOUT]
+    DeviceCredentialChangedPayload:
+      description: >-
+        Payload sự kiện thay đổi vòng đời thông tin đăng nhập MQTT theo từng MAC (ISSUED, REISSUED,
+        FIRST_CONNECTED, REVOKED). Mật khẩu MQTT KHÔNG BAO GIỜ được đưa vào payload sự kiện.
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          required: [deviceMac, username, changeType, status]
+          properties:
+            eventType: { const: DeviceCredentialChanged }
+            deviceMac:
+              type: string
+              pattern: '^([0-9A-F]{2}:){5}[0-9A-F]{2}$'
+            username:
+              type: string
+              pattern: '^[0-9A-F]{12}$'
+            changeType:
+              type: string
+              enum: [ISSUED, REISSUED, FIRST_CONNECTED, REVOKED]
+            status:
+              type: string
+              enum: [ACTIVE, REVOKED]
+            actorUserId:
+              type: string
+              format: uuid
+              description: ID quản trị viên thực hiện thao tác (bỏ qua khi changeType = FIRST_CONNECTED)
 
   messages:
     DeviceProvisioned:
@@ -480,6 +518,14 @@ components:
               deviceMac: { type: string }
               pondId: { type: string, format: uuid }
               lastHeartbeatAt: { type: string, format: date-time }
+    DeviceCredentialChanged:
+      name: DeviceCredentialChanged
+      title: Thay đổi vòng đời thông tin đăng nhập MQTT theo MAC
+      description: >-
+        Phát bởi svc-iot-device khi cấp mới, cấp lại, ghi nhận kết nối lần đầu hoặc thu hồi thông
+        tin đăng nhập MQTT theo từng MAC qua Mosquitto Dynamic Security. Mật khẩu MQTT KHÔNG BAO GIỜ
+        xuất hiện trong payload sự kiện.
+      payload: { $ref: '#/components/schemas/DeviceCredentialChangedPayload' }
     FeedPulseRequested:
       payload:
         allOf:
@@ -527,7 +573,20 @@ components:
               actorUserId: { type: string, format: uuid }
               actionCode:
                 type: string
-                enum: [LOGIN, MAC_BOUND, MAC_UNBOUND, SENSOR_DISABLED, OTA_RELEASED, OTA_TRIGGERED, SERIAL_PACKED, ORDER_APPROVED, EMERGENCY_FEED, SAFETY_PROFILE_CHANGED]
+                enum:
+                  - LOGIN
+                  - MAC_BOUND
+                  - MAC_UNBOUND
+                  - SENSOR_DISABLED
+                  - OTA_RELEASED
+                  - OTA_TRIGGERED
+                  - SERIAL_PACKED
+                  - ORDER_APPROVED
+                  - EMERGENCY_FEED
+                  - SAFETY_PROFILE_CHANGED
+                  - MQTT_CREDENTIAL_ISSUED
+                  - MQTT_CREDENTIAL_REISSUED
+                  - MQTT_CREDENTIAL_REVOKED
               detail: { type: object }
     OrderApproved:
       payload:
