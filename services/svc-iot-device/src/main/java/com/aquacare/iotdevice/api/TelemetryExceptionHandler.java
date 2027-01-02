@@ -8,7 +8,9 @@ import com.aquacare.iotdevice.application.TelemetryValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
@@ -47,7 +49,13 @@ public class TelemetryExceptionHandler {
 
   @ExceptionHandler(OtaException.class)
   public ResponseEntity<ErrorResponse> handleOta(OtaException ex, HttpServletRequest request) {
-    return buildError(ex.getStatus(), ex.getErrorCode(), ex.getMessage(), request);
+    HttpHeaders headers = new HttpHeaders();
+    headers.setContentType(MediaType.APPLICATION_JSON);
+    ex.getHeaders().forEach(headers::set);
+    String correlationId = resolveCorrelationId(request);
+    return ResponseEntity.status(ex.getStatus())
+        .headers(headers)
+        .body(new ErrorResponse(ex.getErrorCode(), ex.getMessage(), correlationId));
   }
 
   @ExceptionHandler(MaxUploadSizeExceededException.class)

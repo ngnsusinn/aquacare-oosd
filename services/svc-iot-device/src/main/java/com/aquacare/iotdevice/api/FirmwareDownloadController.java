@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.StandardOpenOption;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -74,13 +75,17 @@ public class FirmwareDownloadController {
 
     ByteRange range = parseSingleByteRange(rangeHeader, total);
     if (range == null) {
-      HttpHeaders headers = new HttpHeaders();
-      headers.set(HttpHeaders.CONTENT_RANGE, "bytes */" + total);
-      headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
-      headers.setCacheControl("no-store");
-      return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-          .headers(headers)
-          .build();
+      // Ném OtaException để giữ kiểu trả về StreamingResponseBody cho luồng 200/206 và vẫn trả
+      // JSON Error + header Content-Range chuẩn RFC 9110 / OpenAPI 0.2.6 qua exception handler.
+      throw new OtaException(
+          HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
+          "RANGE_NOT_SATISFIABLE",
+          "Khoảng byte yêu cầu không hợp lệ hoặc vượt kích thước tệp firmware.",
+          Map.of(
+              HttpHeaders.CONTENT_RANGE, "bytes */" + total,
+              HttpHeaders.ACCEPT_RANGES, "bytes",
+              HttpHeaders.CACHE_CONTROL, "no-store",
+              "X-Content-Type-Options", "nosniff"));
     }
 
     HttpHeaders headers = baseHeaders(handle);
