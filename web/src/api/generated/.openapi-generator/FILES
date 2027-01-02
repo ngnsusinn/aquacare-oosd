@@ -20,8 +20,14 @@ models/HardwarePackage.ts
 models/ModelError.ts
 models/NotifyChannel.ts
 models/Order.ts
+models/OrderCancelRequest.ts
+models/OrderCreate.ts
+models/OrderItem.ts
+models/OrderItemRequest.ts
+models/OrderStatus.ts
 models/OtaJob.ts
 models/PatchPondsSensorsRequest.ts
+models/PaymentMethod.ts
 models/Pond.ts
 models/PondCreate.ts
 models/PondType.ts
@@ -37,8 +43,6 @@ models/PostAuthRegister201Response.ts
 models/PostAuthStepUp200Response.ts
 models/PostAuthStepUpRequest.ts
 models/PostDevicesOtaJobsRequest.ts
-models/PostOrdersRequest.ts
-models/PostOrdersRequestItemsInner.ts
 models/PostPondsFeedingEmergencyRequest.ts
 models/PostPondsFeedingManualPulsesRequest.ts
 models/PostPondsRelaysRequest.ts

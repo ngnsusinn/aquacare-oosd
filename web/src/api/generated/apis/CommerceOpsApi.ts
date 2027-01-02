@@ -17,7 +17,8 @@ import * as runtime from '../runtime';
 import type {
   HardwarePackage,
   Order,
-  PostOrdersRequest,
+  OrderCancelRequest,
+  OrderCreate,
   PostTicketsRequest,
   PostWarehouseOrdersScan200Response,
   PostWarehouseOrdersScanRequest,
@@ -27,8 +28,10 @@ import {
     HardwarePackageToJSON,
     OrderFromJSON,
     OrderToJSON,
-    PostOrdersRequestFromJSON,
-    PostOrdersRequestToJSON,
+    OrderCancelRequestFromJSON,
+    OrderCancelRequestToJSON,
+    OrderCreateFromJSON,
+    OrderCreateToJSON,
     PostTicketsRequestFromJSON,
     PostTicketsRequestToJSON,
     PostWarehouseOrdersScan200ResponseFromJSON,
@@ -37,16 +40,27 @@ import {
     PostWarehouseOrdersScanRequestToJSON,
 } from '../models/index';
 
+export interface GetOrderRequest {
+    orderId: string;
+}
+
 export interface GetPackageRequest {
     packageId: string;
 }
 
-export interface PostOrdersOperationRequest {
-    postOrdersRequest: PostOrdersRequest;
+export interface PostOrdersRequest {
+    idempotencyKey: string;
+    orderCreate: OrderCreate;
 }
 
 export interface PostOrdersApproveRequest {
     orderId: string;
+}
+
+export interface PostOrdersCancelRequest {
+    idempotencyKey: string;
+    orderId: string;
+    orderCancelRequest?: OrderCancelRequest;
 }
 
 export interface PostTicketsOperationRequest {
@@ -64,7 +78,55 @@ export interface PostWarehouseOrdersScanOperationRequest {
 export class CommerceOpsApi extends runtime.BaseAPI {
 
     /**
-     * Đơn hàng của khách (Customer) hoặc toàn bộ (Admin)
+     * CUSTOMER chỉ xem được đơn thuộc tài khoản của mình; sai chủ đơn trả `403`.
+     * Xem chi tiết một đơn hàng (FR-COM-001)
+     */
+    async getOrderRaw(requestParameters: GetOrderRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Order>> {
+        if (requestParameters['orderId'] == null) {
+            throw new runtime.RequiredError(
+                'orderId',
+                'Required parameter "orderId" was null or undefined when calling getOrder().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/orders/{orderId}`;
+        urlPath = urlPath.replace(`{${"orderId"}}`, encodeURIComponent(String(requestParameters['orderId'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => OrderFromJSON(jsonValue));
+    }
+
+    /**
+     * CUSTOMER chỉ xem được đơn thuộc tài khoản của mình; sai chủ đơn trả `403`.
+     * Xem chi tiết một đơn hàng (FR-COM-001)
+     */
+    async getOrder(requestParameters: GetOrderRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Order> {
+        const response = await this.getOrderRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Sắp xếp theo thời gian tạo mới nhất trước. CUSTOMER chỉ xem được đơn của chính mình.
+     * Đơn hàng của khách (Customer) hoặc toàn bộ (Admin/Kho/Giao lắp)
      */
     async getOrdersRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<Order>>> {
         const queryParameters: any = {};
@@ -93,7 +155,8 @@ export class CommerceOpsApi extends runtime.BaseAPI {
     }
 
     /**
-     * Đơn hàng của khách (Customer) hoặc toàn bộ (Admin)
+     * Sắp xếp theo thời gian tạo mới nhất trước. CUSTOMER chỉ xem được đơn của chính mình.
+     * Đơn hàng của khách (Customer) hoặc toàn bộ (Admin/Kho/Giao lắp)
      */
     async getOrders(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<Order>> {
         const response = await this.getOrdersRaw(initOverrides);
@@ -167,13 +230,21 @@ export class CommerceOpsApi extends runtime.BaseAPI {
     }
 
     /**
+     * Tạo đơn ở trạng thái `PENDING` (Chờ duyệt) và giữ tồn kho nguyên tử ngay khi đặt (không hỗ trợ đặt trước). Đơn giá và tổng tiền do máy chủ tính hoàn toàn từ danh mục gói thiết bị, từ chối mọi trường giá/tổng tiền do trình duyệt gửi. Bắt buộc gửi `Idempotency-Key` (UUID): gửi lại cùng nội dung trả đúng đơn đã tạo mà không trừ kho lần hai; dùng lại khóa với nội dung khác trả `409 IDEMPOTENCY_KEY_REUSED`. 
      * Đặt mua gói thiết bị (FR-COM-001)
      */
-    async postOrdersRaw(requestParameters: PostOrdersOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Order>> {
-        if (requestParameters['postOrdersRequest'] == null) {
+    async postOrdersRaw(requestParameters: PostOrdersRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Order>> {
+        if (requestParameters['idempotencyKey'] == null) {
             throw new runtime.RequiredError(
-                'postOrdersRequest',
-                'Required parameter "postOrdersRequest" was null or undefined when calling postOrders().'
+                'idempotencyKey',
+                'Required parameter "idempotencyKey" was null or undefined when calling postOrders().'
+            );
+        }
+
+        if (requestParameters['orderCreate'] == null) {
+            throw new runtime.RequiredError(
+                'orderCreate',
+                'Required parameter "orderCreate" was null or undefined when calling postOrders().'
             );
         }
 
@@ -182,6 +253,10 @@ export class CommerceOpsApi extends runtime.BaseAPI {
         const headerParameters: runtime.HTTPHeaders = {};
 
         headerParameters['Content-Type'] = 'application/json';
+
+        if (requestParameters['idempotencyKey'] != null) {
+            headerParameters['Idempotency-Key'] = String(requestParameters['idempotencyKey']);
+        }
 
         if (this.configuration && this.configuration.accessToken) {
             const token = this.configuration.accessToken;
@@ -199,16 +274,17 @@ export class CommerceOpsApi extends runtime.BaseAPI {
             method: 'POST',
             headers: headerParameters,
             query: queryParameters,
-            body: PostOrdersRequestToJSON(requestParameters['postOrdersRequest']),
+            body: OrderCreateToJSON(requestParameters['orderCreate']),
         }, initOverrides);
 
         return new runtime.JSONApiResponse(response, (jsonValue) => OrderFromJSON(jsonValue));
     }
 
     /**
+     * Tạo đơn ở trạng thái `PENDING` (Chờ duyệt) và giữ tồn kho nguyên tử ngay khi đặt (không hỗ trợ đặt trước). Đơn giá và tổng tiền do máy chủ tính hoàn toàn từ danh mục gói thiết bị, từ chối mọi trường giá/tổng tiền do trình duyệt gửi. Bắt buộc gửi `Idempotency-Key` (UUID): gửi lại cùng nội dung trả đúng đơn đã tạo mà không trừ kho lần hai; dùng lại khóa với nội dung khác trả `409 IDEMPOTENCY_KEY_REUSED`. 
      * Đặt mua gói thiết bị (FR-COM-001)
      */
-    async postOrders(requestParameters: PostOrdersOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Order> {
+    async postOrders(requestParameters: PostOrdersRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Order> {
         const response = await this.postOrdersRaw(requestParameters, initOverrides);
         return await response.value();
     }
@@ -255,6 +331,67 @@ export class CommerceOpsApi extends runtime.BaseAPI {
      */
     async postOrdersApprove(requestParameters: PostOrdersApproveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.postOrdersApproveRaw(requestParameters, initOverrides);
+    }
+
+    /**
+     * Chỉ cho phép hủy khi đơn đang ở trạng thái `PENDING`. Khi hủy thành công, máy chủ hoàn trả tồn kho nguyên tử cho các gói trong đơn. Nếu đơn ở trạng thái khác (đã duyệt, đã đóng gói, đang giao, hoàn tất hoặc đã hủy), trả `409 INVALID_ORDER_STATE`. Bắt buộc gửi `Idempotency-Key` (UUID): gửi lại cùng yêu cầu trả đơn đã hủy mà không hoàn kho lần hai; dùng lại khóa với nội dung khác trả `409 IDEMPOTENCY_KEY_REUSED`. 
+     * Hủy đơn hàng ở trạng thái Chờ duyệt và hoàn trả tồn kho (FR-COM-001)
+     */
+    async postOrdersCancelRaw(requestParameters: PostOrdersCancelRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Order>> {
+        if (requestParameters['idempotencyKey'] == null) {
+            throw new runtime.RequiredError(
+                'idempotencyKey',
+                'Required parameter "idempotencyKey" was null or undefined when calling postOrdersCancel().'
+            );
+        }
+
+        if (requestParameters['orderId'] == null) {
+            throw new runtime.RequiredError(
+                'orderId',
+                'Required parameter "orderId" was null or undefined when calling postOrdersCancel().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (requestParameters['idempotencyKey'] != null) {
+            headerParameters['Idempotency-Key'] = String(requestParameters['idempotencyKey']);
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("bearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/orders/{orderId}/cancel`;
+        urlPath = urlPath.replace(`{${"orderId"}}`, encodeURIComponent(String(requestParameters['orderId'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: OrderCancelRequestToJSON(requestParameters['orderCancelRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => OrderFromJSON(jsonValue));
+    }
+
+    /**
+     * Chỉ cho phép hủy khi đơn đang ở trạng thái `PENDING`. Khi hủy thành công, máy chủ hoàn trả tồn kho nguyên tử cho các gói trong đơn. Nếu đơn ở trạng thái khác (đã duyệt, đã đóng gói, đang giao, hoàn tất hoặc đã hủy), trả `409 INVALID_ORDER_STATE`. Bắt buộc gửi `Idempotency-Key` (UUID): gửi lại cùng yêu cầu trả đơn đã hủy mà không hoàn kho lần hai; dùng lại khóa với nội dung khác trả `409 IDEMPOTENCY_KEY_REUSED`. 
+     * Hủy đơn hàng ở trạng thái Chờ duyệt và hoàn trả tồn kho (FR-COM-001)
+     */
+    async postOrdersCancel(requestParameters: PostOrdersCancelRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Order> {
+        const response = await this.postOrdersCancelRaw(requestParameters, initOverrides);
+        return await response.value();
     }
 
     /**

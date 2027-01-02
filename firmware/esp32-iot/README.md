@@ -29,7 +29,7 @@ MAC MQTT dùng 12 ký tự hex viết hoa không dấu `:` (ví dụ `441BF6FDCA
 | `aquacare/nodes/{MAC}/telemetry` | Publish | 1 | `{"seq":...,"recordedAt":"...Z","readings":{"PH":...,"TDS":...,"TEMP":...,"LEVEL":...}}` |
 | `aquacare/nodes/{MAC}/heartbeat` | Publish | 0 | `{"uptimeSec":...,"fwVersion":"esp32-0.1.0","rssi":...}` (mỗi 15–30s, mặc định 20s) |
 | `aquacare/nodes/{MAC}/offline-sync` | Publish | 1 | Đẩy lô FIFO từ bộ đệm vòng PSRAM (512 bản ghi, 5 bản ghi/lô) khi có mạng lại |
-| `aquacare/nodes/{MAC}/commands` | Subscribe | 1 | Nhận `SET_MASK`, `RELAY`, `FEEDER`, `SET_SAFETY_PARAMS`, `OTA` (chống lặp 32 `commandId` gần nhất; chế độ `uart` chuyển tiếp xuống STM32 với timeout ACK 2,5s) |
+| `aquacare/nodes/{MAC}/commands` | Subscribe | 1 | Nhận `SET_MASK`, `RELAY`, `SET_RELAY_SCHEDULE`, `FEEDER`, `SET_SAFETY_PARAMS`, `OTA` (chống lặp 32 `commandId` gần nhất; chế độ `uart` chuyển tiếp xuống STM32 với timeout ACK 2,5s) |
 | `aquacare/nodes/{MAC}/ack` | Publish | 1 | Trả `APPLIED`, `REJECTED_LOCAL`, `DUPLICATE`, `TIMEOUT` theo `commandId` |
 
 ## 3. Cấu hình động (lưu NVS, không hardcode mật khẩu)
@@ -67,6 +67,12 @@ reboot
 2. Lấy CA để dán vào ô **CA Certificate PEM** trên trang cài đặt: `docker compose exec mqtt-broker cat /mosquitto/certs/ca.crt`. Với `ca` mà chưa có PEM, bo không kết nối MQTT và không tự hạ xuống `insecure`.
 
 Bo chỉ gửi số đo sau khi có giờ NTP, để `recordedAt` luôn đúng. Heartbeat không cần giờ nên vẫn gửi ngay khi nối được broker.
+
+### Hẹn giờ bơm & sục khí chạy tại bo (`relay_scheduler.cpp`, OOP-87, V-44)
+- Lệnh `SET_RELAY_SCHEDULE` kiểm tra lịch không chồng nhau (giờ Việt Nam `UTC+07:00`, hỗ trợ qua nửa đêm, thời lượng tối đa `86400` giây), lưu bền vững vào phân vùng NVS Flash (`aquacare-sched`) để không mất sau khi mất điện.
+- Vòng lặp `loop()` tự đánh giá lịch mỗi 500 ms kể cả khi mất WiFi/MQTT và gửi lệnh `RELAY` qua UART1 tới STM32F411CEU6 (hoặc cập nhật `relayBitmap` ở chế độ `sim`).
+- Khi đồng hồ nội chưa có giờ NTP / bị mất giờ: bo không chạy lịch, giữ nguyên trạng thái rơ-le cuối và ghi log lỗi `[SCHED] ERROR`.
+- Khi người dùng gửi lệnh tay `RELAY` trong lúc lịch đang chạy, bo ưu tiên lệnh tay cho phần còn lại của khung giờ đó và tự chạy lại ở khung giờ kế tiếp.
 
 ## 4. Build và nạp bằng Arduino CLI
 

@@ -1,5 +1,7 @@
 package com.aquacare.pondconfig.application;
 
+import com.aquacare.pondconfig.domain.ActuatorConfig;
+import com.aquacare.pondconfig.domain.ControlMode;
 import com.aquacare.pondconfig.domain.DashboardLayout;
 import com.aquacare.pondconfig.domain.MacAddress;
 import com.aquacare.pondconfig.domain.NotifyChannel;
@@ -7,6 +9,8 @@ import com.aquacare.pondconfig.domain.Pond;
 import com.aquacare.pondconfig.domain.PondProfileFactory;
 import com.aquacare.pondconfig.domain.PondProvisioningBundle;
 import com.aquacare.pondconfig.domain.PondRepository;
+import com.aquacare.pondconfig.domain.RelayCode;
+import com.aquacare.pondconfig.domain.RelaySchedule;
 import com.aquacare.pondconfig.domain.SensorChannelConfig;
 import com.aquacare.pondconfig.domain.ThresholdRule;
 import com.aquacare.pondconfig.domain.WidgetCard;
@@ -15,6 +19,7 @@ import com.aquacare.pondconfig.infrastructure.DashboardRepository;
 import com.aquacare.pondconfig.infrastructure.MacProjection;
 import com.aquacare.pondconfig.infrastructure.MacProjectionRepository;
 import com.aquacare.pondconfig.infrastructure.OutboxPublisher;
+import com.aquacare.pondconfig.infrastructure.RelayScheduleIdempotencyRepository;
 import com.aquacare.pondconfig.infrastructure.SensorChannelConfigRepository;
 import com.aquacare.pondconfig.infrastructure.SensorPatchRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,11 +53,13 @@ public class PondService {
   private final DashboardRepository dashboards;
 
   private final SensorPatchRepository patches;
+  private final RelayScheduleIdempotencyRepository relayScheduleIdempotency;
 
   private final ObjectMapper objectMapper;
 
   public PondService(
       SensorPatchRepository patches,
+      RelayScheduleIdempotencyRepository relayScheduleIdempotency,
       DashboardRepository dashboards,
       PondRepository pondRepository,
       SensorChannelConfigRepository sensorConfigRepository,
@@ -62,6 +69,7 @@ public class PondService {
       OutboxPublisher outboxPublisher,
       ObjectMapper objectMapper) {
     this.patches = patches;
+    this.relayScheduleIdempotency = relayScheduleIdempotency;
     this.dashboards = dashboards;
     this.pondRepository = pondRepository;
     this.sensorConfigRepository = sensorConfigRepository;
@@ -196,6 +204,19 @@ public class PondService {
         outboxPublisher.appendSensorMaskSnapshot(
             pond.getId(), deviceMac, sensor.getChannelCode(), false, now, now);
       }
+    }
+    for (RelayCode relay : List.of(RelayCode.PUMP, RelayCode.AERATOR)) {
+      actuatorConfigRepository
+          .findByPondIdAndRelayCode(pond.getId(), relay)
+          .ifPresent(
+              actuator -> {
+                List<RelaySchedule> saved =
+                    RelayScheduleJson.decode(objectMapper, actuator.getTimerSchedulesJson());
+                if (!saved.isEmpty()) {
+                  outboxPublisher.appendRelayScheduleSnapshot(
+                      pond.getId(), deviceMac, relay, saved, now, now);
+                }
+              });
     }
   }
 
@@ -349,6 +370,47 @@ public class PondService {
     SensorPatchResult result = SensorPatchResult.from(sensor, effectiveChannels);
     patches.save(actor, pondId, key, change, result);
     return result;
+  }
+
+  @Transactional(readOnly = true)
+  public List<RelaySchedule> getRelaySchedules(UUID pondId, UUID ownerUserId, RelayCode relay) {
+    requireOwnedPondReadOnly(pondId, ownerUserId);
+    return actuatorConfigRepository
+        .findByPondIdAndRelayCode(pondId, relay)
+        .map(config -> RelayScheduleJson.decode(objectMapper, config.getTimerSchedulesJson()))
+        .orElse(List.of());
+  }
+
+  @Transactional
+  public void replaceRelaySchedules(
+      UUID pondId,
+      UUID ownerUserId,
+      RelayCode relay,
+      List<RelaySchedule> schedules,
+      String rawIdempotencyKey) {
+    Pond pond = requireOwnedPondForUpdate(pondId, ownerUserId);
+    UUID key = requirePatchKey(rawIdempotencyKey);
+    if (relayScheduleIdempotency.isMatchingReplay(ownerUserId, pondId, relay, key, schedules)) {
+      return;
+    }
+    if (pond.getDeviceMac() == null) {
+      throw new SensorConflictException(
+          "NO_BOUND_DEVICE", "Ao chưa gắn bo mạch, chưa thể đồng bộ lịch hẹn giờ.");
+    }
+    Instant now = Instant.now();
+    String encoded = RelayScheduleJson.encode(objectMapper, schedules);
+    ControlMode nextMode = schedules.isEmpty() ? ControlMode.MANUAL : ControlMode.TIMER;
+    ActuatorConfig config =
+        actuatorConfigRepository
+            .findByPondIdAndRelayCode(pondId, relay)
+            .orElseGet(
+                () ->
+                    new ActuatorConfig(
+                        UUID.randomUUID(), pondId, relay, nextMode, encoded, now));
+    config.updateTimerSchedules(encoded, nextMode, now);
+    actuatorConfigRepository.save(config);
+    outboxPublisher.appendRelayScheduleChanged(pondId, pond.getDeviceMac(), relay, schedules, now);
+    relayScheduleIdempotency.save(ownerUserId, pondId, relay, key, schedules);
   }
 
   private UUID requirePatchKey(String value) {

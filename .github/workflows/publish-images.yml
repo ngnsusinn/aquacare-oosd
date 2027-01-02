@@ -18,6 +18,11 @@ on:
         type: boolean
         required: false
         default: true
+      create_release:
+        description: 'Tạo GitHub Release (kèm tag v* nếu chưa có)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -25,22 +30,38 @@ permissions:
 
 concurrency:
   group: publish-images-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   prepare:
-    name: Compute Image Tags
+    name: Compute Image & Release Tags
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       image_prefix: ${{ steps.meta.outputs.image_prefix }}
       primary_tag: ${{ steps.meta.outputs.primary_tag }}
+      branch_tag: ${{ steps.meta.outputs.branch_tag }}
       sha_tag: ${{ steps.meta.outputs.sha_tag }}
       push_latest: ${{ steps.meta.outputs.push_latest }}
+      create_release: ${{ steps.meta.outputs.create_release }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      previous_tag: ${{ steps.meta.outputs.previous_tag }}
+      source_branch: ${{ steps.meta.outputs.source_branch }}
     steps:
-      - name: Determine GHCR prefix and version tags
+      - name: Checkout repository (full tags for SemVer calculation)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Determine GHCR prefix, version tags, and release metadata
         id: meta
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
           EVENT_NAME: ${{ github.event_name }}
           REF_FULL: ${{ github.ref }}
@@ -48,6 +69,7 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
           INPUT_TAG: ${{ inputs.image_tag }}
           INPUT_LATEST: ${{ inputs.also_tag_latest }}
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
         run: |
           set -euo pipefail
           OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
@@ -61,16 +83,89 @@ jobs:
               | cut -c1-120
           }
 
+          detect_merged_pr_branch() {
+            gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT_SHA}/pulls" \
+              --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | sort_by(.merged_at) | last | .head.ref // ""' \
+              2>/dev/null || true
+          }
+
+          compute_semver() {
+            local pr_branch="$1"
+            local -a args=(--repo-dir . --commit "$COMMIT_SHA")
+            if [ -n "$pr_branch" ]; then
+              args+=(--source-branch "$pr_branch")
+            fi
+            bash scripts/ci/compute-release-version.sh "${args[@]}"
+          }
+
           INPUT_TAG_TRIMMED="$(printf '%s' "$INPUT_TAG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 
+          PRIMARY_TAG=""
+          BRANCH_TAG=""
           PUSH_LATEST="false"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG_TRIMMED" ]; then
-            PRIMARY_TAG="$(sanitize_tag "$INPUT_TAG_TRIMMED")"
+          CREATE_RELEASE="false"
+          RELEASE_TAG=""
+          PREVIOUS_TAG=""
+          SOURCE_BRANCH=""
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "${INPUT_CREATE_RELEASE:-false}" = "true" ]; then
+              CREATE_RELEASE="true"
+              if [ -n "$INPUT_TAG_TRIMMED" ]; then
+                if ! printf '%s' "$INPUT_TAG_TRIMMED" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
+                  echo "::error::Khi bật create_release, image_tag phải đúng định dạng SemVer vX.Y.Z (hoặc vX.Y.Z-suffix). Giá trị hiện tại: '${INPUT_TAG_TRIMMED}'"
+                  exit 1
+                fi
+                PRIMARY_TAG="$INPUT_TAG_TRIMMED"
+                RELEASE_TAG="$PRIMARY_TAG"
+                PREVIOUS_TAG="$(git tag -l 'v*' | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ { sub(/^v/, ""); print }' | sort -t. -k1,1n -k2,2n -k3,3n | awk -v cur="${PRIMARY_TAG#v}" '$0 != cur {last="v"$0} END {print last}')"
+              else
+                PR_BRANCH="$(detect_merged_pr_branch)"
+                VER_OUT="$(compute_semver "$PR_BRANCH")"
+                PRIMARY_TAG="$(printf '%s\n' "$VER_OUT" | awk -F= '$1=="RELEASE_TAG"{print $2}')"
+                PREVIOUS_TAG="$(printf '%s\n' "$VER_OUT" | awk -F= '$1=="PREVIOUS_TAG"{print $2}')"
+                SOURCE_BRANCH="$(printf '%s\n' "$VER_OUT" | awk -F= '$1=="SOURCE_BRANCH"{print $2}')"
+                RELEASE_TAG="$PRIMARY_TAG"
+              fi
+              if [ "$REF_FULL" = "refs/heads/main" ]; then
+                BRANCH_TAG="main"
+              fi
+            elif [ -n "$INPUT_TAG_TRIMMED" ]; then
+              PRIMARY_TAG="$(sanitize_tag "$INPUT_TAG_TRIMMED")"
+            elif [[ "$REF_FULL" == refs/tags/v* ]]; then
+              PRIMARY_TAG="$(sanitize_tag "$REF_NAME")"
+            elif [ "$REF_FULL" = "refs/heads/main" ]; then
+              PRIMARY_TAG="main"
+            else
+              PRIMARY_TAG="$(sanitize_tag "$REF_NAME")"
+            fi
+
+            if [ "${INPUT_LATEST:-}" = "true" ]; then
+              PUSH_LATEST="true"
+            else
+              PUSH_LATEST="false"
+            fi
           elif [[ "$REF_FULL" == refs/tags/v* ]]; then
             PRIMARY_TAG="$(sanitize_tag "$REF_NAME")"
-            PUSH_LATEST="true"
+            RELEASE_TAG="$PRIMARY_TAG"
+            CREATE_RELEASE="true"
+            if [[ "$PRIMARY_TAG" == *-* ]]; then
+              PUSH_LATEST="false"
+            else
+              PUSH_LATEST="true"
+            fi
+            VER_OUT="$(compute_semver "")"
+            PREVIOUS_TAG="$(printf '%s\n' "$VER_OUT" | awk -F= '$1=="PREVIOUS_TAG"{print $2}')"
+            SOURCE_BRANCH="$(printf '%s\n' "$VER_OUT" | awk -F= '$1=="SOURCE_BRANCH"{print $2}')"
           elif [ "$REF_FULL" = "refs/heads/main" ]; then
-            PRIMARY_TAG="main"
+            PR_BRANCH="$(detect_merged_pr_branch)"
+            VER_OUT="$(compute_semver "$PR_BRANCH")"
+            PRIMARY_TAG="$(printf '%s\n' "$VER_OUT" | awk -F= '$1=="RELEASE_TAG"{print $2}')"
+            PREVIOUS_TAG="$(printf '%s\n' "$VER_OUT" | awk -F= '$1=="PREVIOUS_TAG"{print $2}')"
+            SOURCE_BRANCH="$(printf '%s\n' "$VER_OUT" | awk -F= '$1=="SOURCE_BRANCH"{print $2}')"
+            BRANCH_TAG="main"
+            RELEASE_TAG="$PRIMARY_TAG"
+            CREATE_RELEASE="true"
             PUSH_LATEST="true"
           else
             PRIMARY_TAG="$(sanitize_tag "$REF_NAME")"
@@ -80,31 +175,36 @@ jobs:
             PRIMARY_TAG="$SHA_TAG"
           fi
 
-          # Áp dụng lựa chọn thủ công also_tag_latest sau bước xác định primary_tag
-          # để tránh ghi đè tag latest ngoài ý muốn khi chạy workflow_dispatch trên main / refs/tags/v*
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "${INPUT_LATEST:-}" = "true" ]; then
-              PUSH_LATEST="true"
-            else
-              PUSH_LATEST="false"
-            fi
-          fi
+          {
+            echo "image_prefix=${IMAGE_PREFIX}"
+            echo "primary_tag=${PRIMARY_TAG}"
+            echo "branch_tag=${BRANCH_TAG}"
+            echo "sha_tag=${SHA_TAG}"
+            echo "push_latest=${PUSH_LATEST}"
+            echo "create_release=${CREATE_RELEASE}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "previous_tag=${PREVIOUS_TAG}"
+            echo "source_branch=${SOURCE_BRANCH}"
+          } >> "$GITHUB_OUTPUT"
 
-          echo "image_prefix=${IMAGE_PREFIX}" >> "$GITHUB_OUTPUT"
-          echo "primary_tag=${PRIMARY_TAG}" >> "$GITHUB_OUTPUT"
-          echo "sha_tag=${SHA_TAG}" >> "$GITHUB_OUTPUT"
-          echo "push_latest=${PUSH_LATEST}" >> "$GITHUB_OUTPUT"
-
-          echo "GHCR prefix : ${IMAGE_PREFIX}"
-          echo "Primary tag : ${PRIMARY_TAG}"
-          echo "SHA tag     : ${SHA_TAG}"
-          echo "Push latest : ${PUSH_LATEST}"
+          echo "GHCR prefix    : ${IMAGE_PREFIX}"
+          echo "Primary tag    : ${PRIMARY_TAG}"
+          echo "Branch tag     : ${BRANCH_TAG:-<none>}"
+          echo "SHA tag        : ${SHA_TAG}"
+          echo "Push latest    : ${PUSH_LATEST}"
+          echo "Create release : ${CREATE_RELEASE}"
+          echo "Release tag    : ${RELEASE_TAG:-<none>}"
+          echo "Previous tag   : ${PREVIOUS_TAG:-<none>}"
+          echo "Source branch  : ${SOURCE_BRANCH:-<none>}"
 
   publish:
     name: Publish (${{ matrix.image }})
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -209,6 +309,7 @@ jobs:
           IMAGE_PREFIX: ${{ needs.prepare.outputs.image_prefix }}
           IMAGE_NAME: ${{ matrix.image }}
           PRIMARY_TAG: ${{ needs.prepare.outputs.primary_tag }}
+          BRANCH_TAG: ${{ needs.prepare.outputs.branch_tag }}
           SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
           PUSH_LATEST: ${{ needs.prepare.outputs.push_latest }}
         run: |
@@ -218,6 +319,9 @@ jobs:
             echo "${IMAGE}:${PRIMARY_TAG}"
             if [ "${SHA_TAG}" != "${PRIMARY_TAG}" ]; then
               echo "${IMAGE}:${SHA_TAG}"
+            fi
+            if [ -n "${BRANCH_TAG}" ] && [ "${BRANCH_TAG}" != "${PRIMARY_TAG}" ] && [ "${BRANCH_TAG}" != "${SHA_TAG}" ]; then
+              echo "${IMAGE}:${BRANCH_TAG}"
             fi
             if [ "${PUSH_LATEST}" = "true" ] && [ "${PRIMARY_TAG}" != "latest" ]; then
               echo "${IMAGE}:latest"
@@ -241,9 +345,104 @@ jobs:
           cache-from: type=gha,scope=publish-${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=publish-${{ matrix.image }}
 
+  release:
+    name: Create GitHub Release (${{ needs.prepare.outputs.release_tag }})
+    needs: [prepare, publish]
+    if: ${{ needs.prepare.outputs.create_release == 'true' && needs.prepare.outputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      release_url: ${{ steps.publish_release.outputs.release_url }}
+    steps:
+      - name: Create immutable tag and GitHub Release
+        id: publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          IMAGE_PREFIX: ${{ needs.prepare.outputs.image_prefix }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
+          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+          SOURCE_BRANCH: ${{ needs.prepare.outputs.source_branch }}
+        run: |
+          set -euo pipefail
+
+          # 1. Idempotent: nếu GitHub Release cho tag này đã tồn tại thì không tạo lại
+          if EXISTING_URL="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json url --jq '.url' 2>/dev/null)"; then
+            echo "GitHub Release ${RELEASE_TAG} đã tồn tại: ${EXISTING_URL}"
+            echo "release_url=${EXISTING_URL}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 2. Bảo vệ Immutable Tag Policy: tuyệt đối không ghi đè tag đã trỏ sang commit khác
+          REMOTE_URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          TAG_REFS="$(git ls-remote --tags "$REMOTE_URL" "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+          if [ -n "$TAG_REFS" ]; then
+            EXISTING_SHA="$(printf '%s\n' "$TAG_REFS" | awk 'NR==1 {first=$1} $2 ~ /\^\{\}$/ {peeled=$1} END {print (peeled != "" ? peeled : first)}')"
+            if [ "$(printf '%s' "$EXISTING_SHA" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')" ]; then
+              echo "::error::Tag bất biến '${RELEASE_TAG}' đã tồn tại ở commit ${EXISTING_SHA} (khác ${GITHUB_SHA}). Dừng để tránh ghi đè tag cũ."
+              exit 1
+            fi
+          fi
+
+          # 3. Sinh changelog tự động từ GitHub API (tính từ bản release ổn định trước đó)
+          GEN_ARGS=(-f "tag_name=${RELEASE_TAG}" -f "target_commitish=${GITHUB_SHA}")
+          if [ -n "${PREVIOUS_TAG}" ] && [ "${PREVIOUS_TAG}" != "${RELEASE_TAG}" ]; then
+            GEN_ARGS+=(-f "previous_tag_name=${PREVIOUS_TAG}")
+          fi
+          GENERATED_NOTES="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" "${GEN_ARGS[@]}" --jq '.body' 2>/dev/null || true)"
+
+          RELEASE_TITLE="${RELEASE_TAG}"
+          if [[ "${SOURCE_BRANCH}" =~ ^sprint-([0-9]+)$ ]]; then
+            RELEASE_TITLE="${RELEASE_TAG} — Sprint $((10#${BASH_REMATCH[1]}))"
+          fi
+
+          cat <<EOF > release-notes.md
+          ${GENERATED_NOTES}
+
+          ---
+
+          ### Docker Images (GHCR — \`linux/amd64\`)
+
+          Toàn bộ **10 Docker images** đã được build và đồng bộ cùng commit revision \`${GITHUB_SHA}\`:
+
+          - Registry: \`${IMAGE_PREFIX}\`
+          - Release tag: \`${RELEASE_TAG}\`
+          - Immutable SHA tag: \`${SHA_TAG}\`
+          - Images: \`aquacare-svc-identity\`, \`aquacare-svc-pond-config\`, \`aquacare-svc-iot-device\`, \`aquacare-svc-commerce-ops\`, \`aquacare-svc-notification\`, \`aquacare-svc-feeding-vision\`, \`aquacare-svc-ai-rag\`, \`aquacare-mqtt-broker\`, \`aquacare-postgres\`, \`aquacare-web\`
+
+          ### Triển khai / cập nhật trên VPS
+
+          \`\`\`bash
+          cd /opt/aquacare
+          sudo bash deploy/vps/scripts/deploy.sh --update --tag ${RELEASE_TAG}
+          \`\`\`
+          EOF
+
+          RELEASE_FLAGS=()
+          if [[ "${RELEASE_TAG}" == *-* ]]; then
+            RELEASE_FLAGS+=(--prerelease)
+          else
+            RELEASE_FLAGS+=(--latest)
+          fi
+
+          RELEASE_URL="$(gh release create "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "${RELEASE_TITLE}" \
+            --notes-file release-notes.md \
+            "${RELEASE_FLAGS[@]}")"
+
+          echo "Đã tạo GitHub Release: ${RELEASE_URL}"
+          echo "release_url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
+
   summary:
     name: Release Summary
-    needs: [prepare, publish]
+    needs: [prepare, publish, release]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.publish.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -251,23 +450,32 @@ jobs:
         env:
           IMAGE_PREFIX: ${{ needs.prepare.outputs.image_prefix }}
           PRIMARY_TAG: ${{ needs.prepare.outputs.primary_tag }}
+          BRANCH_TAG: ${{ needs.prepare.outputs.branch_tag }}
           SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
           PUSH_LATEST: ${{ needs.prepare.outputs.push_latest }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_URL: ${{ needs.release.outputs.release_url }}
         run: |
-          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
-          ## AquaCare GHCR Release: \`${PRIMARY_TAG}\`
-
-          Đã build và đẩy thành công toàn bộ **10 Docker images** (\`linux/amd64\`) lên **GitHub Container Registry**:
-
-          - Registry: \`${IMAGE_PREFIX}\`
-          - Primary tag: \`${PRIMARY_TAG}\`
-          - Immutable SHA tag: \`${SHA_TAG}\`
-          - Updated \`latest\`: \`${PUSH_LATEST}\`
-
-          ### Lệnh pull & cập nhật trực tiếp trên VPS (không build trên server)
-
-          \`\`\`bash
-          cd /opt/aquacare
-          sudo bash deploy/vps/scripts/deploy.sh --update --tag ${PRIMARY_TAG}
-          \`\`\`
-          EOF
+          {
+            echo "## AquaCare GHCR Release: \`${PRIMARY_TAG}\`"
+            echo ""
+            echo "Đã build và đẩy thành công toàn bộ **10 Docker images** (\`linux/amd64\`) lên **GitHub Container Registry**:"
+            echo ""
+            echo "- Registry: \`${IMAGE_PREFIX}\`"
+            echo "- Primary tag: \`${PRIMARY_TAG}\`"
+            if [ -n "${BRANCH_TAG}" ]; then
+              echo "- Branch tag: \`${BRANCH_TAG}\`"
+            fi
+            echo "- Immutable SHA tag: \`${SHA_TAG}\`"
+            echo "- Updated \`latest\`: \`${PUSH_LATEST}\`"
+            if [ -n "${RELEASE_URL}" ]; then
+              echo "- GitHub Release: [${RELEASE_TAG}](${RELEASE_URL})"
+            fi
+            echo ""
+            echo "### Lệnh pull & cập nhật trực tiếp trên VPS (không build trên server)"
+            echo ""
+            echo '```bash'
+            echo "cd /opt/aquacare"
+            echo "sudo bash deploy/vps/scripts/deploy.sh --update --tag ${PRIMARY_TAG}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

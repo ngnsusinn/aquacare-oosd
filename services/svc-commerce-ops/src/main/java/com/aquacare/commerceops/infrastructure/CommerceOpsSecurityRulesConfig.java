@@ -23,6 +23,8 @@ public class CommerceOpsSecurityRulesConfig {
             .hasAnyRole("CUSTOMER", "ADMIN", "WAREHOUSE", "DELIVERY")
             .requestMatchers(HttpMethod.POST, "/api/v1/orders")
             .hasRole("CUSTOMER")
+            .requestMatchers(HttpMethod.POST, "/api/v1/orders/*/cancel")
+            .hasAnyRole("CUSTOMER", "ADMIN")
             .requestMatchers(HttpMethod.POST, "/api/v1/orders/*/approve")
             .hasRole("ADMIN")
             .requestMatchers(HttpMethod.PATCH, "/api/v1/orders/*/status")

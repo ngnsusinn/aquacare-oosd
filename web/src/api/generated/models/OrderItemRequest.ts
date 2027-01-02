@@ -16,37 +16,37 @@ import { mapValues } from '../runtime';
 /**
  * 
  * @export
- * @interface PostOrdersRequestItemsInner
+ * @interface OrderItemRequest
  */
-export interface PostOrdersRequestItemsInner {
+export interface OrderItemRequest {
     /**
      * 
      * @type {string}
-     * @memberof PostOrdersRequestItemsInner
+     * @memberof OrderItemRequest
      */
     packageId: string;
     /**
      * 
      * @type {number}
-     * @memberof PostOrdersRequestItemsInner
+     * @memberof OrderItemRequest
      */
     quantity: number;
 }
 
 /**
- * Check if a given object implements the PostOrdersRequestItemsInner interface.
+ * Check if a given object implements the OrderItemRequest interface.
  */
-export function instanceOfPostOrdersRequestItemsInner(value: object): value is PostOrdersRequestItemsInner {
+export function instanceOfOrderItemRequest(value: object): value is OrderItemRequest {
     if (!('packageId' in value) || value['packageId'] === undefined) return false;
     if (!('quantity' in value) || value['quantity'] === undefined) return false;
     return true;
 }
 
-export function PostOrdersRequestItemsInnerFromJSON(json: any): PostOrdersRequestItemsInner {
-    return PostOrdersRequestItemsInnerFromJSONTyped(json, false);
+export function OrderItemRequestFromJSON(json: any): OrderItemRequest {
+    return OrderItemRequestFromJSONTyped(json, false);
 }
 
-export function PostOrdersRequestItemsInnerFromJSONTyped(json: any, ignoreDiscriminator: boolean): PostOrdersRequestItemsInner {
+export function OrderItemRequestFromJSONTyped(json: any, ignoreDiscriminator: boolean): OrderItemRequest {
     if (json == null) {
         return json;
     }
@@ -57,11 +57,11 @@ export function PostOrdersRequestItemsInnerFromJSONTyped(json: any, ignoreDiscri
     };
 }
 
-export function PostOrdersRequestItemsInnerToJSON(json: any): PostOrdersRequestItemsInner {
-    return PostOrdersRequestItemsInnerToJSONTyped(json, false);
+export function OrderItemRequestToJSON(json: any): OrderItemRequest {
+    return OrderItemRequestToJSONTyped(json, false);
 }
 
-export function PostOrdersRequestItemsInnerToJSONTyped(value?: PostOrdersRequestItemsInner | null, ignoreDiscriminator: boolean = false): any {
+export function OrderItemRequestToJSONTyped(value?: OrderItemRequest | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

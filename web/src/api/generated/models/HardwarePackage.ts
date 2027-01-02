@@ -44,13 +44,25 @@ export interface HardwarePackage {
      */
     description?: string;
     /**
+     * Danh sách thông số kỹ thuật và thiết bị đi kèm trong gói
+     * @type {Array<string>}
+     * @memberof HardwarePackage
+     */
+    specs?: Array<string>;
+    /**
      * 
+     * @type {number}
+     * @memberof HardwarePackage
+     */
+    warrantyMonths?: number;
+    /**
+     * Đơn giá VND do máy chủ quản lý
      * @type {number}
      * @memberof HardwarePackage
      */
     unitPrice: number;
     /**
-     * 
+     * Tồn kho khả dụng hiện tại
      * @type {number}
      * @memberof HardwarePackage
      */
@@ -83,6 +95,8 @@ export function HardwarePackageFromJSONTyped(json: any, ignoreDiscriminator: boo
         'packageCode': json['packageCode'],
         'name': json['name'],
         'description': json['description'] == null ? undefined : json['description'],
+        'specs': json['specs'] == null ? undefined : json['specs'],
+        'warrantyMonths': json['warrantyMonths'] == null ? undefined : json['warrantyMonths'],
         'unitPrice': json['unitPrice'],
         'stockQty': json['stockQty'],
     };
@@ -103,6 +117,8 @@ export function HardwarePackageToJSONTyped(value?: HardwarePackage | null, ignor
         'packageCode': value['packageCode'],
         'name': value['name'],
         'description': value['description'],
+        'specs': value['specs'],
+        'warrantyMonths': value['warrantyMonths'],
         'unitPrice': value['unitPrice'],
         'stockQty': value['stockQty'],
     };

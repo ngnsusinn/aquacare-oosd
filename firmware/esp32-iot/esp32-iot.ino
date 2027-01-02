@@ -13,6 +13,7 @@
 #include "config_store.h"
 #include "portal_web.h"
 #include "protocol_contract.h"
+#include "relay_scheduler.h"
 #include "serial_cli.h"
 #include "uart_bridge.h"
 
@@ -41,6 +42,9 @@ struct PendingUartCmd {
   bool active = false;
   String commandId;
   uint32_t sentAtMs = 0;
+  bool isManualRelay = false;
+  uint8_t relayIdx = 0;
+  bool targetOn = false;
 };
 
 struct SimChannelState {
@@ -52,6 +56,7 @@ struct SimChannelState {
 
 ConfigStore gStore;
 DeviceConfig gCfg;
+RelayScheduler gScheduler;
 UartBridge gUart;
 PortalWeb gPortal;
 SerialCli gCli;
@@ -94,6 +99,8 @@ String gMqttLastDetail = "idle";
 uint32_t gLastHeartbeatMs = 0;
 uint32_t gLastSimMs = 0;
 uint32_t gLastOfflineFlushMs = 0;
+uint32_t gLastScheduleEvalMs = 0;
+uint32_t gSchedCmdSeq = 0;
 
 uint32_t gTxTelemetryCount = 0;
 uint32_t gTxHeartbeatCount = 0;
@@ -218,6 +225,8 @@ bool publishAck(const String& commandId,
   JsonDocument doc;
   doc["commandId"] = commandId;
   doc["status"] = status;
+  doc["relayBitmap"] = gRelayBitmap;
+  doc["adcMask"] = gCfg.adcMask;
   if (pulsesDone >= 0) doc["pulsesDone"] = pulsesDone;
   if (localMinterm >= 0) doc["localMinterm"] = localMinterm;
   if (detail && detail[0] != '\0') doc["detail"] = detail;
@@ -315,6 +324,8 @@ void publishHeartbeat() {
   JsonDocument doc;
   doc["uptimeSec"] = uptimeSeconds();
   doc["fwVersion"] = FW_VERSION;
+  doc["relayBitmap"] = gRelayBitmap;
+  doc["adcMask"] = gCfg.adcMask;
   if (WiFi.status() == WL_CONNECTED) {
     doc["rssi"] = WiFi.RSSI();
   }
@@ -399,6 +410,19 @@ void generateAndSendSimTelemetry() {
   publishOrBufferTelemetry(allocateSeq(), formatIsoUtcNow(), readings);
 }
 
+void applyScheduledRelay(uint8_t relayIndex, bool on) {
+  if (gCfg.dataMode == DataMode::Uart) {
+    JsonDocument doc;
+    doc["cmd"] = "RELAY";
+    doc["commandId"] = "sched-" + String(++gSchedCmdSeq) + "-" + String(millis());
+    doc["relay"] = RelayScheduler::relayName(relayIndex);
+    doc["on"] = on;
+    String frame;
+    serializeJson(doc, frame);
+    gUart.sendJson(frame);
+  }
+}
+
 void handleMqttCommand(String& topic, String& payload) {
   (void)topic;
   gRxCommandCount++;
@@ -448,6 +472,34 @@ void handleMqttCommand(String& topic, String& payload) {
     gStore.save(gCfg);
   }
 
+  if (strcmp(cmd, "SET_RELAY_SCHEDULE") == 0) {
+    const char* relayName = doc["relay"] | "";
+    uint8_t relayIdx = 0;
+    if (!RelayScheduler::parseRelayIndex(relayName, relayIdx)) {
+      publishAck(cmdIdStr, "REJECTED_LOCAL", -1, -1, "unknown relay for schedule");
+      return;
+    }
+    if (!doc["schedules"].is<JsonArrayConst>()) {
+      publishAck(cmdIdStr, "REJECTED_LOCAL", -1, -1, "missing schedules array");
+      return;
+    }
+    String errDetail;
+    bool ok = gScheduler.applySetScheduleJson(
+        relayIdx,
+        doc["schedules"].as<JsonArrayConst>(),
+        static_cast<int64_t>(time(nullptr)),
+        isNtpSynced(),
+        gRelayBitmap,
+        applyScheduledRelay,
+        errDetail);
+    if (!ok) {
+      publishAck(cmdIdStr, "REJECTED_LOCAL", -1, -1, errDetail.c_str());
+      return;
+    }
+    publishAck(cmdIdStr, "APPLIED");
+    return;
+  }
+
   if (strcmp(cmd, "OTA") == 0) {
     const char* sha = doc["sha256"] | "";
     if (strlen(sha) != 64) {
@@ -461,17 +513,16 @@ void handleMqttCommand(String& topic, String& payload) {
   if (gCfg.dataMode == DataMode::Sim) {
     if (strcmp(cmd, "RELAY") == 0) {
       const char* relay = doc["relay"] | "";
-      bool on = doc["on"] | false;
-      if (strcmp(relay, "PUMP") == 0) {
-        if (on) gRelayBitmap |= 0x01;
-        else gRelayBitmap &= ~0x01;
-      } else if (strcmp(relay, "AERATOR") == 0) {
-        if (on) gRelayBitmap |= 0x02;
-        else gRelayBitmap &= ~0x02;
-      } else {
+      uint8_t relayIdx = 0;
+      if (!RelayScheduler::parseRelayIndex(relay, relayIdx) || !doc["on"].is<bool>()) {
         publishAck(cmdIdStr, "REJECTED_LOCAL", -1, -1, "unknown relay");
         return;
       }
+      bool on = doc["on"].as<bool>();
+      if (on) gRelayBitmap |= static_cast<uint8_t>(1U << relayIdx);
+      else gRelayBitmap &= static_cast<uint8_t>(~(1U << relayIdx));
+      gScheduler.notifyManualRelay(
+          relayIdx, on, static_cast<int64_t>(time(nullptr)), isNtpSynced());
       publishAck(cmdIdStr, "APPLIED");
       return;
     }
@@ -494,6 +545,15 @@ void handleMqttCommand(String& topic, String& payload) {
   gPendingCmd.active = true;
   gPendingCmd.commandId = cmdIdStr;
   gPendingCmd.sentAtMs = millis();
+  gPendingCmd.isManualRelay = false;
+  if (strcmp(cmd, "RELAY") == 0) {
+    uint8_t relayIdx = 0;
+    if (RelayScheduler::parseRelayIndex(doc["relay"] | "", relayIdx) && doc["on"].is<bool>()) {
+      gPendingCmd.isManualRelay = true;
+      gPendingCmd.relayIdx = relayIdx;
+      gPendingCmd.targetOn = doc["on"].as<bool>();
+    }
+  }
 }
 
 void handleUartFrameFromStm32(const String& jsonPayload) {
@@ -514,8 +574,24 @@ void handleUartFrameFromStm32(const String& jsonPayload) {
     int minterm = doc["localMinterm"].is<int>() ? doc["localMinterm"].as<int>() : -1;
     const char* detail = doc["detail"].is<const char*>() ? doc["detail"].as<const char*>() : nullptr;
 
+    if (cmdId.startsWith("sched-")) {
+      Serial.printf("[SCHED] STM32 ACK %s -> %s\n", cmdId.c_str(), status);
+      return;
+    }
+
     if (gPendingCmd.active && gPendingCmd.commandId == cmdId) {
+      if (gPendingCmd.isManualRelay &&
+          (strcmp(status, "APPLIED") == 0 || strcmp(status, "DUPLICATE") == 0)) {
+        if (gPendingCmd.targetOn) gRelayBitmap |= static_cast<uint8_t>(1U << gPendingCmd.relayIdx);
+        else gRelayBitmap &= static_cast<uint8_t>(~(1U << gPendingCmd.relayIdx));
+        gScheduler.notifyManualRelay(
+            gPendingCmd.relayIdx,
+            gPendingCmd.targetOn,
+            static_cast<int64_t>(time(nullptr)),
+            isNtpSynced());
+      }
       gPendingCmd.active = false;
+      gPendingCmd.isManualRelay = false;
     }
     publishAck(cmdId, status, pulses, minterm, detail);
     return;
@@ -805,6 +881,7 @@ bool applyNewConfig(const DeviceConfig& next) {
 
 void resetFactoryConfig() {
   gStore.reset();
+  gScheduler.clearAll();
   ConfigStore::setDefaults(gCfg);
   gMqtt.disconnect();
   WiFi.disconnect(true);
@@ -839,6 +916,7 @@ void setup() {
   initOfflineRing();
   gStore.begin();
   gStore.load(gCfg);
+  gScheduler.begin();
   WiFi.mode(WIFI_STA);  // esp_random() cần bật sóng WiFi để đủ ngẫu nhiên
   gPortalPass = gStore.loadOrCreatePortalPass();
   uint64_t savedSeq = gStore.loadSeq();
@@ -951,6 +1029,21 @@ void loop() {
     String timedOutId = gPendingCmd.commandId;
     gPendingCmd.active = false;
     publishAck(timedOutId, "TIMEOUT", -1, -1, "STM32 UART no response");
+  }
+
+  // Đánh giá lịch hẹn giờ bơm & sục khí theo đồng hồ nội (chạy cả khi mất WiFi/MQTT, V-44)
+  if (now - gLastScheduleEvalMs >= 500UL) {
+    gLastScheduleEvalMs = now;
+    if (gScheduler.evaluate(
+            static_cast<int64_t>(time(nullptr)),
+            isNtpSynced(),
+            gRelayBitmap,
+            applyScheduledRelay)) {
+      if (gMqtt.connected()) {
+        publishHeartbeat();
+        gLastHeartbeatMs = now;
+      }
+    }
   }
 
   // Periodic Heartbeat (QoS 0, 15..30s per contracts/asyncapi.yaml)

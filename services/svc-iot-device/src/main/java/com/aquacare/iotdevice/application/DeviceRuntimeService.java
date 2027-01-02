@@ -132,6 +132,8 @@ public class DeviceRuntimeService {
       deviceCommandService.resetPendingCommandsForBindingChangeTx(otherHolder.deviceMac(), now);
       deviceCommandService.discardObsoletePendingMasksOnUnboundTx(
           otherHolder.deviceMac(), event.pondId(), event.occurredAt(), now);
+      deviceCommandService.discardObsoletePendingSchedulesOnUnboundTx(
+          otherHolder.deviceMac(), event.pondId(), event.occurredAt(), now);
     }
 
     UUID previousPondId = target.logicalPondId();
@@ -143,11 +145,15 @@ public class DeviceRuntimeService {
             stateRepository.updateBinding(targetMac, event.pondId(), event.occurredAt(), now);
       }
       DeviceRuntimeState synced = deviceCommandService.applyPendingMasksOnMacBoundTx(current, now);
+      deviceCommandService.applyPendingSchedulesOnMacBoundTx(synced, false, now);
       if (synced.maskSyncStatus() == MaskSyncStatus.PENDING_SYNC) {
         publishStatusAfterCommit(event.pondId(), DeviceStatusSnapshot.from(synced));
         if (synced.online()) {
           dispatchPendingMaskAfterCommit(targetMac);
         }
+      }
+      if (synced.online()) {
+        dispatchPendingSchedulesAfterCommit(targetMac);
       }
       return;
     }
@@ -169,6 +175,7 @@ public class DeviceRuntimeService {
             now);
     deviceCommandService.resetPendingCommandsForBindingChangeTx(targetMac, now);
     updated = deviceCommandService.applyPendingMasksOnMacBoundTx(updated, now);
+    deviceCommandService.applyPendingSchedulesOnMacBoundTx(updated, true, now);
 
     if (previousPondId != null) {
       publishStatusAfterCommit(previousPondId, DeviceStatusSnapshot.unbound(previousPondId, now));
@@ -176,6 +183,9 @@ public class DeviceRuntimeService {
     publishStatusAfterCommit(event.pondId(), DeviceStatusSnapshot.from(updated));
     if (updated.online() && updated.maskSyncStatus() == MaskSyncStatus.PENDING_SYNC) {
       dispatchPendingMaskAfterCommit(targetMac);
+    }
+    if (updated.online()) {
+      dispatchPendingSchedulesAfterCommit(targetMac);
     }
     LOG.info(
         "Đã cập nhật ánh xạ MAC {} -> pondId={} (eventId={})",
@@ -216,6 +226,8 @@ public class DeviceRuntimeService {
         stateRepository.updateBinding(targetMac, null, event.occurredAt(), now);
         deviceCommandService.discardObsoletePendingMasksOnUnboundTx(
             targetMac, event.pondId(), event.occurredAt(), now);
+        deviceCommandService.discardObsoletePendingSchedulesOnUnboundTx(
+            targetMac, event.pondId(), event.occurredAt(), now);
         LOG.info(
             "Ghi nhận mốc gỡ ánh xạ MacUnbound cho MAC {} (chưa gắn ao) tại occurredAt={}"
                 + " (eventId={})",
@@ -246,6 +258,8 @@ public class DeviceRuntimeService {
         now);
     deviceCommandService.resetPendingCommandsForBindingChangeTx(targetMac, now);
     deviceCommandService.discardObsoletePendingMasksOnUnboundTx(
+        targetMac, event.pondId(), event.occurredAt(), now);
+    deviceCommandService.discardObsoletePendingSchedulesOnUnboundTx(
         targetMac, event.pondId(), event.occurredAt(), now);
     publishStatusAfterCommit(event.pondId(), DeviceStatusSnapshot.unbound(event.pondId(), now));
     LOG.info(
@@ -309,6 +323,7 @@ public class DeviceRuntimeService {
       if (updated.maskSyncStatus() == MaskSyncStatus.PENDING_SYNC) {
         dispatchPendingMaskAfterCommit(mac.compact());
       }
+      dispatchPendingSchedulesAfterCommit(mac.compact());
     }
     return updated;
   }
@@ -372,6 +387,20 @@ public class DeviceRuntimeService {
           });
     } else {
       deviceCommandService.dispatchPendingMaskIfNeeded(compactMac);
+    }
+  }
+
+  private void dispatchPendingSchedulesAfterCommit(String compactMac) {
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              deviceCommandService.dispatchPendingSchedulesIfNeeded(compactMac);
+            }
+          });
+    } else {
+      deviceCommandService.dispatchPendingSchedulesIfNeeded(compactMac);
     }
   }
 }

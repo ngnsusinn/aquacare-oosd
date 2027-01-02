@@ -337,9 +337,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Syntax-check VPS, Kong, and Web shell scripts
+      - name: Syntax-check VPS, CI, Kong, and Web shell scripts
         run: |
-          for f in deploy/vps/scripts/*.sh; do
+          for f in deploy/vps/scripts/*.sh scripts/ci/*.sh; do
             bash -n "$f"
           done
           sh -n infra/kong/docker-entrypoint.sh

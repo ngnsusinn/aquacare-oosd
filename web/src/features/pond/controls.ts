@@ -104,11 +104,8 @@ export function controller(pondId: string, mac: string, publish: (value: Control
       online = data.online === true && data.status === 'ONLINE';
       const late = data.reconciledRelayAck as Frame | undefined;
       for (const relay of ['PUMP','AERATOR'] as const) {
-        // A heartbeat also carries a bitmap. Only an attributed reconciliation
-        // may update a known relay between initial snapshots.
         const reconciled = late?.relay === relay &&
           (late.status === 'APPLIED' || late.status === 'DUPLICATE');
-        if (!reconciled && !needsSnapshot && value[relay].on !== undefined) continue;
         const states = data.relays as Frame | undefined;
         const bit = relay === 'PUMP' ? 1 : 2;
         const on = states?.[relay] ?? (typeof data.relayBitmap === 'number'
@@ -124,6 +121,17 @@ export function controller(pondId: string, mac: string, publish: (value: Control
             confirmedOn: on, updatedAt: data.updatedAt });
           continue;
         }
+        const initial = needsSnapshot || value[relay].on === undefined;
+        // Cho phép cập nhật trạng thái rơ-le từ device_status khi lịch hẹn giờ tại bo tự đóng/cắt
+        // (bo online, timestamp mới hơn và không có lệnh tay đang chờ hoặc vừa quá hạn).
+        const scheduledSync =
+          online &&
+          !value[relay].busy &&
+          !flights.has(relay) &&
+          Number.isFinite(time) &&
+          time > (confirmed[relay]?.time ?? -Infinity) &&
+          typeof on === 'boolean';
+        if (!initial && !scheduledSync) continue;
         if (time < (confirmed[relay]?.time ?? -Infinity)) continue;
         if (typeof on !== 'boolean') {
           if (!value[relay].busy && value[relay].on !== undefined) update(relay, {});

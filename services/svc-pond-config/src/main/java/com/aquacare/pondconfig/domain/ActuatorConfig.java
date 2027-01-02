@@ -82,4 +82,12 @@ public class ActuatorConfig {
   public Instant getUpdatedAt() {
     return updatedAt;
   }
+
+  public void updateTimerSchedules(
+      String nextTimerSchedulesJson, ControlMode nextControlMode, Instant now) {
+    this.timerSchedulesJson =
+        Objects.requireNonNull(nextTimerSchedulesJson, "nextTimerSchedulesJson must not be null");
+    this.controlMode = Objects.requireNonNull(nextControlMode, "nextControlMode must not be null");
+    this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+  }
 }
