@@ -42,12 +42,14 @@ topic read aquacare/nodes/+/telemetry
 topic read aquacare/nodes/+/heartbeat
 topic read aquacare/nodes/+/offline-sync
 topic read aquacare/nodes/+/ack
+topic read aquacare/nodes/+/ota-progress
 topic write aquacare/nodes/+/commands
 
 pattern write aquacare/nodes/%u/telemetry
 pattern write aquacare/nodes/%u/heartbeat
 pattern write aquacare/nodes/%u/offline-sync
 pattern write aquacare/nodes/%u/ack
+pattern write aquacare/nodes/%u/ota-progress
 pattern read aquacare/nodes/%u/commands
 EOF
 chmod 0600 "$ACL_FILE"

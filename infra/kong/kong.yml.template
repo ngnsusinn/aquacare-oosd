@@ -12,6 +12,8 @@ _transform: true
 #   - POST /api/v1/auth/login
 #   - POST /api/v1/auth/refresh
 #   - GET  /api/v1/packages, GET /api/v1/packages/{packageId}
+#   - GET/HEAD /api/v1/devices/firmware-downloads/{releaseId}?token=... (HMAC-signed, expiring,
+#     verified inside svc-iot-device — MCUs do not carry JWTs)
 #
 # All other /api/v1/* endpoints require a valid, unexpired RS256 Bearer JWT verified by Kong.
 # WebSocket /ws/v1/ponds/{pondId}/live authenticates via first-message JWT + pond ownership
@@ -219,6 +221,16 @@ __KONG_API_HOSTS_YAML__
               uri_param_names: []
               cookie_names: []
               run_on_preflight: false
+      - name: iot-device-firmware-downloads
+        protocols: [http, https]
+__KONG_API_HOSTS_YAML__
+        paths:
+          - ~/api/v1/devices/firmware-downloads/[^/]+$
+        methods:
+          - GET
+          - HEAD
+        regex_priority: 200
+        strip_path: false
       - name: iot-device-devices
         protocols: [http, https]
 __KONG_API_HOSTS_YAML__
