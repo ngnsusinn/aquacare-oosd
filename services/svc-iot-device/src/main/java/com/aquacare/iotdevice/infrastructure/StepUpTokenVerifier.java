@@ -5,13 +5,21 @@ import com.aquacare.common.security.AquaCareRole;
 import com.aquacare.common.security.RsaPublicKeyLoader;
 import com.aquacare.iotdevice.application.OtaException;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
-import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -30,11 +38,19 @@ public class StepUpTokenVerifier {
 
   private final AquaCareJwtProperties properties;
   private final ResourceLoader resourceLoader;
+  private final Clock clock;
   private volatile NimbusJwtDecoder decoder;
 
-  public StepUpTokenVerifier(AquaCareJwtProperties properties, ResourceLoader resourceLoader) {
+  @Autowired
+  public StepUpTokenVerifier(
+      AquaCareJwtProperties properties, ResourceLoader resourceLoader, Clock clock) {
     this.properties = properties;
     this.resourceLoader = resourceLoader;
+    this.clock = clock;
+  }
+
+  public StepUpTokenVerifier(AquaCareJwtProperties properties, ResourceLoader resourceLoader) {
+    this(properties, resourceLoader, Clock.systemUTC());
   }
 
   public void verifyOtaReleaseStepUp(String rawToken, UUID expectedUserId) {
@@ -134,8 +150,33 @@ public class StepUpTokenVerifier {
               .jwsAlgorithm(SignatureAlgorithm.RS256)
               .build();
     }
-    built.setJwtValidator(JwtValidators.createDefaultWithIssuer(jwtCfg.issuer().trim()));
+    // Không dùng JwtValidators.createDefaultWithIssuer vì mặc định dung sai 60 giây.
+    // Step-up token phải còn hạn nghiêm ngặt (now < exp, 0 giây skew) và bắt buộc có exp.
+    built.setJwtValidator(
+        new DelegatingOAuth2TokenValidator<>(
+            List.of(new JwtIssuerValidator(jwtCfg.issuer().trim()), strictExpiryValidator())));
     return built;
+  }
+
+  private OAuth2TokenValidator<Jwt> strictExpiryValidator() {
+    return jwt -> {
+      Instant expiresAt = jwt.getExpiresAt();
+      if (expiresAt == null) {
+        return OAuth2TokenValidatorResult.failure(
+            new OAuth2Error("invalid_token", "Step-up JWT missing exp claim", null));
+      }
+      Instant now = clock.instant();
+      if (!now.isBefore(expiresAt)) {
+        return OAuth2TokenValidatorResult.failure(
+            new OAuth2Error("invalid_token", "Step-up JWT expired at " + expiresAt, null));
+      }
+      Instant notBefore = jwt.getNotBefore();
+      if (notBefore != null && now.isBefore(notBefore)) {
+        return OAuth2TokenValidatorResult.failure(
+            new OAuth2Error("invalid_token", "Step-up JWT used before " + notBefore, null));
+      }
+      return OAuth2TokenValidatorResult.success();
+    };
   }
 
   private static UUID parseUuid(String raw) {
