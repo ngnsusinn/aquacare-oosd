@@ -70,16 +70,17 @@ public class TelemetryLogRepository {
       long recordSeq) {}
 
   /**
-   * Lưu mỗi kênh của bản tin live thành một dòng trong một câu lệnh. Khử trùng nguyên tử hai chiều
-   * bằng cả {@code uq_telemetry_logs_idempotency_key} ({@code {mac}:{seq}:{channel}}) lẫn {@code
-   * uq_telemetry_logs_mac_channel_recorded_at_seq} ({@code (mac, channel, recorded_at,
-   * record_seq)}) qua {@code ON CONFLICT DO NOTHING}.
+   * Lưu mỗi kênh của bản tin live thành một dòng trong một câu lệnh. Khử trùng nguyên tử theo
+   * {@code (device_mac, recorded_at, record_seq, channel_code)} bằng cả {@code
+   * uq_telemetry_logs_idempotency_key} ({@code {mac}:{seq}:{recordedAtEpochMicros}:{channel}}, dùng
+   * chung với đồng bộ bù) lẫn {@code uq_telemetry_logs_mac_channel_recorded_at_seq} (bảo vệ thêm
+   * các dòng cũ dạng 3 phần trước OOP-91) qua {@code ON CONFLICT DO NOTHING}.
    *
    * @return chỉ các dòng mới để không phát lại kênh trùng
    */
   public List<TelemetryLog> insertIgnoringDuplicates(
       String mac, UUID pondId, TelemetryRecord record) {
-    List<PendingRow> pending = flattenRecords(mac, List.of(record), false);
+    List<PendingRow> pending = flattenRecords(mac, List.of(record));
     if (pending.isEmpty()) {
       return List.of();
     }
@@ -99,15 +100,14 @@ public class TelemetryLogRepository {
     if (records == null || records.isEmpty()) {
       return List.of();
     }
-    List<PendingRow> pending = flattenRecords(mac, records, true);
+    List<PendingRow> pending = flattenRecords(mac, records);
     if (pending.isEmpty()) {
       return List.of();
     }
     return executeChunkedInsert(mac, pondId, pending, true);
   }
 
-  private List<PendingRow> flattenRecords(
-      String mac, List<TelemetryRecord> records, boolean offline) {
+  private List<PendingRow> flattenRecords(String mac, List<TelemetryRecord> records) {
     List<PendingRow> pending = new ArrayList<>(records.size() * 4);
     for (TelemetryRecord record : records) {
       EnumSet<SensorChannel> channels = record.channels();
@@ -118,10 +118,14 @@ public class TelemetryLogRepository {
         if (faultCode == null && measuredValue == null) {
           continue;
         }
-        String key =
-            offline ? record.offlineIdempotencyKey(mac, channel) : record.idempotencyKey(mac, channel);
         pending.add(
-            new PendingRow(channel, measuredValue, faultCode, key, recordedAt, record.seq()));
+            new PendingRow(
+                channel,
+                measuredValue,
+                faultCode,
+                record.idempotencyKey(mac, channel),
+                recordedAt,
+                record.seq()));
       }
     }
     return pending;
