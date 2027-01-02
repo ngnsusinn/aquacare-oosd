@@ -47,7 +47,7 @@ export interface OrderCreate {
      */
     recipientName: string;
     /**
-     * 
+     * Số điện thoại người nhận hợp lệ gồm từ 9 đến 15 chữ số
      * @type {string}
      * @memberof OrderCreate
      */

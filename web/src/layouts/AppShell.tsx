@@ -22,13 +22,13 @@ export default function AppShell({ home, portalName, role, onLogout, children }:
           <Link className="brand" to={home}><Brand/></Link>
           {role === 'CUSTOMER' ? (
             <nav className="shell-nav" aria-label="Điều hướng người nuôi">
-              <Link className="shell-portal" aria-current={isPonds ? 'page' : undefined} to="/farmer">
+              <Link className="shell-nav-link" aria-current={isPonds ? 'page' : undefined} to="/farmer">
                 Ao của tôi
               </Link>
-              <Link className="shell-portal" aria-current={isShop ? 'page' : undefined} to="/shop">
+              <Link className="shell-nav-link" aria-current={isShop ? 'page' : undefined} to="/shop">
                 Cửa hàng{count > 0 ? ` (${count})` : ''}
               </Link>
-              <Link className="shell-portal" aria-current={isOrders ? 'page' : undefined} to="/farmer/orders">
+              <Link className="shell-nav-link" aria-current={isOrders ? 'page' : undefined} to="/farmer/orders">
                 Đơn hàng
               </Link>
             </nav>

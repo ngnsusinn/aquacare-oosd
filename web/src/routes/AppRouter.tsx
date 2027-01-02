@@ -29,7 +29,9 @@ function GuestShopShell({ packageId }: { packageId?: string }) {
       <header className="shell-bar">
         <div className="wrap row">
           <Link className="brand" to="/"><Brand/></Link>
-          <Link className="shell-portal" aria-current="page" to="/shop">Cửa hàng</Link>
+          <nav className="shell-nav" aria-label="Điều hướng cửa hàng">
+            <Link className="shell-nav-link" aria-current="page" to="/shop">Cửa hàng</Link>
+          </nav>
           <div className="row shell-out">
             <Link className="btn btn-ghost" to="/login" state={{ returnTo: '/shop' }}>Đăng nhập</Link>
             <Link className="btn btn-white" to="/register">Đăng ký</Link>

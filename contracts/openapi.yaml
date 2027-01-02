@@ -1399,9 +1399,10 @@ components:
         recipientName: { type: string, minLength: 1, maxLength: 120 }
         recipientPhone:
           type: string
-          minLength: 8
+          minLength: 9
           maxLength: 20
-          pattern: '^[0-9+()\-\s]{8,20}$'
+          pattern: '^[0-9+()\-\s]{9,20}$'
+          description: Số điện thoại người nhận hợp lệ gồm từ 9 đến 15 chữ số
         shippingAddress: { type: string, minLength: 1, maxLength: 500 }
         paymentMethod: { $ref: '#/components/schemas/PaymentMethod' }
         notes: { type: string, maxLength: 1000, description: Ghi chú khảo sát ao hoặc hướng dẫn giao lắp }

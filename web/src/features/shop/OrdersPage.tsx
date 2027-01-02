@@ -44,36 +44,53 @@ export default function OrdersPage({ orderId }: { orderId?: string }) {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState('');
   const [notice, setNotice] = useState('');
+  const [dismissedCreated, setDismissedCreated] = useState(false);
   const cancelKeyRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const loadData = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setLoadError('');
     try {
       if (orderId) {
         const order = await getMyOrder(orderId);
+        if (seq !== requestSeqRef.current) return;
         setSelected(order);
       } else {
         const list = await listMyOrders();
+        if (seq !== requestSeqRef.current) return;
         setOrders(list);
         setSelected(null);
       }
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       const info = await describeCommerceError(err, 'order-list');
+      if (seq !== requestSeqRef.current) return;
+      setSelected(null);
       setLoadError(info.message);
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [orderId]);
 
+  const cancelPending = useCallback(() => {
+    requestSeqRef.current += 1;
+  }, []);
+
   useEffect(() => {
+    setSelected(null);
     setConfirmCancel(false);
     setCancelReason('');
     setCancelError('');
     setNotice('');
+    setDismissedCreated(false);
     cancelKeyRef.current = null;
     void loadData();
-  }, [loadData]);
+    return cancelPending;
+  }, [loadData, cancelPending]);
 
   async function handleCancelSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -90,12 +107,15 @@ export default function OrdersPage({ orderId }: { orderId?: string }) {
       setSelected(updated);
       setConfirmCancel(false);
       setCancelReason('');
+      setDismissedCreated(true);
       cancelKeyRef.current = null;
       setNotice(`Đã hủy đơn ${updated.orderCode} và hoàn trả tồn kho thành công.`);
     } catch (err) {
       const info = await describeCommerceError(err, 'order-cancel');
       setCancelError(info.message);
+      setDismissedCreated(true);
       if (info.status === 409 || info.status === 422) {
+        setConfirmCancel(false);
         cancelKeyRef.current = null;
         void loadData();
       }
@@ -130,7 +150,7 @@ export default function OrdersPage({ orderId }: { orderId?: string }) {
       />
 
       <div className="wrap page">
-        {justCreated && (
+        {justCreated && !dismissedCreated && selected?.status !== 'CANCELLED' && (
           <p className="notice" role="status">
             Đặt đơn thành công! Mã đơn của bạn là <strong>{justCreated}</strong> (trạng thái Chờ
             duyệt). Tồn kho đã được giữ cho đơn hàng này.
@@ -139,6 +159,11 @@ export default function OrdersPage({ orderId }: { orderId?: string }) {
         {notice && (
           <p className="notice" role="status">
             {notice}
+          </p>
+        )}
+        {cancelError && (
+          <p className="alert" role="alert">
+            {cancelError}
           </p>
         )}
 
@@ -226,11 +251,6 @@ export default function OrdersPage({ orderId }: { orderId?: string }) {
                           }}
                         />
                       </label>
-                      {cancelError && (
-                        <p className="alert" role="alert">
-                          {cancelError}
-                        </p>
-                      )}
                       <div className="row">
                         <button className="btn btn-danger" type="submit" disabled={cancelBusy}>
                           {cancelBusy ? 'Đang hủy…' : 'Xác nhận hủy đơn'}

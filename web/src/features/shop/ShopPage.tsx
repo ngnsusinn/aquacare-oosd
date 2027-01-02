@@ -51,36 +51,51 @@ export default function ShopPage({ packageId }: { packageId?: string }) {
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const checkoutKeyRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const resetCheckoutKey = () => {
     checkoutKeyRef.current = null;
   };
 
   const loadCatalog = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setLoadError('');
     try {
       const list = await listPackages();
+      if (seq !== requestSeqRef.current) return;
       setPackages(list);
       syncCartWithCatalog(list);
       if (packageId) {
         const single = await getPackageDetail(packageId);
+        if (seq !== requestSeqRef.current) return;
         setDetail(single);
         setDetailQty(1);
       } else {
         setDetail(null);
       }
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       const info = await describeCommerceError(err, 'catalog');
+      if (seq !== requestSeqRef.current) return;
+      setDetail(null);
       setLoadError(info.message);
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [packageId]);
 
+  const cancelPending = useCallback(() => {
+    requestSeqRef.current += 1;
+  }, []);
+
   useEffect(() => {
+    setDetail(null);
     void loadCatalog();
-  }, [loadCatalog]);
+    return cancelPending;
+  }, [loadCatalog, cancelPending]);
 
   const totalItems = cartCount(cart);
   const estimatedSubtotal = cartSubtotal(cart);
@@ -115,7 +130,7 @@ export default function ShopPage({ packageId }: { packageId?: string }) {
     if (!trimmedName) return setCheckoutError('Vui lòng nhập họ tên người nhận.');
     if (!trimmedPhone) return setCheckoutError('Vui lòng nhập số điện thoại liên hệ.');
     const digitCount = trimmedPhone.replace(/\D/g, '').length;
-    if (!/^[0-9+()\-\s]{8,20}$/.test(trimmedPhone) || digitCount < 9 || digitCount > 15) {
+    if (!/^[0-9+()\-\s]{9,20}$/.test(trimmedPhone) || digitCount < 9 || digitCount > 15) {
       return setCheckoutError('Số điện thoại người nhận không hợp lệ (cần 9–15 chữ số).');
     }
     if (!trimmedAddress) return setCheckoutError('Vui lòng nhập địa chỉ trại lắp đặt.');

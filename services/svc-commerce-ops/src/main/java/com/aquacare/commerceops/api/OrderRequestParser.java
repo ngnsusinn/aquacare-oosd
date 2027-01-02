@@ -40,7 +40,7 @@ public class OrderRequestParser {
   private static final int MAX_SHIPPING_ADDRESS = 500;
   private static final int MAX_NOTES = 1000;
   private static final int MAX_CANCEL_REASON = 500;
-  private static final Pattern PHONE_CHAR_PATTERN = Pattern.compile("^[0-9+()\\-\\s]{8,20}$");
+  private static final Pattern PHONE_CHAR_PATTERN = Pattern.compile("^[0-9+()\\-\\s]{9,20}$");
 
   private final ObjectMapper objectMapper;
 
@@ -125,18 +125,18 @@ public class OrderRequestParser {
       UUID packageId = parseUuid(pkgNode.asText(), "items[" + i + "].packageId");
 
       JsonNode qtyNode = itemNode.get("quantity");
-      if (qtyNode == null || !qtyNode.isIntegralNumber()) {
+      if (qtyNode == null || !qtyNode.isIntegralNumber() || !qtyNode.canConvertToInt()) {
         throw new CommerceValidationException(
             "Trường 'quantity' tại items[" + i + "] phải là số nguyên dương.");
       }
-      long qtyLong = qtyNode.longValue();
-      if (qtyLong < 1 || qtyLong > MAX_QUANTITY) {
+      int qty = qtyNode.intValue();
+      if (qty < 1 || qty > MAX_QUANTITY) {
         throw new CommerceValidationException(
             "Trường 'quantity' tại items[" + i + "] phải nằm trong khoảng 1 đến "
                 + MAX_QUANTITY
                 + ".");
       }
-      result.add(new LineRequest(packageId, (int) qtyLong));
+      result.add(new LineRequest(packageId, qty));
     }
     return result;
   }
