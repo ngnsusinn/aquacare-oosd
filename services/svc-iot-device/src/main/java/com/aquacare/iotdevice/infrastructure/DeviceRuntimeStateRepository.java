@@ -27,9 +27,9 @@ public class DeviceRuntimeStateRepository {
   private static final String COLUMNS =
       "device_mac, logical_pond_id, active_adc_mask, desired_adc_mask, mask_sync_status, "
           + "mask_updated_at, ph_mask_updated_at, tds_mask_updated_at, temp_mask_updated_at, "
-          + "level_mask_updated_at, relay_bitmap, current_fw_version, last_uptime_sec, "
-          + "last_rssi, is_online, last_heartbeat_at, offline_notified_at, status_changed_at, "
-          + "binding_updated_at, created_at, updated_at";
+          + "level_mask_updated_at, relay_bitmap, current_fw_version, stm32_fw_version, "
+          + "last_uptime_sec, last_rssi, is_online, last_heartbeat_at, offline_notified_at, "
+          + "status_changed_at, binding_updated_at, created_at, updated_at";
 
   private static final RowMapper<DeviceRuntimeState> ROW_MAPPER =
       DeviceRuntimeStateRepository::mapRow;
@@ -167,6 +167,7 @@ public class DeviceRuntimeStateRepository {
   public DeviceRuntimeState updateHeartbeat(
       String compactMac,
       String fwVersion,
+      String stm32FwVersion,
       long uptimeSec,
       Integer rssi,
       Integer relayBitmap,
@@ -177,6 +178,7 @@ public class DeviceRuntimeStateRepository {
         jdbc.query(
             "UPDATE iot_device_schema.device_runtime_states "
                 + "SET current_fw_version = ?, "
+                + "    stm32_fw_version = COALESCE(?, stm32_fw_version), "
                 + "    last_uptime_sec = ?, "
                 + "    last_rssi = ?, "
                 + "    relay_bitmap = COALESCE(?, relay_bitmap), "
@@ -194,6 +196,7 @@ public class DeviceRuntimeStateRepository {
                 + COLUMNS,
             ROW_MAPPER,
             new SqlParameterValue(Types.VARCHAR, fwVersion),
+            new SqlParameterValue(Types.VARCHAR, stm32FwVersion),
             uptimeSec,
             new SqlParameterValue(Types.INTEGER, rssi),
             new SqlParameterValue(Types.SMALLINT, relayBitmap),
@@ -202,6 +205,27 @@ public class DeviceRuntimeStateRepository {
             new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(receivedAt)),
             new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(statusChangedAt)),
             new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(receivedAt)),
+            compactMac);
+    if (rows.isEmpty()) {
+      throw new IllegalStateException("Không tìm thấy trạng thái thiết bị cho MAC " + compactMac);
+    }
+    return rows.getFirst();
+  }
+
+  public DeviceRuntimeState updateFirmwareVersions(
+      String compactMac, String esp32FwVersion, String stm32FwVersion, Instant updatedAt) {
+    List<DeviceRuntimeState> rows =
+        jdbc.query(
+            "UPDATE iot_device_schema.device_runtime_states "
+                + "SET current_fw_version = COALESCE(?, current_fw_version), "
+                + "    stm32_fw_version = COALESCE(?, stm32_fw_version), "
+                + "    updated_at = ? "
+                + "WHERE device_mac = ? RETURNING "
+                + COLUMNS,
+            ROW_MAPPER,
+            new SqlParameterValue(Types.VARCHAR, esp32FwVersion),
+            new SqlParameterValue(Types.VARCHAR, stm32FwVersion),
+            new SqlParameterValue(Types.TIMESTAMP_WITH_TIMEZONE, toUtc(updatedAt)),
             compactMac);
     if (rows.isEmpty()) {
       throw new IllegalStateException("Không tìm thấy trạng thái thiết bị cho MAC " + compactMac);
@@ -324,6 +348,7 @@ public class DeviceRuntimeStateRepository {
         toInstant(rs.getObject("level_mask_updated_at", OffsetDateTime.class)),
         rs.getInt("relay_bitmap"),
         rs.getString("current_fw_version"),
+        rs.getString("stm32_fw_version"),
         uptime,
         rssi,
         rs.getBoolean("is_online"),

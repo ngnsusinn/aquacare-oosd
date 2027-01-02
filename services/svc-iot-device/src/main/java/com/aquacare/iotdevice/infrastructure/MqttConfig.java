@@ -19,6 +19,7 @@ public class MqttConfig {
   static final String HEARTBEAT_TOPIC = "aquacare/nodes/+/heartbeat";
   static final String OFFLINE_SYNC_TOPIC = "aquacare/nodes/+/offline-sync";
   static final String ACK_TOPIC = "aquacare/nodes/+/ack";
+  static final String OTA_PROGRESS_TOPIC = "aquacare/nodes/+/ota-progress";
 
   @Bean
   MqttPahoClientFactory mqttClientFactory(IotProperties properties) {
@@ -70,7 +71,8 @@ public class MqttConfig {
       MqttTelemetryListener telemetryListener,
       MqttHeartbeatListener heartbeatListener,
       MqttOfflineSyncListener offlineSyncListener,
-      MqttAckListener ackListener) {
+      MqttAckListener ackListener,
+      MqttOtaProgressListener otaProgressListener) {
     MqttPahoMessageDrivenChannelAdapter adapter =
         new MqttPahoMessageDrivenChannelAdapter(
             properties.mqtt().clientId(),
@@ -78,9 +80,10 @@ public class MqttConfig {
             TELEMETRY_TOPIC,
             HEARTBEAT_TOPIC,
             OFFLINE_SYNC_TOPIC,
-            ACK_TOPIC);
-    // Telemetry QoS 1, Heartbeat QoS 0, Offline-sync QoS 1, ACK QoS 1 (contracts/asyncapi.yaml).
-    adapter.setQos(1, 0, 1, 1);
+            ACK_TOPIC,
+            OTA_PROGRESS_TOPIC);
+    // Telemetry QoS 1, Heartbeat QoS 0, Offline-sync QoS 1, ACK QoS 1, OTA progress QoS 1.
+    adapter.setQos(1, 0, 1, 1, 1);
     DefaultPahoMessageConverter converter = new DefaultPahoMessageConverter();
     converter.setPayloadAsBytes(true);
     adapter.setConverter(converter);
@@ -95,6 +98,8 @@ public class MqttConfig {
                 offlineSyncListener.onMessage(headers, payload);
               } else if (topic != null && topic.endsWith("/ack")) {
                 ackListener.onMessage(headers, payload);
+              } else if (topic != null && topic.endsWith("/ota-progress")) {
+                otaProgressListener.onMessage(headers, payload);
               } else {
                 telemetryListener.onMessage(headers, payload);
               }

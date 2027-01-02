@@ -25,7 +25,9 @@ FROM eclipse-temurin:21-jre-alpine AS runtime
 
 RUN apk add --no-cache curl \
   && addgroup -S -g 10001 aquacare \
-  && adduser -S -u 10001 -G aquacare aquacare
+  && adduser -S -u 10001 -G aquacare aquacare \
+  && mkdir -p /data/firmware \
+  && chown -R 10001:10001 /data/firmware
 
 WORKDIR /app
 

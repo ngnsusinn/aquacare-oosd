@@ -15,7 +15,7 @@ import org.springframework.util.Assert;
  */
 @ConfigurationProperties("aquacare")
 public record IotProperties(
-    Mqtt mqtt, Ws ws, Heartbeat heartbeat, Threshold threshold, Command command) {
+    Mqtt mqtt, Ws ws, Heartbeat heartbeat, Threshold threshold, Command command, Ota ota) {
 
   @ConstructorBinding
   public IotProperties {
@@ -41,14 +41,22 @@ public record IotProperties(
               Command.DEFAULT_MQTT_PUBLISH_TIMEOUT_MS,
               true);
     }
+    if (ota == null) {
+      ota = Ota.defaults();
+    }
   }
 
   public IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat) {
-    this(mqtt, ws, heartbeat, null, null);
+    this(mqtt, ws, heartbeat, null, null, null);
   }
 
   public IotProperties(Mqtt mqtt, Ws ws, Heartbeat heartbeat, Threshold threshold) {
-    this(mqtt, ws, heartbeat, threshold, null);
+    this(mqtt, ws, heartbeat, threshold, null, null);
+  }
+
+  public IotProperties(
+      Mqtt mqtt, Ws ws, Heartbeat heartbeat, Threshold threshold, Command command) {
+    this(mqtt, ws, heartbeat, threshold, command, null);
   }
 
   public record Mqtt(String url, String username, String password, String clientId) {
@@ -180,6 +188,91 @@ public record IotProperties(
 
     public Duration ackTimeout() {
       return Duration.ofMillis(ackTimeoutMs);
+    }
+  }
+
+  public record Ota(
+      @DefaultValue("") String signingPublicKey,
+      @DefaultValue("") String signingPublicKeyLocation,
+      @DefaultValue("/data/firmware") String storageDir,
+      @DefaultValue("10485760") long maxUploadBytes,
+      @DefaultValue("") String downloadTokenSecret,
+      @DefaultValue("900") long downloadTokenTtlSeconds,
+      @DefaultValue("https://localhost:8443") String downloadPublicBaseUrl,
+      @DefaultValue("false") boolean allowInsecureDownloadUrl,
+      @DefaultValue("600") long jobTimeoutSeconds,
+      @DefaultValue("5000") long timeoutCheckIntervalMs,
+      @DefaultValue("true") boolean timeoutDetectorEnabled,
+      @DefaultValue("") String mockFeedingActiveMacs) {
+
+    public static final String DEFAULT_STORAGE_DIR = "/data/firmware";
+    public static final long DEFAULT_MAX_UPLOAD_BYTES = 10L * 1024L * 1024L;
+    public static final long DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS = 900L;
+    public static final String DEFAULT_DOWNLOAD_PUBLIC_BASE_URL = "https://localhost:8443";
+    public static final long DEFAULT_JOB_TIMEOUT_SECONDS = 600L;
+    public static final long DEFAULT_TIMEOUT_CHECK_INTERVAL_MS = 5_000L;
+    public static final long MIN_SIGNATURE_TRAILER_BYTES = 512L;
+
+    @ConstructorBinding
+    public Ota {
+      signingPublicKey = signingPublicKey == null ? "" : signingPublicKey.trim();
+      signingPublicKeyLocation =
+          signingPublicKeyLocation == null ? "" : signingPublicKeyLocation.trim();
+      storageDir = storageDir == null || storageDir.isBlank()
+          ? DEFAULT_STORAGE_DIR : storageDir.trim();
+      downloadTokenSecret = downloadTokenSecret == null ? "" : downloadTokenSecret.trim();
+      downloadPublicBaseUrl =
+          downloadPublicBaseUrl == null || downloadPublicBaseUrl.isBlank()
+              ? DEFAULT_DOWNLOAD_PUBLIC_BASE_URL
+              : stripTrailingSlash(downloadPublicBaseUrl.trim());
+      mockFeedingActiveMacs = mockFeedingActiveMacs == null ? "" : mockFeedingActiveMacs.trim();
+
+      Assert.isTrue(
+          maxUploadBytes > MIN_SIGNATURE_TRAILER_BYTES,
+          "aquacare.ota.max-upload-bytes must be > 512");
+      Assert.isTrue(
+          downloadTokenTtlSeconds > 0L,
+          "aquacare.ota.download-token-ttl-seconds must be > 0");
+      Assert.isTrue(
+          jobTimeoutSeconds > 0L,
+          "aquacare.ota.job-timeout-seconds must be > 0");
+      Assert.isTrue(
+          timeoutCheckIntervalMs > 0L,
+          "aquacare.ota.timeout-check-interval-ms must be > 0");
+      boolean httpsUrl = downloadPublicBaseUrl.startsWith("https://");
+      boolean httpUrl = downloadPublicBaseUrl.startsWith("http://");
+      Assert.isTrue(
+          httpsUrl || (allowInsecureDownloadUrl && httpUrl),
+          "OTA_DOWNLOAD_PUBLIC_BASE_URL must use https:// (set"
+              + " OTA_ALLOW_INSECURE_DOWNLOAD_URL=true only for local testing)");
+    }
+
+    public static Ota defaults() {
+      return new Ota(
+          "",
+          "",
+          DEFAULT_STORAGE_DIR,
+          DEFAULT_MAX_UPLOAD_BYTES,
+          "",
+          DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS,
+          DEFAULT_DOWNLOAD_PUBLIC_BASE_URL,
+          false,
+          DEFAULT_JOB_TIMEOUT_SECONDS,
+          DEFAULT_TIMEOUT_CHECK_INTERVAL_MS,
+          true,
+          "");
+    }
+
+    public Duration downloadTokenTtl() {
+      return Duration.ofSeconds(downloadTokenTtlSeconds);
+    }
+
+    public Duration jobTimeout() {
+      return Duration.ofSeconds(jobTimeoutSeconds);
+    }
+
+    private static String stripTrailingSlash(String url) {
+      return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
   }
 }

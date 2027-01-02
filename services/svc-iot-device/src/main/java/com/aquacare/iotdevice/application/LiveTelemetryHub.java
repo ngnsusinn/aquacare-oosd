@@ -95,6 +95,10 @@ public class LiveTelemetryHub {
     publish(pondId, commandResultPayload(event));
   }
 
+  public void publishOtaProgress(UUID pondId, OtaProgressEvent event) {
+    publish(pondId, otaProgressPayload(event));
+  }
+
   public void sendDeviceStatus(
       UUID pondId, WebSocketSession socket, DeviceStatusSnapshot snapshot) {
     Map<WebSocketSession, ClientSender> sockets = sessionsByPond.get(pondId);
@@ -141,6 +145,7 @@ public class LiveTelemetryHub {
     payload.put("online", snapshot.online());
     payload.put("lastHeartbeatAt", snapshot.lastHeartbeatAt());
     payload.put("fwVersion", snapshot.fwVersion());
+    payload.put("stm32FwVersion", snapshot.stm32FwVersion());
     payload.put("rssi", snapshot.rssi());
     payload.put("uptimeSec", snapshot.uptimeSec());
     payload.put("statusChangedAt", snapshot.statusChangedAt());
@@ -170,6 +175,25 @@ public class LiveTelemetryHub {
     payload.put("desiredAdcMask", event.desiredAdcMask());
     payload.put("maskSyncStatus", event.maskSyncStatus().name());
     payload.put("detail", event.detail());
+    payload.put("updatedAt", event.updatedAt());
+    return payload;
+  }
+
+  public static Map<String, Object> otaProgressPayload(OtaProgressEvent event) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("type", "ota_progress");
+    payload.put("jobId", event.jobId());
+    payload.put("pondId", event.pondId());
+    payload.put("deviceMac", event.deviceMac());
+    payload.put("releaseId", event.releaseId());
+    payload.put("targetMcu", event.targetMcu().name());
+    payload.put("versionTag", event.versionTag());
+    payload.put("status", event.status().name());
+    payload.put("progressPercent", event.progressPercent());
+    payload.put("errorCode", event.errorCode());
+    payload.put("detail", event.detail());
+    payload.put("esp32FwVersion", event.esp32FwVersion());
+    payload.put("stm32FwVersion", event.stm32FwVersion());
     payload.put("updatedAt", event.updatedAt());
     return payload;
   }

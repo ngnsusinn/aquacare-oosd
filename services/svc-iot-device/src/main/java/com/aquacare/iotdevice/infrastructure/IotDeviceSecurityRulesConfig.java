@@ -26,11 +26,22 @@ public class IotDeviceSecurityRulesConfig {
             .access(pondOwnershipAuthorizationManager)
             .requestMatchers(HttpMethod.POST, "/api/v1/ponds/{pondId}/relays/**")
             .access(pondOwnershipAuthorizationManager)
+            .requestMatchers(
+                HttpMethod.GET, "/api/v1/devices/firmware-downloads/*")
+            .permitAll()
+            .requestMatchers(
+                HttpMethod.HEAD, "/api/v1/devices/firmware-downloads/*")
+            .permitAll()
             .requestMatchers(HttpMethod.POST, "/api/v1/devices/firmware-releases")
             .hasRole("ADMIN")
             .requestMatchers(HttpMethod.GET, "/api/v1/devices/firmware-releases")
             .hasAnyRole("CUSTOMER", "ADMIN")
-            .requestMatchers("/api/v1/devices/*/ota-jobs", "/api/v1/devices/*/ota-jobs/**")
+            .requestMatchers(HttpMethod.POST, "/api/v1/devices/*/ota-jobs")
+            .hasRole("CUSTOMER")
+            .requestMatchers(
+                HttpMethod.GET,
+                "/api/v1/devices/*/ota-jobs/*",
+                "/api/v1/devices/*/firmware")
             .hasAnyRole("CUSTOMER", "ADMIN")
             .requestMatchers("/api/v1/ponds/{pondId}/**")
             .access(pondOwnershipAuthorizationManager)

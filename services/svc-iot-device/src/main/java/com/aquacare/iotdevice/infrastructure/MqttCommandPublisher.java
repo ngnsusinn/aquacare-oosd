@@ -1,10 +1,13 @@
 package com.aquacare.iotdevice.infrastructure;
 
 import com.aquacare.iotdevice.domain.RelayCode;
+import com.aquacare.iotdevice.domain.TargetMcu;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -48,6 +51,29 @@ public class MqttCommandPublisher {
     payload.put("cmd", "SET_MASK");
     payload.put("commandId", commandId);
     payload.put("adcMask", adcMask);
+    publish(compactMac, payload);
+  }
+
+  public void publishOtaCommand(
+      String compactMac,
+      String commandId,
+      UUID jobId,
+      String url,
+      String sha256,
+      TargetMcu targetMcu,
+      String versionTag,
+      long sizeBytes,
+      Instant expiresAt) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("cmd", "OTA");
+    payload.put("commandId", commandId);
+    payload.put("jobId", jobId.toString());
+    payload.put("url", url);
+    payload.put("sha256", sha256);
+    payload.put("targetMcu", targetMcu.name());
+    payload.put("versionTag", versionTag);
+    payload.put("sizeBytes", sizeBytes);
+    payload.put("expiresAt", expiresAt.toString());
     publish(compactMac, payload);
   }
 

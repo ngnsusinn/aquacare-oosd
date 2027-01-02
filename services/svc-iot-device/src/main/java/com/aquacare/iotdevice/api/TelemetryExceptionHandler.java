@@ -3,6 +3,7 @@ package com.aquacare.iotdevice.api;
 import com.aquacare.common.web.CorrelationIdContext;
 import com.aquacare.common.web.CorrelationIdFilter;
 import com.aquacare.iotdevice.application.DeviceCommandException;
+import com.aquacare.iotdevice.application.OtaException;
 import com.aquacare.iotdevice.application.TelemetryValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -12,12 +13,15 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.ServletRequestBindingException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -39,6 +43,41 @@ public class TelemetryExceptionHandler {
   public ResponseEntity<ErrorResponse> handleDeviceCommand(
       DeviceCommandException ex, HttpServletRequest request) {
     return buildError(ex.getStatus(), ex.getErrorCode(), ex.getMessage(), request);
+  }
+
+  @ExceptionHandler(OtaException.class)
+  public ResponseEntity<ErrorResponse> handleOta(OtaException ex, HttpServletRequest request) {
+    return buildError(ex.getStatus(), ex.getErrorCode(), ex.getMessage(), request);
+  }
+
+  @ExceptionHandler(MaxUploadSizeExceededException.class)
+  public ResponseEntity<ErrorResponse> handleMaxUploadSize(
+      MaxUploadSizeExceededException ex, HttpServletRequest request) {
+    return buildError(
+        HttpStatus.PAYLOAD_TOO_LARGE,
+        "FIRMWARE_TOO_LARGE",
+        "Tệp firmware vượt quá giới hạn dung lượng cho phép.",
+        request);
+  }
+
+  @ExceptionHandler(MultipartException.class)
+  public ResponseEntity<ErrorResponse> handleMultipart(
+      MultipartException ex, HttpServletRequest request) {
+    return buildError(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        "VALIDATION_ERROR",
+        "Dữ liệu tải lên multipart không hợp lệ.",
+        request);
+  }
+
+  @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+  public ResponseEntity<ErrorResponse> handleMediaTypeNotSupported(
+      HttpMediaTypeNotSupportedException ex, HttpServletRequest request) {
+    return buildError(
+        HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Loại nội dung (Content-Type) không được hỗ trợ.",
+        request);
   }
 
   @ExceptionHandler(HttpMessageNotReadableException.class)
