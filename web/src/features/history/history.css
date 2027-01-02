@@ -61,7 +61,7 @@
 .hx-svg{display:block;width:100%;height:248px;cursor:crosshair}
 .hx-axis-text{fill:var(--navy);font-size:11px;font-variant-numeric:tabular-nums}
 .hx-rail-label{font-weight:700}
-.hx-fault-only-msg{position:absolute;top:18px;left:54px;right:18px;height:162px;
+.hx-fault-only-msg{position:absolute;top:18px;left:62px;right:18px;height:162px;
   display:grid;place-content:center;padding:8px 12px;text-align:center;
   font-size:13px;font-weight:600;line-height:1.45;pointer-events:none;z-index:1}
 

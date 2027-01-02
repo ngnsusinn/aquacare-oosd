@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { SensorChannelConfig } from '../../api/generated';
 import type { Channel } from '../pond/telemetry';
 import {
@@ -8,6 +8,8 @@ import {
   clampZoomWindow,
   computeYDomain,
   findNearestPoint,
+  resolveBucketMs,
+  resolveMaxGapMs,
   sliceVisiblePoints,
 } from './chartMath';
 import {
@@ -42,7 +44,7 @@ const PLOT_HEIGHT = PLOT_BOTTOM - PLOT_TOP;
 const FAULT_TOP = 180;
 const FAULT_BOTTOM = 212;
 const FAULT_Y = 196;
-const PLOT_LEFT = 54;
+const PLOT_LEFT = 62;
 const PLOT_RIGHT_PAD = 18;
 const MAX_FAULT_ROWS = 100;
 
@@ -80,6 +82,7 @@ export default function TelemetryChart({
   const uid = useId().replace(/:/g, '');
   const patternId = `hx-hatch-${uid}`;
   const clipId = `hx-clip-${uid}`;
+  const markerClipId = `hx-mclip-${uid}`;
   const plotRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(560);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
@@ -90,7 +93,7 @@ export default function TelemetryChart({
   useEffect(() => {
     const node = plotRef.current;
     if (!node) return;
-    const update = () => setWidth(Math.max(260, Math.round(node.getBoundingClientRect().width)));
+    const update = () => setWidth(Math.max(260, Math.round(node.clientWidth || node.getBoundingClientRect().width)));
     update();
     const observer = new ResizeObserver(update);
     observer.observe(node);
@@ -102,9 +105,17 @@ export default function TelemetryChart({
     setPinnedIndex(null);
   }, [points, viewFrom, viewTo]);
 
+  const bucketMs = useMemo(
+    () => resolveBucketMs(fullFrom, fullTo, points),
+    [fullFrom, fullTo, points],
+  );
+  const maxGapMs = useMemo(
+    () => resolveMaxGapMs(points, bucketMs),
+    [points, bucketMs],
+  );
   const visiblePoints = useMemo(
-    () => sliceVisiblePoints(points, viewFrom, viewTo),
-    [points, viewFrom, viewTo],
+    () => sliceVisiblePoints(points, viewFrom, viewTo, { fullFrom, bucketMs }),
+    [points, viewFrom, viewTo, fullFrom, bucketMs],
   );
   const summary = useMemo(() => summarizePoints(visiblePoints), [visiblePoints]);
   const domain = useMemo(
@@ -112,12 +123,12 @@ export default function TelemetryChart({
     [visiblePoints, channel, sensor?.threshold],
   );
   const { runs, isolatedSet } = useMemo(() => {
-    const result = buildLineRuns(visiblePoints);
+    const result = buildLineRuns(visiblePoints, maxGapMs);
     return { runs: result.runs, isolatedSet: new Set(result.isolatedPoints) };
-  }, [visiblePoints]);
+  }, [visiblePoints, maxGapMs]);
   const offlineBands = useMemo(
-    () => buildOfflineBands(visiblePoints),
-    [visiblePoints],
+    () => buildOfflineBands(visiblePoints, maxGapMs),
+    [visiblePoints, maxGapMs],
   );
   const viewSpan = Math.max(1, viewTo - viewFrom);
   const plotRight = Math.max(PLOT_LEFT + 60, width - PLOT_RIGHT_PAD);
@@ -128,15 +139,20 @@ export default function TelemetryChart({
     [viewFrom, viewTo, maxTimeTicks],
   );
 
-  const toX = (time: number) => PLOT_LEFT + ((time - viewFrom) / viewSpan) * plotWidth;
+  // Bucket biên đầu (recordedAt < viewFrom) được đặt đúng ở mép trái PLOT_LEFT khi vẽ.
+  const toX = (time: number) => {
+    const clamped = Math.max(viewFrom, Math.min(viewTo, time));
+    return PLOT_LEFT + ((clamped - viewFrom) / viewSpan) * plotWidth;
+  };
   const toY = (value: number) => {
     if (!domain) return PLOT_BOTTOM;
     return PLOT_BOTTOM - ((value - domain.min) / (domain.max - domain.min)) * PLOT_HEIGHT;
   };
   const clientToLocalX = (clientX: number) => {
-    const rect = plotRef.current?.getBoundingClientRect();
-    if (!rect) return PLOT_LEFT;
-    return Math.max(PLOT_LEFT, Math.min(plotRight, clientX - rect.left));
+    const node = plotRef.current;
+    if (!node) return PLOT_LEFT;
+    const rect = node.getBoundingClientRect();
+    return Math.max(PLOT_LEFT, Math.min(plotRight, clientX - rect.left - node.clientLeft));
   };
   const localXToTime = (x: number) => viewFrom + ((x - PLOT_LEFT) / plotWidth) * viewSpan;
 
@@ -169,7 +185,7 @@ export default function TelemetryChart({
       dragRef.current = { startX: dragRef.current.startX, currentX: x, moved };
       if (moved) setDrag({ startX: dragRef.current.startX, currentX: x });
     }
-    const index = findNearestPoint(visiblePoints, localXToTime(x));
+    const index = findNearestPoint(visiblePoints, localXToTime(x), viewFrom);
     setHoverIndex(index >= 0 ? index : null);
   }
 
@@ -191,27 +207,60 @@ export default function TelemetryChart({
       setPinnedIndex(null);
       onZoom(from, to);
     } else {
-      const index = findNearestPoint(visiblePoints, localXToTime(active.currentX));
+      const index = findNearestPoint(visiblePoints, localXToTime(active.currentX), viewFrom);
       setPinnedIndex(prev => (prev === index ? null : index >= 0 ? index : null));
     }
   }
 
-  function onWheel(event: WheelEvent<SVGSVGElement>) {
-    if (!event.ctrlKey && !event.metaKey) return;
-    if (status !== 'ready' || !visiblePoints.length) return;
-    event.preventDefault();
-    const anchorTime = localXToTime(clientToLocalX(event.clientX));
-    const ratio = (anchorTime - viewFrom) / viewSpan;
-    const factor = event.deltaY < 0 ? 0.7 : 1.4;
-    const nextSpan = viewSpan * factor;
-    const [from, to] = clampZoomWindow(
-      anchorTime - ratio * nextSpan,
-      anchorTime + (1 - ratio) * nextSpan,
+  const wheelStateRef = useRef({
+    enabled: false,
+    viewFrom,
+    viewTo,
+    fullFrom,
+    fullTo,
+    plotRight,
+    onZoom,
+  });
+  useEffect(() => {
+    wheelStateRef.current = {
+      enabled: status === 'ready' && visiblePoints.length > 0,
+      viewFrom,
+      viewTo,
       fullFrom,
       fullTo,
-    );
-    onZoom(from, to);
-  }
+      plotRight,
+      onZoom,
+    };
+  }, [status, visiblePoints.length, viewFrom, viewTo, fullFrom, fullTo, plotRight, onZoom]);
+
+  // Đăng ký listener wheel không thụ động để Chromium thực sự tôn trọng preventDefault khi Ctrl/Cmd + cuộn.
+  useEffect(() => {
+    const node = plotRef.current;
+    if (!node) return;
+    const handleWheel = (event: globalThis.WheelEvent) => {
+      const state = wheelStateRef.current;
+      if (!event.ctrlKey && !event.metaKey) return;
+      if (!state.enabled) return;
+      event.preventDefault();
+      const rect = node.getBoundingClientRect();
+      const x = Math.max(PLOT_LEFT, Math.min(state.plotRight, event.clientX - rect.left - node.clientLeft));
+      const span = Math.max(1, state.viewTo - state.viewFrom);
+      const widthPx = Math.max(1, state.plotRight - PLOT_LEFT);
+      const anchorTime = state.viewFrom + ((x - PLOT_LEFT) / widthPx) * span;
+      const ratio = (anchorTime - state.viewFrom) / span;
+      const factor = event.deltaY < 0 ? 0.7 : 1.4;
+      const nextSpan = span * factor;
+      const [from, to] = clampZoomWindow(
+        anchorTime - ratio * nextSpan,
+        anchorTime + (1 - ratio) * nextSpan,
+        state.fullFrom,
+        state.fullTo,
+      );
+      state.onZoom(from, to);
+    };
+    node.addEventListener('wheel', handleWheel, { passive: false });
+    return () => node.removeEventListener('wheel', handleWheel);
+  }, []);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (status !== 'ready' || !visiblePoints.length) return;
@@ -366,7 +415,6 @@ export default function TelemetryChart({
             onPointerUp={e => finishPointer(e, false)}
             onPointerCancel={e => finishPointer(e, true)}
             onPointerLeave={() => { if (!dragRef.current) setHoverIndex(null); }}
-            onWheel={onWheel}
           >
             <defs>
               <pattern id={patternId} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -375,6 +423,9 @@ export default function TelemetryChart({
               </pattern>
               <clipPath id={clipId}>
                 <rect x={PLOT_LEFT} y={PLOT_TOP - 4} width={plotWidth} height={FAULT_BOTTOM - PLOT_TOP + 6}/>
+              </clipPath>
+              <clipPath id={markerClipId}>
+                <rect x={PLOT_LEFT - 10} y={PLOT_TOP - 8} width={plotWidth + 20} height={FAULT_BOTTOM - PLOT_TOP + 16}/>
               </clipPath>
             </defs>
 
@@ -414,7 +465,7 @@ export default function TelemetryChart({
                     strokeWidth="1"
                   />
                   <text
-                    x={PLOT_LEFT - 8}
+                    x={PLOT_LEFT - 12}
                     y={y + 4}
                     textAnchor="end"
                     className="hx-axis-text"
@@ -451,7 +502,7 @@ export default function TelemetryChart({
             )}
 
             <line x1={PLOT_LEFT} y1={FAULT_TOP} x2={plotRight} y2={FAULT_TOP} stroke="var(--navy)" strokeWidth="1" opacity="0.45"/>
-            <text x={PLOT_LEFT - 8} y={FAULT_Y + 4} textAnchor="end" className="hx-axis-text hx-rail-label">
+            <text x={PLOT_LEFT - 12} y={FAULT_Y + 4} textAnchor="end" className="hx-axis-text hx-rail-label">
               Lỗi
             </text>
             <line x1={PLOT_LEFT} y1={FAULT_BOTTOM} x2={plotRight} y2={FAULT_BOTTOM} stroke="var(--navy)" strokeWidth="1.2"/>
@@ -487,6 +538,22 @@ export default function TelemetryChart({
                 );
               })}
 
+              {drag && brushWidth >= 8 && (
+                <rect
+                  x={brushLeft}
+                  y={PLOT_TOP}
+                  width={brushWidth}
+                  height={FAULT_BOTTOM - PLOT_TOP}
+                  fill="rgba(11, 43, 92, 0.14)"
+                  stroke="var(--navy)"
+                  strokeWidth="1"
+                  strokeDasharray="4 3"
+                />
+              )}
+            </g>
+
+            {/* Nới biên ngang 10px cho điểm/tam giác/vòng chọn để bucket biên trái không bị cắt nửa. */}
+            <g clipPath={`url(#${markerClipId})`}>
               {domain && visiblePoints.map((point, index) => {
                 if (point.value === null) return null;
                 const x = toX(point.time);
@@ -560,19 +627,6 @@ export default function TelemetryChart({
                   )}
                 </g>
               )}
-
-              {drag && brushWidth >= 8 && (
-                <rect
-                  x={brushLeft}
-                  y={PLOT_TOP}
-                  width={brushWidth}
-                  height={FAULT_BOTTOM - PLOT_TOP}
-                  fill="rgba(11, 43, 92, 0.14)"
-                  stroke="var(--navy)"
-                  strokeWidth="1"
-                  strokeDasharray="4 3"
-                />
-              )}
             </g>
           </svg>
         )}
@@ -603,6 +657,9 @@ export default function TelemetryChart({
               {activePoint.value !== null && activePoint.faultCode !== null && (
                 <span className="hx-inspector-note">Bucket gộp có cả mẫu hợp lệ và mẫu lỗi</span>
               )}
+              {activePoint.time < viewFrom && (
+                <span className="hx-inspector-note">Bucket biên đầu (bắt đầu trước mốc lọc)</span>
+              )}
             </span>
           </>
         ) : status === 'ready' && visiblePoints.length > 0 ? (
@@ -631,6 +688,7 @@ export default function TelemetryChart({
                     ? `Gộp mẫu (TB ${formatValue(channel, fault.value)} ${meta.unit})`
                     : 'Không vẽ số'}
                   {fault.isOfflineSynced ? ' · Gửi bù offline' : ''}
+                  {fault.time < viewFrom ? ' · Bucket biên đầu' : ''}
                 </span>
               </li>
             ))}

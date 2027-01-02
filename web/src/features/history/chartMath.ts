@@ -5,6 +5,20 @@ import { CHANNEL_META, type HistoryPoint } from './model';
 export const UTC7_OFFSET_MS = 7 * 60 * 60_000;
 export const MIN_ZOOM_SPAN_MS = 10_000;
 
+const ONE_HOUR_MS = 60 * 60_000;
+const ONE_DAY_MS = 24 * ONE_HOUR_MS;
+const SEVEN_DAYS_MS = 7 * ONE_DAY_MS;
+const THIRTY_DAYS_MS = 30 * ONE_DAY_MS;
+const MAX_DOWNSAMPLED_POINTS = 360;
+const BUCKET_GAP_FACTOR = 1.5;
+const RAW_GAP_FACTOR = 2.5;
+const RAW_GAP_MIN_EXTRA_MS = 1_000;
+
+export type SliceOptions = {
+  fullFrom?: number;
+  bucketMs?: number | null;
+};
+
 export type YDomain = {
   min: number;
   max: number;
@@ -130,11 +144,85 @@ export function buildTimeTicks(fromMs: number, toMs: number, maxTicks = 5): numb
   return ticks.length ? ticks : [fromMs, toMs];
 }
 
+function bucketSecondsForMaxPoints(
+  fromMs: number,
+  toMs: number,
+  unitSeconds: number,
+  maxPoints = MAX_DOWNSAMPLED_POINTS,
+): number {
+  const spanSeconds = Math.ceil((toMs - fromMs) / 1000);
+  const needed = Math.ceil(spanSeconds / maxPoints);
+  let bucketSeconds = Math.max(unitSeconds, Math.ceil(needed / unitSeconds) * unitSeconds);
+  const fromSec = Math.floor(fromMs / 1000);
+  const toSec = Math.floor(toMs / 1000);
+  while (Math.floor(toSec / bucketSeconds) - Math.floor(fromSec / bucketSeconds) + 1 > maxPoints) {
+    bucketSeconds += unitSeconds;
+  }
+  return bucketSeconds;
+}
+
+function lowerMedianPositiveDelta(points: HistoryPoint[]): number | null {
+  const deltas: number[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const delta = points[i].time - points[i - 1].time;
+    if (delta > 0) deltas.push(delta);
+  }
+  if (!deltas.length) return null;
+  deltas.sort((a, b) => a - b);
+  return deltas[Math.floor((deltas.length - 1) / 2)];
+}
+
 /**
- * Chia chuỗi điểm hợp lệ thành các đoạn vẽ đường liên tục, ngắt đứt hoàn toàn tại điểm value=null.
+ * Suy ra độ rộng bucket (ms) khớp chính sách gộp mẫu của TelemetryHistoryService (OOP-38),
+ * trả null nếu chuỗi là mẫu thô.
+ */
+export function resolveBucketMs(
+  fullFrom: number,
+  fullTo: number,
+  points: HistoryPoint[],
+): number | null {
+  const span = fullTo - fullFrom;
+  if (!Number.isFinite(span) || span <= 0) return null;
+  if (span > THIRTY_DAYS_MS) return bucketSecondsForMaxPoints(fullFrom, fullTo, 3600) * 1000;
+  if (span > SEVEN_DAYS_MS) return 2 * ONE_HOUR_MS;
+  if (span > ONE_DAY_MS) return 30 * 60_000;
+
+  const expectedMs = span > ONE_HOUR_MS
+    ? 5 * 60_000
+    : Math.max(60_000, bucketSecondsForMaxPoints(fullFrom, fullTo, 60) * 1000);
+  const maxBuckets = Math.floor(Math.floor(fullTo / 1000) / (expectedMs / 1000))
+    - Math.floor(Math.floor(fullFrom / 1000) / (expectedMs / 1000)) + 1;
+  if (points.length > maxBuckets) return null;
+  if (points.some(point => point.time < fullFrom)) return expectedMs;
+  if (points.length < 2 || !points.every(point => point.time % expectedMs === 0)) return null;
+  return lowerMedianPositiveDelta(points) === expectedMs ? expectedMs : null;
+}
+
+/**
+ * Ngưỡng khoảng trống lớn nhất còn nối liền hai mẫu liên tiếp:
+ * - Chuỗi gộp mẫu: > 1.5x độ rộng bucket (chỉ cần thiếu 1 bucket là ngắt).
+ * - Chuỗi mẫu thô: > max(2.5x nhịp trung vị dưới, nhịp + 1s).
+ */
+export function resolveMaxGapMs(
+  points: HistoryPoint[],
+  bucketMs: number | null,
+): number | null {
+  if (bucketMs !== null && bucketMs > 0) return bucketMs * BUCKET_GAP_FACTOR;
+  if (points.length < 3) return null;
+  const median = lowerMedianPositiveDelta(points);
+  if (median === null) return null;
+  return Math.max(median * RAW_GAP_FACTOR, median + RAW_GAP_MIN_EXTRA_MS);
+}
+
+/**
+ * Chia chuỗi điểm hợp lệ thành các đoạn vẽ đường liên tục, ngắt đứt hoàn toàn tại điểm value=null
+ * hoặc khi khoảng trống giữa hai mẫu vượt quá ngưỡng mất mẫu (kênh tắt lấy mẫu / thiếu bucket).
  * Đoạn nối hai điểm gửi bù liên tiếp được đánh dấu offline=true để vẽ nét đứt riêng.
  */
-export function buildLineRuns(points: HistoryPoint[]): {
+export function buildLineRuns(
+  points: HistoryPoint[],
+  maxGapMs: number | null = null,
+): {
   runs: LineRun[];
   isolatedPoints: HistoryPoint[];
 } {
@@ -153,14 +241,21 @@ export function buildLineRuns(points: HistoryPoint[]): {
       continue;
     }
     if (prevValid) {
-      const offline = prevValid.isOfflineSynced && point.isOfflineSynced;
-      if (currentRun && currentRun.offline === offline) {
-        currentRun.points.push(point);
+      const hasGap = maxGapMs !== null && point.time - prevValid.time > maxGapMs;
+      if (hasGap) {
+        if (!prevConnected) isolatedPoints.push(prevValid);
+        currentRun = null;
+        prevConnected = false;
       } else {
-        currentRun = { offline, points: [prevValid, point] };
-        runs.push(currentRun);
+        const offline = prevValid.isOfflineSynced && point.isOfflineSynced;
+        if (currentRun && currentRun.offline === offline) {
+          currentRun.points.push(point);
+        } else {
+          currentRun = { offline, points: [prevValid, point] };
+          runs.push(currentRun);
+        }
+        prevConnected = true;
       }
-      prevConnected = true;
     } else {
       prevConnected = false;
     }
@@ -170,15 +265,23 @@ export function buildLineRuns(points: HistoryPoint[]): {
   return { runs, isolatedPoints };
 }
 
-/** Gom các cụm điểm isOfflineSynced liên tiếp thành dải nền gạch chéo (kể cả bucket lẻ). */
-export function buildOfflineBands(points: HistoryPoint[]): OfflineBand[] {
+/** Gom các cụm điểm isOfflineSynced liên tiếp (không vượt ngưỡng khoảng trống) thành dải nền gạch chéo. */
+export function buildOfflineBands(
+  points: HistoryPoint[],
+  maxGapMs: number | null = null,
+): OfflineBand[] {
   const bands: OfflineBand[] = [];
   let start: number | null = null;
   let end = 0;
 
   for (const point of points) {
     if (point.isOfflineSynced) {
-      if (start === null) start = point.time;
+      if (start === null) {
+        start = point.time;
+      } else if (maxGapMs !== null && point.time - end > maxGapMs) {
+        bands.push({ start, end, isolated: start === end });
+        start = point.time;
+      }
       end = point.time;
     } else if (start !== null) {
       bands.push({ start, end, isolated: start === end });
@@ -189,25 +292,46 @@ export function buildOfflineBands(points: HistoryPoint[]): OfflineBand[] {
   return bands;
 }
 
-/** Tìm điểm gần nhất theo thời gian bằng tìm kiếm nhị phân O(log n). */
-export function findNearestPoint(points: HistoryPoint[], targetTimeMs: number): number {
+/** Tìm điểm gần nhất theo thời gian hiển thị (có kẹp biên trái viewFrom cho bucket đầu) bằng tìm kiếm nhị phân O(log n). */
+export function findNearestPoint(
+  points: HistoryPoint[],
+  targetTimeMs: number,
+  clampFromMs = -Infinity,
+): number {
   const count = points.length;
   if (!count) return -1;
+  const timeOf = (index: number) => Math.max(clampFromMs, points[index].time);
   let low = 0;
   let high = count - 1;
   while (low < high) {
     const mid = (low + high) >> 1;
-    if (points[mid].time < targetTimeMs) low = mid + 1;
+    if (timeOf(mid) < targetTimeMs) low = mid + 1;
     else high = mid;
   }
   if (low === 0) return 0;
-  const prevDiff = Math.abs(points[low - 1].time - targetTimeMs);
-  const currDiff = Math.abs(points[low].time - targetTimeMs);
+  const prevDiff = Math.abs(timeOf(low - 1) - targetTimeMs);
+  const currDiff = Math.abs(timeOf(low) - targetTimeMs);
   return prevDiff <= currDiff ? low - 1 : low;
 }
 
-export function sliceVisiblePoints(points: HistoryPoint[], fromMs: number, toMs: number): HistoryPoint[] {
-  return points.filter(point => point.time >= fromMs && point.time <= toMs);
+/**
+ * Lọc các điểm nằm trong [fromMs, toMs], đồng thời giữ lại bucket biên đầu do API gộp mẫu
+ * (recordedAt < fromMs nhưng chứa mẫu thuộc [fromMs, toMs]).
+ */
+export function sliceVisiblePoints(
+  points: HistoryPoint[],
+  fromMs: number,
+  toMs: number,
+  options?: SliceOptions,
+): HistoryPoint[] {
+  const keepBeforeFullFrom = options?.fullFrom !== undefined && fromMs <= options.fullFrom;
+  const bucketMs = options?.bucketMs ?? 0;
+  return points.filter(point => {
+    if (point.time > toMs) return false;
+    if (point.time >= fromMs) return true;
+    if (keepBeforeFullFrom) return true;
+    return bucketMs > 0 && point.time + bucketMs > fromMs;
+  });
 }
 
 /** Kẹp cửa sổ thu phóng trong phạm vi đã tải [fullFrom, fullTo]. */
