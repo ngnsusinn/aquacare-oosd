@@ -5,9 +5,10 @@ Gửi telemetry và heartbeat lên Mosquitto đúng hợp đồng [`contracts/as
 | Topic | QoS | Payload |
 |---|---|---|
 | `aquacare/nodes/{mac}/telemetry` | 1 | `MqttTelemetry`: `seq` tăng dần, `recordedAt` (UTC), `readings` theo mặt nạ `PH`, `TDS`, `TEMP`, `LEVEL` |
-| `aquacare/nodes/{mac}/heartbeat` | 0 | `MqttHeartbeat`: `uptimeSec`, `fwVersion`, `rssi` |
-| `aquacare/nodes/{mac}/commands` | 1 | Nhận `RELAY`, `SET_MASK` |
+| `aquacare/nodes/{mac}/heartbeat` | 0 | `MqttHeartbeat`: `uptimeSec`, `fwVersion` (ESP32), `stm32FwVersion` (tùy chọn), `rssi` |
+| `aquacare/nodes/{mac}/commands` | 1 | Nhận `RELAY`, `SET_MASK`, `OTA` |
 | `aquacare/nodes/{mac}/ack` | 1 | `commandId`, `status` |
+| `aquacare/nodes/{mac}/ota-progress` | 1 | `MqttOtaProgress`: `jobId`, `commandId`, `status`, `progressPercent`, `errorCode`, `detail`, `esp32FwVersion`, `stm32FwVersion` |
 | `aquacare/nodes/{mac}/offline-sync` | 1 | `batchId`, `records` từ cũ đến mới |
 
 **Khi dùng trong báo cáo, ghi rõ “Dữ liệu giả lập AquaCare”.** Heartbeat có phiên bản firmware bắt đầu bằng `sim-`.
@@ -124,6 +125,16 @@ Bo chọn topic theo kết nối lúc đo. Mẫu đo khi có mạng đi qua `tel
 - `--max-records 4096` giới hạn số mẫu chờ gửi mỗi MAC (khoảng 5 giờ 41 phút với chu kỳ 5 giây). Khi đầy, bo cảnh báo và tạm ngừng lấy mẫu. Sau khi gửi được dữ liệu, bo tiếp tục đo ở chu kỳ kế tiếp. Không ghi đè mẫu chưa xác nhận, không cấp `seq` cho chu kỳ bị bỏ qua. Với `--count`, nếu bộ đệm vẫn đầy sau 10 giây chờ ngoài thời gian giả mất mạng, tiến trình thoát mã 2.
 - `--max-commands 4096` giới hạn số ID lệnh được lưu mỗi MAC, kể cả lệnh sai có ID hợp lệ. Khi đầy, ID cũ vẫn trả `DUPLICATE`, lệnh mới trả `REJECTED_LOCAL` kèm `detail`. Tăng giới hạn rồi chạy lại để nhận thêm lệnh. ID dài hơn 256 ký tự bị từ chối. Giảm giới hạn không xóa dữ liệu cũ.
 - Khi mất PUBACK, lần chạy sau ưu tiên gửi lại nguyên lô đang chờ với cùng `batchId`, kể cả khi đổi `--batch-size`. Không dùng `--seq-start` để quay lại số đã phát trong cùng bộ dữ liệu.
+
+### Mô phỏng cập nhật OTA (`OOP-57`)
+
+| Tham số | Ý nghĩa |
+|---|---|
+| `--fw-version <ver>` | Ghi đè phiên bản ESP32 ban đầu (mặc định `sim-0.2.0`) |
+| `--stm32-fw-version <ver>` | Ghi đè phiên bản STM32 ban đầu (mặc định `sim-stm32-0.1.0`) |
+| `--ota-mode <mode>` | `success` (tải thật + kiểm SHA-256 → `SUCCEEDED`), `resume` (tải 2 mảnh bằng `HTTP Range`), `hash-fail` (`FAILED`/`SHA256_MISMATCH`), `rollback` (`ROLLED_BACK`/`SELF_TEST_FAILED`), `drop` (gửi dở `DOWNLOADING` rồi ngắt mạng), `expired-url` (làm sai URL để thử `401`/`403`) |
+| `--ota-ca-cert <file>` | File CA PEM khi tải gói OTA qua HTTPS (mặc định dùng kho CA hệ thống) |
+| `--ota-step-delay <sec>` | Độ trễ giữa các bản tin `ota-progress` (mặc định `0.2`) |
 
 ## 5. Kiểm thử
 
