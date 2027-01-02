@@ -56,6 +56,19 @@ public final class DatabaseConstraintTranslator {
     if (normalized.contains("chk_ponds_device_mac_format")) {
       return Optional.of(InvalidMacException.invalidFormat());
     }
+    if (normalized.contains("uq_ponds_camera_code")) {
+      return Optional.of(CameraConflictException.cameraAlreadyBound());
+    }
+    if (normalized.contains("fk_ponds_camera_code")) {
+      return Optional.of(InvalidCameraCodeException.notRegistered());
+    }
+    if (normalized.contains("chk_ponds_camera_code_format")
+        || normalized.contains("chk_cameras_code_format")) {
+      return Optional.of(InvalidCameraCodeException.invalidFormat());
+    }
+    if (normalized.contains("cameras_pkey")) {
+      return Optional.of(CameraConflictException.cameraCodeAlreadyExists());
+    }
     return Optional.empty();
   }
 
@@ -66,16 +79,29 @@ public final class DatabaseConstraintTranslator {
       if (detail.contains("uq_ponds_device_mac") || detail.contains("device_mac")) {
         return Optional.of(MacConflictException.macAlreadyBound());
       }
+      if (detail.contains("cameras_pkey")) {
+        return Optional.of(CameraConflictException.cameraCodeAlreadyExists());
+      }
+      if (detail.contains("uq_ponds_camera_code") || detail.contains("camera_code")) {
+        return Optional.of(CameraConflictException.cameraAlreadyBound());
+      }
     }
     if (SQLSTATE_FOREIGN_KEY_VIOLATION.equals(sqlState)) {
       if (detail.contains("fk_ponds_device_mac")
           || detail.contains("provisioned_mac_projection")) {
         return Optional.of(InvalidMacException.notProvisioned());
       }
+      if (detail.contains("fk_ponds_camera_code") || detail.contains("cameras")) {
+        return Optional.of(InvalidCameraCodeException.notRegistered());
+      }
     }
     if (SQLSTATE_CHECK_VIOLATION.equals(sqlState)) {
       if (detail.contains("chk_ponds_device_mac_format")) {
         return Optional.of(InvalidMacException.invalidFormat());
+      }
+      if (detail.contains("chk_ponds_camera_code_format")
+          || detail.contains("chk_cameras_code_format")) {
+        return Optional.of(InvalidCameraCodeException.invalidFormat());
       }
       return Optional.of(new PondValidationException("Dữ liệu hồ sơ ao không hợp lệ."));
     }

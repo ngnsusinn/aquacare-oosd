@@ -1,6 +1,7 @@
 package com.aquacare.pondconfig.domain;
 
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -19,6 +20,14 @@ public interface PondRepository extends JpaRepository<Pond, UUID> {
   Optional<Pond> findByIdAndOwnerUserId(UUID id, UUID ownerUserId);
 
   boolean existsByDeviceMac(String deviceMac);
+
+  boolean existsByCameraCode(String cameraCode);
+
+  boolean existsByCameraCodeAndIdNot(String cameraCode, UUID id);
+
+  Optional<Pond> findByCameraCode(String cameraCode);
+
+  List<Pond> findByCameraCodeIn(Collection<String> cameraCodes);
 
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT p FROM Pond p WHERE p.id = :id")

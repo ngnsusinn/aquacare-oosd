@@ -8,7 +8,11 @@ apis/PondConfigApi.ts
 apis/index.ts
 index.ts
 models/Alert.ts
+models/Camera.ts
+models/CameraCreateRequest.ts
+models/CameraIssued.ts
 models/CameraSession.ts
+models/CameraStatus.ts
 models/FeedingProfile.ts
 models/FeedingProfileFeederTimersInner.ts
 models/FeedingProfileScheduleWindowsInner.ts

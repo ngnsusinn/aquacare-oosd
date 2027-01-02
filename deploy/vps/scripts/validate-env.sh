@@ -785,8 +785,13 @@ web_env = svc_env("web")
 if web_env.get("VITE_KONG_BASE_URL", "") != expected_api_url:
     emit("VITE_KONG_BASE_URL", f"Compose đang truyền VITE_KONG_BASE_URL='{web_env.get('VITE_KONG_BASE_URL', '')}' cho web (phải là '{expected_api_url}')")
 
-# 3. Kiểm tra chỉ mở đúng các cổng công khai 80, 443, 8883 (từ chối cả cổng ngẫu nhiên không ghi published)
-allowed_ports = {"80", "443", "8883"}
+if "media-gateway" in services:
+    media_env = svc_env("media-gateway")
+    if media_env.get("MTX_RTSPENCRYPTION", "").lower() != "strict":
+        emit("MEDIAMTX_RTSP_ENCRYPTION", f"Compose đang truyền MTX_RTSPENCRYPTION='{media_env.get('MTX_RTSPENCRYPTION', '')}' cho media-gateway trên VPS (bắt buộc 'strict')")
+
+# 3. Kiểm tra chỉ mở đúng các cổng công khai 80, 443, 8883, 8322 (từ chối cả cổng ngẫu nhiên không ghi published)
+allowed_ports = {"80", "443", "8883", "8322"}
 for svc_name, svc_def in services.items():
     for port in (svc_def or {}).get("ports") or []:
         pub = str(port.get("published", "") or "") if isinstance(port, dict) else str(port)
@@ -829,15 +834,24 @@ if [ "$SKIP_FILE_CHECKS" -eq 0 ]; then
   fi
 
   if [ "$CHECK_CERTS" -eq 1 ]; then
-    for cert_path in \
-      "${CERTS_DIR}/kong/fullchain.pem" \
-      "${CERTS_DIR}/kong/privkey.pem" \
-      "${CERTS_DIR}/mosquitto/ca.crt" \
-      "${CERTS_DIR}/mosquitto/server.crt" \
+    REQUIRED_CERT_PATHS=(
+      "${CERTS_DIR}/kong/fullchain.pem"
+      "${CERTS_DIR}/kong/privkey.pem"
+      "${CERTS_DIR}/mosquitto/ca.crt"
+      "${CERTS_DIR}/mosquitto/server.crt"
       "${CERTS_DIR}/mosquitto/server.key"
+    )
+    if [ -f "${COMPOSE_DIR}/docker-compose.vps.yml" ] \
+       && grep -Eq '^[[:space:]]+media-gateway:' "${COMPOSE_DIR}/docker-compose.vps.yml"; then
+      REQUIRED_CERT_PATHS+=(
+        "${CERTS_DIR}/mediamtx/server.crt"
+        "${CERTS_DIR}/mediamtx/server.key"
+      )
+    fi
+    for cert_path in "${REQUIRED_CERT_PATHS[@]}"
     do
       if [ ! -r "$cert_path" ]; then
-        add_error "VPS_CERTS_DIR" "thiếu hoặc không đọc được tệp chứng chỉ TLS: ${cert_path} (chạy issue-certs.sh trước)"
+        add_error "VPS_CERTS_DIR" "thiếu hoặc không đọc được tệp chứng chỉ TLS: ${cert_path} (chạy issue-certs.sh hoặc sync-certs.sh trước)"
       fi
     done
     if [ -e "${CERTS_DIR}/mosquitto/ca.key" ]; then

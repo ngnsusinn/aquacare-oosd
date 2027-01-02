@@ -6,27 +6,30 @@ Tài liệu triển khai môi trường production của AquaCare trên **VPS Ub
 
 ## 1. Kiến Trúc Mạng & Phân Tách Tên Miền
 
-Hệ thống chỉ mở ra Internet đúng **3 cổng dịch vụ** ngoài SSH:
+Hệ thống chỉ mở ra Internet đúng **4 cổng dịch vụ** ngoài SSH:
 
 | Cổng công khai | Thành phần tiếp nhận | Tên miền | Mục đích |
 |---|---|---|---|
 | `80/tcp` | `aquacare-acme-http` (`nginx:1.27-alpine`) | `app.<domain>`, `api.<domain>`, `mqtt.<domain>` | Phục vụ `/.well-known/acme-challenge/` gia hạn Let's Encrypt (HTTP-01) và chuyển hướng `301` HTTP → HTTPS cho Web/API |
 | `443/tcp` | `aquacare-api-gateway` (`kong:3.8`, chấm dứt TLS trực tiếp) | `app.<domain>` (Web SPA) và `api.<domain>` (REST + WSS) | Dùng chứng chỉ SAN Let's Encrypt chung cho cả 2 tên miền; route `/` của `app.<domain>` đi vào container `web` nội bộ; route `/api/v1/*` và `/ws/v1/*` chỉ nhận host `api.<domain>` |
 | `8883/tcp` | `aquacare-mqtt-broker` (`eclipse-mosquitto:2.0`) | `mqtt.<domain>` | MQTT over TLS 1.2+ cho bo mạch ESP32 và `tools/node-simulator` dùng chứng chỉ Let's Encrypt |
+| `8322/tcp` | `aquacare-media-gateway` (`bluenviron/mediamtx:1.12.2-ffmpeg`) | `api.<domain>` | RTSPS (RTSP over TLS bắt buộc, `MTX_RTSPENCRYPTION=strict`) tiếp nhận luồng camera mã hóa từ trại nuôi lên VPS (`rtsps://api.<domain>:8322/cameras/<cameraCode>`), xác thực publish nội bộ qua `svc-pond-config` |
 
-Mọi cổng nội bộ (`1883` Mosquitto plain, `5432` PostgreSQL, `5672`/`15672` RabbitMQ, `8081`–`8087` 7 microservices, `80` của `web`) **chỉ tồn tại trong mạng bridge `aquacare-net`**, không publish ra host.
+Mọi cổng nội bộ (`1883` Mosquitto plain, `8554` MediaMTX plain RTSP, `5432` PostgreSQL, `5672`/`15672` RabbitMQ, `8081`–`8087` 7 microservices, `80` của `web`) **chỉ tồn tại trong mạng bridge `aquacare-net`**, không publish ra host.
 
 ```mermaid
 flowchart LR
     User["Trình duyệt 4G / Internet"] -->|"HTTPS 443 (app.domain)"| Kong
     User -->|"HTTPS/WSS 443 (api.domain)"| Kong
     Sim["Bo mạch / node-simulator"] -->|"MQTTS 8883 (mqtt.domain)"| MQTT
+    Cam["Camera trại nuôi / Relay"] -->|"RTSPS 8322 (api.domain)"| Media
     LE["Let's Encrypt CA"] -->|"HTTP-01 80"| ACME
 
-    subgraph VPS["VPS Ubuntu (UFW: SSH, 80, 443, 8883)"]
+    subgraph VPS["VPS Ubuntu (UFW: SSH, 80, 443, 8883, 8322)"]
         ACME["acme-http (:80)"]
         Kong["Kong 3.8 (:443 TLS)\nJWT RS256 + CORS + Rate Limit"]
         MQTT["Mosquitto 2 (:8883 TLS)\nACL theo MAC"]
+        Media["MediaMTX (:8322 RTSPS)\nStrict TLS + HTTP Auth"]
 
         subgraph Net["Docker internal network: aquacare-net (không mở port ra host)"]
             Web["web (Nginx SPA :80)"]
@@ -39,6 +42,7 @@ flowchart LR
     Kong -->|"host=app.domain"| Web
     Kong -->|"host=api.domain"| SVCs
     MQTT <-->|"1883 nội bộ"| SVCs
+    Media -->|"HTTP auth /internal/camera/auth"| SVCs
     SVCs <--> RMQ
     SVCs <--> PG
 ```
@@ -80,7 +84,7 @@ Kết quả đo trực tiếp bằng `docker stats --no-stream` và `free -h` tr
 | `aquacare-mqtt-broker` (Mosquitto 2) | `3.48 MiB` |
 | `aquacare-acme-http` (Nginx ACME) | `3.21 MiB` |
 | `aquacare-web` (Nginx SPA production) | `3.15 MiB` |
-| **Tổng 13 container** | **~1.79 GiB** |
+| **Tổng 13 container cơ sở** (từ bản S4-16 thêm `aquacare-media-gateway` ~20–40 MiB → 14 container) | **~1.79 GiB** |
 | **Toàn bộ VPS (`free -h`)** | **Used: `2.6 GiB` / Total: `7.7 GiB` — Còn dư `5.2 GiB` available** |
 
 Lệnh kiểm tra lại bất kỳ lúc nào trên VPS:
@@ -142,7 +146,7 @@ docker --version
 docker compose version
 ```
 
-### 4.2 Cấu hình tường lửa UFW (chỉ mở SSH, 80, 443, 8883)
+### 4.2 Cấu hình tường lửa UFW (chỉ mở SSH, 80, 443, 8883, 8322)
 
 > **Cảnh báo:** Luôn chạy `ufw allow OpenSSH` (hoặc cổng SSH tùy chỉnh nếu bạn đã đổi) **trước** khi `ufw enable` để tránh tự khóa SSH.
 
@@ -153,11 +157,12 @@ sudo ufw allow OpenSSH
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 sudo ufw allow 8883/tcp
+sudo ufw allow 8322/tcp
 sudo ufw enable
 sudo ufw status verbose
 ```
 
-Nếu nhà cung cấp VPS có **Cloud Firewall / Security Group** ở bảng điều khiển web, chỉ mở đúng 4 cổng tương tự (`SSH`, `80/tcp`, `443/tcp`, `8883/tcp`).
+Nếu nhà cung cấp VPS có **Cloud Firewall / Security Group** ở bảng điều khiển web, chỉ mở đúng 5 cổng tương tự (`SSH`, `80/tcp`, `443/tcp`, `8883/tcp`, `8322/tcp` cho camera RTSPS mã hóa; không mở `8554/tcp`).
 
 ### 4.3 Clone mã nguồn
 
@@ -195,7 +200,7 @@ Script tự tạo:
 
 > **Lưu ý nếu cần cấp tài khoản cho nhiều bo mạch / bộ giả lập:** truyền thêm MAC vào `--node-macs A1B2C3D4E5F6,B1B2C3D4E5F6` hoặc sửa `MQTT_NODE_ACCOUNTS` trong `/etc/aquacare/vps.env` (mật khẩu tối thiểu 12 ký tự) rồi chạy lại `deploy.sh`.
 
-### Bước 2: Cấp chứng chỉ Let's Encrypt cho Kong và Mosquitto
+### Bước 2: Cấp chứng chỉ Let's Encrypt cho Kong, MediaMTX và Mosquitto
 
 ```bash
 sudo ./deploy/vps/scripts/issue-certs.sh
@@ -204,7 +209,10 @@ sudo ./deploy/vps/scripts/issue-certs.sh
 Script sẽ:
 1. Bật container `aquacare-acme-http` trên cổng `80`.
 2. Cấp chứng chỉ SAN `aquacare-web-api` cho `app.<domain>` + `api.<domain>` và chứng chỉ `aquacare-mqtt` cho `mqtt.<domain>` qua HTTP-01, gắn `--deploy-hook /opt/aquacare/deploy/vps/scripts/sync-certs.sh`.
-3. Đồng bộ chứng chỉ đã giải symlink (`cp -L`) với quyền đúng UID (`root:1000` cho Kong, `root:1883` cho Mosquitto kèm kho Root CA hệ thống làm `ca.crt` để `infra/mosquitto/healthcheck.sh` xác minh chuỗi CA hợp lệ).
+3. Đồng bộ chứng chỉ đã giải symlink (`cp -L`) với quyền đúng UID:
+   - Kong (`root:1000`): `/etc/aquacare/certs/kong/{fullchain.pem,privkey.pem}`
+   - MediaMTX (`root:root`, `0644`/`0600`): `/etc/aquacare/certs/mediamtx/{server.crt,server.key}` (dùng chung chứng chỉ SAN `aquacare-web-api` chứa `api.<domain>` cho RTSPS `:8322`, tự khởi động lại `aquacare-media-gateway` khi gia hạn)
+   - Mosquitto (`root:1883`): `/etc/aquacare/certs/mosquitto/{ca.crt,server.crt,server.key}` kèm kho Root CA hệ thống làm `ca.crt` để `infra/mosquitto/healthcheck.sh` xác minh chuỗi CA hợp lệ.
 4. Bật `certbot.timer` tự gia hạn định kỳ.
 
 ### Bước 3: Build & phát hành phiên bản Docker images bằng GitHub Actions (GHCR)
@@ -249,6 +257,9 @@ Script tự động thực hiện:
 6. Chờ toàn bộ container chuyển sang `(healthy)`, kiểm chứng không container microservice nào giữ `FLYWAY_USER`/`FLYWAY_PASSWORD` hay sai `DB_USER`, và **chỉ sau khi thành công mới lưu `IMAGE_TAG` mới vào `/etc/aquacare/vps.env`**.
 
 ### Bước 5: Cập nhật phiên bản mới hoặc Rollback đồng bộ revision
+
+> **Lưu ý khi nâng cấp lần đầu từ bản trước S4-16 (`v0.3.0`) lên bản có MediaMTX RTSPS (`v0.3.1`+):**
+> Mở thêm cổng `8322/tcp` trên UFW/Cloud Firewall và chạy `sudo bash deploy/vps/scripts/sync-certs.sh` một lần để đồng bộ bản sao chứng chỉ Let's Encrypt sang `/etc/aquacare/certs/mediamtx/{server.crt,server.key}` trước khi chạy `deploy.sh`.
 
 ```bash
 cd /opt/aquacare
@@ -326,29 +337,31 @@ sudo reboot
 - Chạy `simulator.py` gửi 1 bản tin qua `mqtt.<domain>:8883` và kiểm tra số đo lên web.
 - (Kiểm tra lại trên VPS) `docker compose --env-file /etc/aquacare/vps.env -f docker-compose.yml -f docker-compose.vps.yml --profile local-db ps` hiển thị tất cả container `Up (healthy)`.
 
-### AC 4 — Chạy thử gia hạn, Kong và Mosquitto dùng chứng chỉ mới
+### AC 4 — Chạy thử gia hạn, Kong, MediaMTX và Mosquitto dùng chứng chỉ mới
 ```bash
 # 1. Ghi lại serial chứng chỉ TRƯỚC khi gia hạn
 echo | openssl s_client -connect app.<domain>:443 -servername app.<domain> 2>/dev/null | openssl x509 -noout -serial -dates
 echo | openssl s_client -connect api.<domain>:443 -servername api.<domain> 2>/dev/null | openssl x509 -noout -serial -dates
+echo | openssl s_client -connect api.<domain>:8322 -servername api.<domain> 2>/dev/null | openssl x509 -noout -serial -dates
 echo | openssl s_client -connect mqtt.<domain>:8883 -servername mqtt.<domain> 2>/dev/null | openssl x509 -noout -serial -dates
 
 # 2. Chạy thử gia hạn (chỉ chạy 1 lần để tránh đụng rate-limit 5 bản trùng/tuần của Let's Encrypt)
 sudo certbot renew --force-renewal
 
-# 3. Kiểm tra lại serial SAU khi gia hạn -> cả Kong (443) và Mosquitto (8883) đều đổi sang serial mới
+# 3. Kiểm tra lại serial SAU khi gia hạn -> Kong (443), MediaMTX (8322) và Mosquitto (8883) đều đổi sang serial mới
 echo | openssl s_client -connect app.<domain>:443 -servername app.<domain> 2>/dev/null | openssl x509 -noout -serial -dates
 echo | openssl s_client -connect api.<domain>:443 -servername api.<domain> 2>/dev/null | openssl x509 -noout -serial -dates
+echo | openssl s_client -connect api.<domain>:8322 -servername api.<domain> 2>/dev/null | openssl x509 -noout -serial -dates
 echo | openssl s_client -connect mqtt.<domain>:8883 -servername mqtt.<domain> 2>/dev/null | openssl x509 -noout -serial -dates
 ```
 
 ### AC 5 — Các trường hợp lỗi bắt buộc
 
-1. **Quét cổng từ mạng ngoài không thấy `1883`, `5432`, `5672`, `15672` (và các cổng microservice):**
+1. **Quét cổng từ mạng ngoài không thấy `1883`, `5432`, `5672`, `8554`, `15672` (và các cổng microservice):**
    ```bash
-   nmap -Pn -p 22,80,443,1883,5432,5672,8000,8081-8087,8883,15672 <IP_VPS>
-   # Kỳ vọng: chỉ 22 (hoặc cổng SSH), 80, 443, 8883 ở trạng thái open;
-   # 1883, 5432, 5672, 15672, 8000, 8081-8087 đều filtered hoặc closed.
+   nmap -Pn -p 22,80,443,1883,5432,5672,8000,8081-8087,8322,8554,8883,15672 <IP_VPS>
+   # Kỳ vọng: chỉ 22 (hoặc cổng SSH), 80, 443, 8322, 8883 ở trạng thái open;
+   # 1883, 5432, 5672, 8000, 8081-8087, 8554, 15672 đều filtered hoặc closed.
    ```
    Kiểm tra ngay trên VPS:
    ```bash

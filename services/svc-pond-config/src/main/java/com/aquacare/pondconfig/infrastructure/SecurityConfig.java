@@ -32,7 +32,7 @@ import org.springframework.util.StringUtils;
  */
 @Configuration
 @EnableWebSecurity
-@EnableConfigurationProperties(JwtProperties.class)
+@EnableConfigurationProperties({JwtProperties.class, CameraProperties.class})
 public class SecurityConfig {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SecurityConfig.class);
@@ -52,6 +52,10 @@ public class SecurityConfig {
                     .permitAll()
                     .requestMatchers("/error")
                     .permitAll()
+                    .requestMatchers("/internal/camera/auth")
+                    .permitAll()
+                    .requestMatchers("/api/v1/cameras", "/api/v1/cameras/**")
+                    .hasRole("ADMIN")
                     .requestMatchers("/api/v1/ponds", "/api/v1/ponds/**")
                     .hasRole("CUSTOMER")
                     .anyRequest()

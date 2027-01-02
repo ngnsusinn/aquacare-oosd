@@ -2,12 +2,14 @@
 set -euo pipefail
 
 # =============================================================================
-# Certbot --deploy-hook: Đồng bộ chứng chỉ Let's Encrypt sang Kong & Mosquitto
-# và tải lại 2 container để dùng ngay chứng chỉ mới (S3-14 AC #4).
+# Certbot --deploy-hook: Đồng bộ chứng chỉ Let's Encrypt sang Kong, MediaMTX & Mosquitto
+# và tải lại các container để dùng ngay chứng chỉ mới (S3-14 AC #4 + S4-16).
 #
 # Lưu ý kỹ thuật:
 #   - Dereference symlink bằng 'cp -L' vì /etc/letsencrypt/live/* là symlink.
 #   - Kong (UID 1000) đọc /etc/aquacare/certs/kong/{fullchain.pem,privkey.pem}.
+#   - MediaMTX (root) đọc /etc/aquacare/certs/mediamtx/{server.crt,server.key}
+#     (dùng chung chứng chỉ SAN aquacare-web-api có API_DOMAIN cho RTSPS :8322).
 #   - Mosquitto (UID 1883) đọc /etc/aquacare/certs/mosquitto/{ca.crt,server.crt,server.key}.
 #     Trong đó ca.crt là kho Root CA hệ thống (chứa ISRG Root X1/X2) để
 #     infra/mosquitto/healthcheck.sh xác minh chuỗi chứng chỉ bằng openssl -verify_return_error.
@@ -89,9 +91,10 @@ wait_healthy() {
 }
 
 SYNCED_KONG=0
+SYNCED_MEDIAMTX=0
 SYNCED_MQTT=0
 
-# 1. Đồng bộ chứng chỉ SAN (WEB_DOMAIN + API_DOMAIN) cho Kong
+# 1. Đồng bộ chứng chỉ SAN (WEB_DOMAIN + API_DOMAIN) cho Kong và MediaMTX (RTSPS :8322)
 KONG_SRC="${LE_LIVE_DIR}/${KONG_CERT_NAME}"
 if [ -r "${KONG_SRC}/fullchain.pem" ] && [ -r "${KONG_SRC}/privkey.pem" ]; then
   KONG_DST="${VPS_CERTS_DIR}/kong"
@@ -116,6 +119,29 @@ if [ -r "${KONG_SRC}/fullchain.pem" ] && [ -r "${KONG_SRC}/privkey.pem" ]; then
   KONG_SERIAL="$(openssl x509 -in "${KONG_DST}/fullchain.pem" -noout -serial -enddate | tr '\n' ' ')"
   echo "Đã đồng bộ chứng chỉ Kong (${KONG_DST}): ${KONG_SERIAL}"
   SYNCED_KONG=1
+
+  MEDIAMTX_DST="${VPS_CERTS_DIR}/mediamtx"
+  mkdir -p "$MEDIAMTX_DST"
+  chmod 0755 "$MEDIAMTX_DST"
+
+  TMP_DIR="$(mktemp -d "${MEDIAMTX_DST}/.sync.XXXXXX")"
+  trap 'rm -rf "$TMP_DIR"' EXIT
+  cp -L "${KONG_SRC}/fullchain.pem" "${TMP_DIR}/server.crt"
+  cp -L "${KONG_SRC}/privkey.pem" "${TMP_DIR}/server.key"
+  verify_keypair "${TMP_DIR}/server.crt" "${TMP_DIR}/server.key"
+
+  chown root:root "${TMP_DIR}/server.crt" "${TMP_DIR}/server.key"
+  chmod 0644 "${TMP_DIR}/server.crt"
+  chmod 0600 "${TMP_DIR}/server.key"
+
+  mv -f "${TMP_DIR}/server.crt" "${MEDIAMTX_DST}/server.crt"
+  mv -f "${TMP_DIR}/server.key" "${MEDIAMTX_DST}/server.key"
+  rm -rf "$TMP_DIR"
+  trap - EXIT
+
+  MEDIAMTX_SERIAL="$(openssl x509 -in "${MEDIAMTX_DST}/server.crt" -noout -serial -enddate | tr '\n' ' ')"
+  echo "Đã đồng bộ chứng chỉ MediaMTX (${MEDIAMTX_DST}): ${MEDIAMTX_SERIAL}"
+  SYNCED_MEDIAMTX=1
 fi
 
 # 2. Đồng bộ chứng chỉ MQTT_DOMAIN cho Mosquitto
@@ -159,11 +185,17 @@ if [ "$SYNCED_KONG" -eq 0 ] && [ "$SYNCED_MQTT" -eq 0 ]; then
   exit 1
 fi
 
-# 3. Khởi động lại Kong & Mosquitto nếu container đang chạy để nạp chứng chỉ mới
+# 3. Khởi động lại Kong, MediaMTX & Mosquitto nếu container đang chạy để nạp chứng chỉ mới
 if [ "$SYNCED_KONG" -eq 1 ] && container_running "aquacare-api-gateway"; then
   echo "Đang khởi động lại aquacare-api-gateway để nạp chứng chỉ mới..."
   docker restart aquacare-api-gateway >/dev/null
   wait_healthy "aquacare-api-gateway" 60
+fi
+
+if [ "$SYNCED_MEDIAMTX" -eq 1 ] && container_running "aquacare-media-gateway"; then
+  echo "Đang khởi động lại aquacare-media-gateway để nạp chứng chỉ mới..."
+  docker restart aquacare-media-gateway >/dev/null
+  wait_healthy "aquacare-media-gateway" 60
 fi
 
 if [ "$SYNCED_MQTT" -eq 1 ] && container_running "aquacare-mqtt-broker"; then

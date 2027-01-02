@@ -37,6 +37,7 @@ EXTRA_COMPOSE_ENV_KEYS=(
   KONG_HTTP_PORT KONG_HTTPS_PORT KONG_WEB_DOMAIN KONG_API_DOMAIN KONG_WEB_UPSTREAM_URL
   KONG_SSL_CERT KONG_SSL_CERT_KEY KONG_PROXY_LISTEN
   ACME_HTTP_CONFIG_SHA256 KONG_CONFIG_SHA256 RABBITMQ_CONFIG_SHA256 MQTT_CONFIG_SHA256
+  MEDIAMTX_RTSP_ENCRYPTION MEDIAMTX_RTSP_PORT MEDIAMTX_RTSPS_PORT MEDIAMTX_CONFIG_SHA256
   MQTT_TLS_EXTRA_SAN MQTT_URL MQTT_CLIENT_ID
   RABBITMQ_HOST RABBITMQ_PORT RABBITMQ_VHOST
   SVC_IDENTITY_PORT SVC_POND_CONFIG_PORT SVC_IOT_DEVICE_PORT
@@ -187,11 +188,11 @@ compute_files_sha256() {
 }
 
 # Tiêm biến băm nội dung cấu hình/entrypoint vào nhãn của các service dùng image tĩnh
-# (Kong, Nginx ACME, RabbitMQ, Mosquitto) để Docker Compose tự tạo lại container khi tệp đổi.
+# (Kong, Nginx ACME, RabbitMQ, Mosquitto, MediaMTX) để Docker Compose tự tạo lại container khi tệp đổi.
 collect_vps_config_hash_env() {
   local -n _out_env="$1"
   local work_dir="$2"
-  local acme_sha kong_sha rmq_sha mqtt_sha
+  local acme_sha kong_sha rmq_sha mqtt_sha mediamtx_sha
 
   acme_sha="$(compute_files_sha256 "$work_dir" \
     deploy/vps/nginx/acme-http.conf.template)"
@@ -205,11 +206,14 @@ collect_vps_config_hash_env() {
   mqtt_sha="$(compute_files_sha256 "$work_dir" \
     infra/mosquitto/mosquitto.conf \
     infra/mosquitto/healthcheck.sh)"
+  mediamtx_sha="$(compute_files_sha256 "$work_dir" \
+    infra/mediamtx/mediamtx.yml)"
 
   _out_env+=(
     "ACME_HTTP_CONFIG_SHA256=${acme_sha}"
     "KONG_CONFIG_SHA256=${kong_sha}"
     "RABBITMQ_CONFIG_SHA256=${rmq_sha}"
     "MQTT_CONFIG_SHA256=${mqtt_sha}"
+    "MEDIAMTX_CONFIG_SHA256=${mediamtx_sha}"
   )
 }

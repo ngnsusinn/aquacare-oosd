@@ -148,7 +148,8 @@ __KONG_API_HOSTS_YAML__
               cookie_names: []
               run_on_preflight: false
 
-  # 2. svc-pond-config: Pond profiles, MAC binding, widget layout, Hide/Disable & thresholds
+  # 2. svc-pond-config: Pond profiles, MAC binding, camera registry, widget layout, Hide/Disable & thresholds
+  # Note: /internal/camera/auth is strictly internal (MediaMTX -> svc-pond-config on aquacare-net) and NOT routed via Kong.
   - name: svc-pond-config
     url: http://svc-pond-config:8082
     retries: 0
@@ -161,6 +162,25 @@ __KONG_API_HOSTS_YAML__
 __KONG_API_HOSTS_YAML__
         paths:
           - ~/api/v1/ponds(/.*)?$
+        regex_priority: 100
+        strip_path: false
+        plugins:
+          - name: jwt
+            config:
+              claims_to_verify:
+                - exp
+              key_claim_name: iss
+              header_names:
+                - authorization
+              uri_param_names: []
+              cookie_names: []
+              run_on_preflight: false
+
+      - name: pond-config-cameras
+        protocols: [http, https]
+__KONG_API_HOSTS_YAML__
+        paths:
+          - ~/api/v1/cameras(/.*)?$
         regex_priority: 100
         strip_path: false
         plugins:

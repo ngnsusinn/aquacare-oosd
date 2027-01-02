@@ -1,0 +1,54 @@
+# =============================================================================
+# AquaCare MediaMTX Configuration (S4-16 / OOP-54)
+# Target image: bluenviron/mediamtx:1.12.2-ffmpeg
+#
+# Scope:
+#   - Encrypted RTSPS camera ingest (:8322 on VPS via MTX_RTSPENCRYPTION=strict)
+#   - Internal HTTP publish authentication via svc-pond-config (/internal/camera/auth)
+#   - Browser playback (WebRTC / LL-HLS / viewer tokens) is OUT OF SCOPE (S4-05)
+# =============================================================================
+
+logLevel: info
+logDestinations: [stdout]
+
+readTimeout: 10s
+writeTimeout: 10s
+writeQueueSize: 512
+
+# External HTTP authentication backed by svc-pond-config (internal aquacare-net only)
+authMethod: http
+authHTTPAddress: http://svc-pond-config:8082/internal/camera/auth
+authHTTPExclude:
+  # Allow loopback-only control API for Docker container healthcheck
+  - action: api
+
+# Loopback-only Control API (used by Docker healthcheck; never published)
+api: yes
+apiAddress: 127.0.0.1:9997
+
+# Disable all unused protocol & diagnostic surfaces (minimal attack surface)
+metrics: no
+pprof: no
+playback: no
+rtmp: no
+srt: no
+hls: no
+webrtc: no
+
+# RTSP / RTSPS camera ingest (TCP only for NAT traversal and TLS)
+rtsp: yes
+rtspTransports: [tcp]
+# Local dev default ("no" on loopback 127.0.0.1:8554); VPS overrides to "strict" via MTX_RTSPENCRYPTION=strict
+rtspEncryption: "no"
+rtspAddress: :8554
+rtspsAddress: :8322
+rtspServerKey: /etc/mediamtx/certs/server.key
+rtspServerCert: /etc/mediamtx/certs/server.crt
+
+# Stream paths: cameras/<CAMERA_CODE>
+paths:
+  "~^cameras/[A-Z0-9][A-Z0-9_-]{2,63}$":
+    source: publisher
+    sourceOnDemand: no
+    # Allow seamless auto-reconnect when farm camera/relay drops before old TCP session times out
+    overridePublisher: yes

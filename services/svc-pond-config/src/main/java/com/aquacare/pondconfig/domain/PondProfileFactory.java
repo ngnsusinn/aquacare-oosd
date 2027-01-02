@@ -21,11 +21,11 @@ public class PondProfileFactory {
       String pondName,
       PondType pondType,
       String deviceMac,
-      String cameraStreamUrl,
+      String cameraCode,
       Instant now) {
     UUID pondId = UUID.randomUUID();
     Pond pond =
-        new Pond(pondId, ownerUserId, pondName, pondType, deviceMac, cameraStreamUrl, now);
+        new Pond(pondId, ownerUserId, pondName, pondType, deviceMac, cameraCode, now);
 
     List<SensorChannelConfig> sensors = buildDefaultSensors(pondId, pondType, now);
     List<ActuatorConfig> actuators = buildDefaultActuators(pondId, pondType, now);

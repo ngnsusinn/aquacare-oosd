@@ -107,6 +107,32 @@ services:
     networks:
       - aquacare-net
 
+  media-gateway:
+    image: bluenviron/mediamtx:1.12.2-ffmpeg
+    container_name: aquacare-media-gateway
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MTX_RTSPENCRYPTION: ${MEDIAMTX_RTSP_ENCRYPTION:-no}
+    ports:
+      # Local dev loopback only; VPS override enforces strict RTSPS on 8322/tcp only
+      - "127.0.0.1:${MEDIAMTX_RTSP_PORT:-8554}:8554"
+      - "127.0.0.1:${MEDIAMTX_RTSPS_PORT:-8322}:8322"
+    expose:
+      - "8554"
+      - "8322"
+    volumes:
+      - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro,z
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9997/v3/config/global/get >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - aquacare-net
+
 networks:
   aquacare-net:
     name: aquacare-net

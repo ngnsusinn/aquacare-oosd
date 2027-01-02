@@ -1,11 +1,13 @@
 package com.aquacare.pondconfig.api;
 
 import com.aquacare.pondconfig.application.CreatePondCommand;
+import com.aquacare.pondconfig.application.InvalidCameraCodeException;
 import com.aquacare.pondconfig.application.InvalidMacException;
 import com.aquacare.pondconfig.application.PondValidationException;
 import com.aquacare.pondconfig.application.SensorChange;
 import com.aquacare.pondconfig.application.SensorChange.ThresholdPatch;
 import com.aquacare.pondconfig.application.UpdatePondCommand;
+import com.aquacare.pondconfig.domain.CameraCode;
 import com.aquacare.pondconfig.domain.MacAddress;
 import com.aquacare.pondconfig.domain.NotifyChannel;
 import com.aquacare.pondconfig.domain.PondType;
@@ -14,13 +16,11 @@ import com.aquacare.pondconfig.domain.RelaySchedule;
 import com.aquacare.pondconfig.domain.SensorChannel;
 import com.aquacare.pondconfig.domain.WidgetCard;
 import com.fasterxml.jackson.databind.JsonNode;
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
@@ -33,24 +33,31 @@ import org.springframework.stereotype.Component;
 public class PondRequestParser {
 
   private static final int MAX_POND_NAME_LENGTH = 120;
-  private static final int MAX_CAMERA_URL_LENGTH = 1024;
-  private static final Set<String> ALLOWED_CAMERA_SCHEMES =
-      Set.of("rtsp", "rtsps", "http", "https");
+  private static final Set<String> ALLOWED_CREATE_FIELDS =
+      Set.of("pondName", "pondType", "deviceMac", "cameraCode");
   private static final Set<String> ALLOWED_UPDATE_FIELDS =
-      Set.of("pondName", "pondType", "cameraStreamUrl");
+      Set.of("pondName", "pondType", "cameraCode");
 
   public CreatePondCommand parseCreate(JsonNode body) {
     requireJsonObject(body);
+    for (Iterator<String> it = body.fieldNames(); it.hasNext(); ) {
+      String field = it.next();
+      if (!ALLOWED_CREATE_FIELDS.contains(field)) {
+        throw new PondValidationException(
+            "Trường không được phép khi tạo hồ sơ ao: " + field + ".");
+      }
+    }
+
     String pondName = requirePondName(body.get("pondName"));
     PondType pondType = requirePondType(body.get("pondType"));
     String deviceMac = requireMacAddress(body.get("deviceMac"));
 
-    String cameraStreamUrl = null;
-    if (body.has("cameraStreamUrl") && !body.get("cameraStreamUrl").isNull()) {
-      cameraStreamUrl = requireValidUri(body.get("cameraStreamUrl"));
+    String cameraCode = null;
+    if (body.has("cameraCode") && !body.get("cameraCode").isNull()) {
+      cameraCode = requireCameraCode(body.get("cameraCode"));
     }
 
-    return new CreatePondCommand(pondName, pondType, deviceMac, cameraStreamUrl);
+    return new CreatePondCommand(pondName, pondType, deviceMac, cameraCode);
   }
 
   public UpdatePondCommand parseUpdate(JsonNode body) {
@@ -63,20 +70,21 @@ public class PondRequestParser {
     while (fieldNames.hasNext()) {
       String field = fieldNames.next();
       if (!ALLOWED_UPDATE_FIELDS.contains(field)) {
-        throw new PondValidationException("Trường không được phép cập nhật trong hồ sơ ao: " + field + ".");
+        throw new PondValidationException(
+            "Trường không được phép cập nhật trong hồ sơ ao: " + field + ".");
       }
     }
 
     String pondName = body.has("pondName") ? requirePondName(body.get("pondName")) : null;
     PondType pondType = body.has("pondType") ? requirePondType(body.get("pondType")) : null;
 
-    boolean updateCameraUrl = body.has("cameraStreamUrl");
-    String cameraStreamUrl = null;
-    if (updateCameraUrl && !body.get("cameraStreamUrl").isNull()) {
-      cameraStreamUrl = requireValidUri(body.get("cameraStreamUrl"));
+    boolean updateCameraCode = body.has("cameraCode");
+    String cameraCode = null;
+    if (updateCameraCode && !body.get("cameraCode").isNull()) {
+      cameraCode = requireCameraCode(body.get("cameraCode"));
     }
 
-    return new UpdatePondCommand(pondName, pondType, updateCameraUrl, cameraStreamUrl);
+    return new UpdatePondCommand(pondName, pondType, updateCameraCode, cameraCode);
   }
 
   public String parseMacBind(JsonNode body) {
@@ -126,33 +134,15 @@ public class PondRequestParser {
     return mac;
   }
 
-  private String requireValidUri(JsonNode node) {
-    if (!node.isTextual()) {
-      throw new PondValidationException(
-          "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
+  private String requireCameraCode(JsonNode node) {
+    if (node == null || !node.isTextual()) {
+      throw InvalidCameraCodeException.invalidFormat();
     }
-    String trimmed = node.asText().trim();
-    if (trimmed.isEmpty() || trimmed.length() > MAX_CAMERA_URL_LENGTH) {
-      throw new PondValidationException(
-          "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
+    String code = node.asText();
+    if (!CameraCode.isValid(code)) {
+      throw InvalidCameraCodeException.invalidFormat();
     }
-    try {
-      URI uri = URI.create(trimmed);
-      String scheme = uri.getScheme();
-      String host = uri.getHost();
-      if (!uri.isAbsolute()
-          || scheme == null
-          || !ALLOWED_CAMERA_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))
-          || host == null
-          || host.isBlank()) {
-        throw new PondValidationException(
-            "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
-      }
-      return trimmed;
-    } catch (IllegalArgumentException ex) {
-      throw new PondValidationException(
-          "Đường dẫn camera (cameraStreamUrl) phải là URI rtsp/rtsps/http/https hợp lệ.");
-    }
+    return code;
   }
 
   public SensorChange parseSensor(String code, JsonNode body) {

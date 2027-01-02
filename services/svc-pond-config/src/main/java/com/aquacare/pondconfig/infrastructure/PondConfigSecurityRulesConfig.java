@@ -12,6 +12,12 @@ public class PondConfigSecurityRulesConfig {
 
   @Bean
   AquaCareSecurityCustomizer pondConfigSecurityCustomizer() {
-    return auth -> auth.requestMatchers("/api/v1/ponds", "/api/v1/ponds/**").hasRole("CUSTOMER");
+    return auth ->
+        auth.requestMatchers("/internal/camera/auth")
+            .permitAll()
+            .requestMatchers("/api/v1/cameras", "/api/v1/cameras/**")
+            .hasRole("ADMIN")
+            .requestMatchers("/api/v1/ponds", "/api/v1/ponds/**")
+            .hasRole("CUSTOMER");
   }
 }

@@ -1,6 +1,9 @@
 package com.aquacare.pondconfig.application;
 
 import com.aquacare.pondconfig.domain.ActuatorConfig;
+import com.aquacare.pondconfig.domain.Camera;
+import com.aquacare.pondconfig.domain.CameraCode;
+import com.aquacare.pondconfig.domain.CameraRepository;
 import com.aquacare.pondconfig.domain.ControlMode;
 import com.aquacare.pondconfig.domain.DashboardLayout;
 import com.aquacare.pondconfig.domain.MacAddress;
@@ -44,6 +47,7 @@ public class PondService {
       Comparator.comparingInt(config -> config.getChannelCode().ordinal());
 
   private final PondRepository pondRepository;
+  private final CameraRepository cameraRepository;
   private final SensorChannelConfigRepository sensorConfigRepository;
   private final ActuatorConfigRepository actuatorConfigRepository;
   private final MacProjectionRepository macProjectionRepository;
@@ -62,6 +66,7 @@ public class PondService {
       RelayScheduleIdempotencyRepository relayScheduleIdempotency,
       DashboardRepository dashboards,
       PondRepository pondRepository,
+      CameraRepository cameraRepository,
       SensorChannelConfigRepository sensorConfigRepository,
       ActuatorConfigRepository actuatorConfigRepository,
       MacProjectionRepository macProjectionRepository,
@@ -72,6 +77,7 @@ public class PondService {
     this.relayScheduleIdempotency = relayScheduleIdempotency;
     this.dashboards = dashboards;
     this.pondRepository = pondRepository;
+    this.cameraRepository = cameraRepository;
     this.sensorConfigRepository = sensorConfigRepository;
     this.actuatorConfigRepository = actuatorConfigRepository;
     this.macProjectionRepository = macProjectionRepository;
@@ -118,6 +124,11 @@ public class PondService {
       throw MacConflictException.macAlreadyBound();
     }
 
+    String cameraCode = command.cameraCode();
+    if (cameraCode != null) {
+      requireBindableCameraForCreate(cameraCode);
+    }
+
     Instant now = Instant.now();
     PondProvisioningBundle bundle =
         pondProfileFactory.create(
@@ -125,10 +136,10 @@ public class PondService {
             command.pondName(),
             command.pondType(),
             deviceMac,
-            command.cameraStreamUrl(),
+            cameraCode,
             now);
 
-    // Flush ponds first so DB unique constraint uq_ponds_device_mac fails fast on concurrent races.
+    // Flush ponds first so DB unique constraints (MAC and camera) fail fast on concurrent races.
     Pond savedPond = savePondAndFlush(bundle.pond());
     sensorConfigRepository.saveAll(bundle.sensors());
     actuatorConfigRepository.saveAll(bundle.actuators());
@@ -143,14 +154,31 @@ public class PondService {
 
   @Transactional
   public PondDetails updatePond(UUID pondId, UUID ownerUserId, UpdatePondCommand command) {
+    if (command.updateCameraCode() && command.cameraCode() != null) {
+      // Check ownership read-only first so unauthorized callers fail fast, then acquire locks
+      // strictly in Camera -> Pond order (matching createPond and CameraService.revokeCamera)
+      // to prevent ABBA deadlocks.
+      Pond preview = requireOwnedPondReadOnly(pondId, ownerUserId);
+      String targetCameraCode = command.cameraCode();
+      if (!targetCameraCode.equals(preview.getCameraCode())) {
+        requireBindableCameraForUpdate(targetCameraCode, pondId);
+      }
+    }
     Pond pond = requireOwnedPondForUpdate(pondId, ownerUserId);
+    if (command.updateCameraCode() && command.cameraCode() != null) {
+      String targetCameraCode = command.cameraCode();
+      if (!targetCameraCode.equals(pond.getCameraCode())
+          && pondRepository.existsByCameraCodeAndIdNot(targetCameraCode, pondId)) {
+        throw CameraConflictException.cameraAlreadyBound();
+      }
+    }
     pond.updateProfile(
         command.pondName(),
         command.pondType(),
-        command.updateCameraStreamUrl(),
-        command.cameraStreamUrl(),
+        command.updateCameraCode(),
+        command.cameraCode(),
         Instant.now());
-    Pond savedPond = pondRepository.saveAndFlush(pond);
+    Pond savedPond = savePondAndFlush(pond);
     return new PondDetails(savedPond, loadSortedSensors(savedPond.getId()), layout(pondId));
   }
 
@@ -259,6 +287,34 @@ public class PondService {
       throw InvalidMacException.invalidFormat();
     }
     return rawMac;
+  }
+
+  private void requireBindableCameraForCreate(String rawCameraCode) {
+    String cameraCode = requireActiveLockedCamera(rawCameraCode);
+    if (pondRepository.existsByCameraCode(cameraCode)) {
+      throw CameraConflictException.cameraAlreadyBound();
+    }
+  }
+
+  private void requireBindableCameraForUpdate(String rawCameraCode, UUID pondId) {
+    String cameraCode = requireActiveLockedCamera(rawCameraCode);
+    if (pondRepository.existsByCameraCodeAndIdNot(cameraCode, pondId)) {
+      throw CameraConflictException.cameraAlreadyBound();
+    }
+  }
+
+  private String requireActiveLockedCamera(String rawCameraCode) {
+    if (!CameraCode.isValid(rawCameraCode)) {
+      throw InvalidCameraCodeException.invalidFormat();
+    }
+    Camera camera =
+        cameraRepository
+            .findByCameraCodeForUpdate(rawCameraCode)
+            .orElseThrow(InvalidCameraCodeException::notRegistered);
+    if (!camera.isActive()) {
+      throw InvalidCameraCodeException.notActive();
+    }
+    return rawCameraCode;
   }
 
   private void requireProvisionedMacForUser(String deviceMac, UUID ownerUserId) {

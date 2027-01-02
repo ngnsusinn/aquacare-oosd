@@ -11,14 +11,14 @@ import java.util.List;
 import org.springframework.stereotype.Component;
 
 /**
- * Maps internal pond details to OpenAPI PondResponse DTOs (OOP-25).
+ * Maps internal pond details to OpenAPI PondResponse DTOs (OOP-25, OOP-54).
  *
- * <p>Deferred placeholders (owned by subsequent sprint tasks):
+ * <p>Camera streaming notes:
  * <ul>
- *   <li>Relay schedules ({@code actuator_configs}): persisted with defaults here; exposed via
- *       {@code GET/PUT /api/v1/ponds/{pondId}/relay-schedules/{relay}} in Sprint 3/4.
- *   <li>Raw {@code cameraStreamUrl}: intentionally omitted per OOP-25; short-lived viewing tokens
- *       are issued via {@code POST /api/v1/ponds/{pondId}/camera/token} in a dedicated task.
+ *   <li>Only the Admin-issued {@code cameraCode} binding is exposed on pond profiles; raw RTSP
+ *       credentials and internal stream URLs are never persisted or returned.
+ *   <li>Short-lived customer viewing tokens are issued via
+ *       {@code POST /api/v1/ponds/{pondId}/camera/token} in a dedicated task.
  * </ul>
  */
 @Component
@@ -39,6 +39,7 @@ public class PondMapper {
         pond.getPondName(),
         pond.getPondType(),
         pond.getDeviceMac(),
+        pond.getCameraCode(),
         sensors,
         details.layout().stream()
             .map(c -> new WidgetCardResponse(
