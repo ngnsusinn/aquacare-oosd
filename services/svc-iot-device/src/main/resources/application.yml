@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: svc-iot-device
+  servlet:
+    multipart:
+      max-file-size: ${OTA_MULTIPART_MAX_FILE_SIZE:10MB}
+      max-request-size: ${OTA_MULTIPART_MAX_REQUEST_SIZE:11MB}
   config:
     import: classpath:application-common.yml,optional:file:.env[.properties],optional:file:services/svc-iot-device/.env[.properties]
   datasource:
@@ -72,3 +76,16 @@ aquacare:
     max-retry-delay-seconds: ${OUTBOX_MAX_RETRY_DELAY_SECONDS:60}
     publish-confirm-timeout-ms: ${OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS:5000}
     relay-enabled: ${OUTBOX_RELAY_ENABLED:true}
+  ota:
+    signing-public-key: ${OTA_SIGNING_PUBLIC_KEY:}
+    signing-public-key-location: ${OTA_SIGNING_PUBLIC_KEY_LOCATION:}
+    storage-dir: ${OTA_STORAGE_DIR:/data/firmware}
+    max-upload-bytes: ${OTA_MAX_UPLOAD_BYTES:10485760}
+    download-token-secret: ${OTA_DOWNLOAD_TOKEN_SECRET:}
+    download-token-ttl-seconds: ${OTA_DOWNLOAD_TOKEN_TTL_SECONDS:900}
+    download-public-base-url: ${OTA_DOWNLOAD_PUBLIC_BASE_URL:https://localhost:8443}
+    allow-insecure-download-url: ${OTA_ALLOW_INSECURE_DOWNLOAD_URL:false}
+    job-timeout-seconds: ${OTA_JOB_TIMEOUT_SECONDS:600}
+    timeout-check-interval-ms: ${OTA_TIMEOUT_CHECK_INTERVAL_MS:5000}
+    timeout-detector-enabled: ${OTA_TIMEOUT_DETECTOR_ENABLED:true}
+    mock-feeding-active-macs: ${OTA_MOCK_FEEDING_ACTIVE_MACS:}

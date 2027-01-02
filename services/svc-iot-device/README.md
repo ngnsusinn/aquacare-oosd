@@ -73,7 +73,7 @@ bo mạch / giả lập ──MQTT (telemetry QoS1, offline-sync QoS1, ack QoS1,
 
 Dùng JDK 21. Chép `.env.example` trong thư mục dịch vụ thành `.env`, điền thông tin kết nối PostgreSQL, RabbitMQ và MQTT.
 Dịch vụ yêu cầu `DB_PASSWORD` (hoặc `DB_PASSWORD_IOT_DEVICE`) và `MQTT_PASSWORD` có giá trị.
-Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql`, `V4__create_threshold_projection.sql`, `V5__index_outbox_pending_aggregate.sql`, `V6__create_offline_sync_batches.sql` và `V7__device_commands_and_mask_sync.sql`.
+Flyway quản lý migration `V1__create_telemetry_logs.sql`, `V2__create_device_runtime_states.sql`, `V3__add_telemetry_fault_code.sql`, `V4__create_threshold_projection.sql`, `V5__index_outbox_pending_aggregate.sql`, `V6__create_offline_sync_batches.sql`, `V7__device_commands_and_mask_sync.sql`, `V8__relay_schedules_and_sync.sql` và `V9__firmware_releases_and_ota_jobs.sql`.
 
 Từ thư mục gốc của repo, chạy:
 
@@ -99,6 +99,12 @@ Kiểm tra `http://localhost:8083/health/ready`.
 | `THRESHOLD_MAX_FUTURE_SKEW_SECONDS` | `300` (phải `>= 0`) |
 | `OUTBOX_EXCHANGE`, `OUTBOX_POLL_DELAY_MS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_MAX_RETRIES`, `OUTBOX_BASE_RETRY_DELAY_SECONDS`, `OUTBOX_MAX_RETRY_DELAY_SECONDS`, `OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS`, `OUTBOX_RELAY_ENABLED` | `aquacare.events`, `500`, `50`, `50`, `2`, `60`, `5000`, `true` |
 | `COMMAND_ACK_TIMEOUT_MS`, `COMMAND_TIMEOUT_CHECK_INTERVAL_MS`, `COMMAND_MQTT_PUBLISH_TIMEOUT_MS`, `COMMAND_TIMEOUT_DETECTOR_ENABLED` | `3000`, `250`, `2000`, `true` |
+| `OTA_SIGNING_PUBLIC_KEY`, `OTA_SIGNING_PUBLIC_KEY_LOCATION` | *(rỗng — chỉ đặt khóa công khai X.509 PEM; upload trả `503 OTA_NOT_CONFIGURED` nếu thiếu)* |
+| `OTA_STORAGE_DIR`, `OTA_MAX_UPLOAD_BYTES` | `/data/firmware`, `10485760` (`10 MB`, `> 512` byte) |
+| `OTA_DOWNLOAD_TOKEN_SECRET`, `OTA_DOWNLOAD_TOKEN_TTL_SECONDS` | *(rỗng — bí mật HMAC `>= 32` byte; kích hoạt OTA trả `503 OTA_NOT_CONFIGURED` nếu thiếu)*, `900` |
+| `OTA_DOWNLOAD_PUBLIC_BASE_URL`, `OTA_ALLOW_INSECURE_DOWNLOAD_URL` | `https://localhost:8443` (bắt buộc `https://` trừ khi bật cờ dev), `false` |
+| `OTA_JOB_TIMEOUT_SECONDS`, `OTA_TIMEOUT_CHECK_INTERVAL_MS`, `OTA_TIMEOUT_DETECTOR_ENABLED` | `600`, `5000`, `true` |
+| `OTA_MOCK_FEEDING_ACTIVE_MACS` | *(rỗng — danh sách MAC giả lập đang xả thức ăn trước khi tích hợp `S5-04`)* |
 | `SERVER_PORT` | `8083` |
 
 ## Định dạng bản tin WebSocket `/ws/v1/ponds/{pondId}/live`
@@ -171,3 +177,4 @@ Nếu bo mạch chưa gắn ao khi mất kết nối, trường `pondId` đượ
 - `DeviceOffline` (`aggregate_type = DEVICE`), `SensorMaskApplied` (`aggregate_type = DEVICE`), `TelemetryIngested` (`aggregate_type = TELEMETRY`, sửa `TON-01-03`, gồm cả luồng live và đồng bộ bù `isOfflineSynced = true`), `ThresholdBreached` và `ThresholdRecovered` (`aggregate_type = THRESHOLD`) đều đi qua Transactional Outbox (`iot_device_schema.outbox_events`) tách `aggregate_type` để không chặn FIFO lẫn nhau.
 - Đồng bộ bù ngoại tuyến (`is_offline_synced = true`, khử trùng hai chiều theo `(MAC, recordedAt, seq)`, xác nhận `OFFLINE_SYNC_ACK` theo `batchId`) đã triển khai ở OOP-42 (`V6__create_offline_sync_batches.sql`); bản ghi `feederEvent` trong lô bù hiện được chấp nhận an toàn và sẽ lưu xung cho ăn từ Sprint 5.
 - Lệnh rơ-le thủ công (`RELAY`), mặt nạ kênh `SET_MASK` (kèm hộp thư chờ `pending_mask_events` & `PENDING_SYNC`), ACK timeout 3 giây và WebSocket `command_result` đã triển khai ở OOP-41 (`V7__device_commands_and_mask_sync.sql`).
+- Phát hành firmware đã ký (`ADMIN` + `X-Step-Up-Token` mục đích `OTA_RELEASE`, định dạng `bin_signing.py` RSA-PSS/ECDSA trailer 512 byte), kích hoạt OTA (`CUSTOMER` chủ ao), tải gói HMAC có hạn hỗ trợ `HTTP Range` (`206`/`416`), tiến trình OTA MQTT `aquacare/nodes/{mac}/ota-progress` và WebSocket `ota_progress`, phiên bản `ESP32`/`STM32` (`GET /devices/{mac}/firmware`) và audit `OTA_RELEASED`/`OTA_TRIGGERED` đã triển khai ở OOP-57 (`V9__firmware_releases_and_ota_jobs.sql`). Trạng thái đang xả thức ăn tạm dùng `StubFeedingActivityProvider` cho tới `S5-04`; `OOP-52` cần bổ sung quyền `write aquacare/nodes/%u/ota-progress` khi sinh ACL động.

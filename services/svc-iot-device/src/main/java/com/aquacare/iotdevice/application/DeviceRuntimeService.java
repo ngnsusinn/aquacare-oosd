@@ -39,6 +39,7 @@ public class DeviceRuntimeService {
   private final DeviceOutboxPublisher outboxPublisher;
   private final LiveTelemetryHub liveHub;
   private final DeviceCommandService deviceCommandService;
+  private final OtaService otaService;
   private final IotProperties properties;
   private final Clock clock;
 
@@ -48,6 +49,7 @@ public class DeviceRuntimeService {
       DeviceOutboxPublisher outboxPublisher,
       LiveTelemetryHub liveHub,
       DeviceCommandService deviceCommandService,
+      OtaService otaService,
       IotProperties properties,
       Clock clock) {
     this.stateRepository = stateRepository;
@@ -55,6 +57,7 @@ public class DeviceRuntimeService {
     this.outboxPublisher = outboxPublisher;
     this.liveHub = liveHub;
     this.deviceCommandService = deviceCommandService;
+    this.otaService = otaService;
     this.properties = properties;
     this.clock = clock;
   }
@@ -304,6 +307,7 @@ public class DeviceRuntimeService {
         stateRepository.updateHeartbeat(
             mac.compact(),
             heartbeat.fwVersion(),
+            heartbeat.stm32FwVersion(),
             heartbeat.uptimeSec(),
             effectiveRssi,
             heartbeat.relayBitmap(),
@@ -339,6 +343,7 @@ public class DeviceRuntimeService {
     List<DeviceRuntimeState> newlyOffline = stateRepository.markExpiredDevicesOffline(cutoff, now);
     for (DeviceRuntimeState state : newlyOffline) {
       outboxPublisher.appendDeviceOffline(state, now);
+      otaService.failActiveJobsOnDeviceOffline(state.deviceMac(), now);
       if (state.logicalPondId() != null) {
         publishStatusAfterCommit(state.logicalPondId(), DeviceStatusSnapshot.from(state));
       }

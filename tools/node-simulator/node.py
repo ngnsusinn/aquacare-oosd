@@ -97,7 +97,15 @@ class Node:
     """Một luồng ghi trạng thái, bao gồm bộ đệm đo, lịch rơ-le Flash và lô đang chờ PUBACK."""
 
     def __init__(
-        self, directory, mac, seq_start=None, *, max_records=4096, max_commands=4096
+        self,
+        directory,
+        mac,
+        seq_start=None,
+        *,
+        max_records=4096,
+        max_commands=4096,
+        fw_version=None,
+        stm32_fw_version=None,
     ):
         self.max_records = max_records
         self.max_commands = max_commands
@@ -105,6 +113,8 @@ class Node:
         self.path = directory / f"{mac}.json"
         if self.path.exists():
             self.data = json.loads(self.path.read_text(encoding="utf8"))
+            self.data.setdefault("fw_version", "sim-0.2.0")
+            self.data.setdefault("stm32_fw_version", "sim-stm32-0.1.0")
         else:
             legacy = directory / f"{mac}.seq"
             seq = int(legacy.read_text()) if legacy.exists() else int(time.time())
@@ -112,6 +122,8 @@ class Node:
                 "seq": seq,
                 "mask": 15,
                 "relays": {"PUMP": False, "AERATOR": False},
+                "fw_version": "sim-0.2.0",
+                "stm32_fw_version": "sim-stm32-0.1.0",
                 "schedules": {"PUMP": [], "AERATOR": []},
                 "schedule_state": {
                     "PUMP": {"activeWindow": 0, "overriddenWindow": 0},
@@ -121,6 +133,10 @@ class Node:
                 "records": [],
                 "batch": None,
             }
+        if fw_version:
+            self.data["fw_version"] = fw_version
+        if stm32_fw_version:
+            self.data["stm32_fw_version"] = stm32_fw_version
         # Tương thích ngược file trạng thái cũ chưa có trường schedules / schedule_state
         schedules = self.data.setdefault("schedules", {})
         schedule_state = self.data.setdefault("schedule_state", {})
@@ -140,7 +156,6 @@ class Node:
             r: int(schedule_state[r]["overriddenWindow"]) for r in SCHEDULABLE_RELAYS
         }
         self._clock_error_logged = False
-
         if seq_start is not None:
             if self.data["records"] and seq_start < self.data["seq"]:
                 raise ValueError("Không thể lùi seq khi còn số đo chờ gửi")
@@ -171,31 +186,42 @@ class Node:
                 time.sleep(0.01 * 2**attempt)
 
     def command(self, raw, *, now_utc=None, clock_valid=True):
+        ack, _ = self.apply_command(raw, now_utc=now_utc, clock_valid=clock_valid)
+        return ack
+
+    def apply_command(self, raw, *, now_utc=None, clock_valid=True):
         try:
             cmd = json.loads(raw, parse_constant=reject_constant)
         except (ValueError, RecursionError):
             log.warning("Lệnh không phải JSON hợp lệ")
-            return
+            return None, None
         cid = cmd.get("commandId") if isinstance(cmd, dict) else None
         if not isinstance(cid, str) or not cid.strip():
             log.warning("Thiếu commandId hợp lệ")
-            return
+            return None, None
         mask, relay, on = cmd.get("adcMask"), cmd.get("relay"), cmd.get("on")
         if cid in self.data["commands"]:
-            return {
-                "commandId": cid,
-                "status": "DUPLICATE",
-                "relayBitmap": self.relay_bitmap(),
-                "adcMask": self.data["mask"],
-            }
+            return (
+                {
+                    "commandId": cid,
+                    "status": "DUPLICATE",
+                    "relayBitmap": self.relay_bitmap(),
+                    "adcMask": self.data["mask"],
+                },
+                None,
+            )
         if len(self.data["commands"]) >= self.max_commands or len(cid) > 256:
-            return {
-                "commandId": cid,
-                "status": "REJECTED_LOCAL",
-                "detail": "Command history full or commandId exceeds 256 characters",
-            }
+            return (
+                {
+                    "commandId": cid,
+                    "status": "REJECTED_LOCAL",
+                    "detail": "Command history full or commandId exceeds 256 characters",
+                },
+                None,
+            )
         status = "APPLIED"
         detail = None
+        ota_request = None
         eval_time = time.time() if now_utc is None else now_utc
         if cmd.get("cmd") == "SET_MASK" and type(mask) is int and 0 <= mask <= 15:
             self.data["mask"] = mask
@@ -233,6 +259,8 @@ class Node:
                     len(validated),
                     relay,
                 )
+        elif cmd.get("cmd") == "OTA" and self._is_valid_ota_command(cmd):
+            ota_request = dict(cmd)
         else:
             status = "REJECTED_LOCAL"
         self.data["commands"].append(cid)
@@ -245,7 +273,27 @@ class Node:
         }
         if detail:
             ack["detail"] = detail
-        return ack
+        return ack, ota_request
+
+    @staticmethod
+    def _is_valid_ota_command(cmd):
+        required_str = ("jobId", "url", "sha256", "versionTag")
+        if any(
+            not isinstance(cmd.get(field), str) or not cmd[field].strip()
+            for field in required_str
+        ):
+            return False
+        if cmd.get("targetMcu") not in ("ESP32", "STM32_BUNDLE"):
+            return False
+        size = cmd.get("sizeBytes")
+        return type(size) is int and size > 0
+
+    def update_fw_version(self, target_mcu, version_tag):
+        if target_mcu == "STM32_BUNDLE":
+            self.data["stm32_fw_version"] = version_tag
+        else:
+            self.data["fw_version"] = version_tag
+        self.save()
 
     def evaluate_schedules(self, now_utc, *, clock_valid=True):
         """Đánh giá lịch bơm/sục khí theo giờ VN (UTC+7). Mất giờ thì giữ rơ-le cuối và ghi lỗi."""

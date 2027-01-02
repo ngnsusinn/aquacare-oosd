@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AquaCare Public API (qua api-gateway)
-  version: 0.2.6
+  version: 0.2.7
   description: |
     Hợp đồng REST Bắc – Nam giữa SPA React và 7 microservices, đi qua `api-gateway` (Kong).
     Hợp đồng Sprint 1 và các phần mở rộng cho Sprint 2–4.
@@ -562,12 +562,16 @@ paths:
       tags: [iot-device]
       x-service: svc-iot-device
       summary: ADMIN tải lên và phát hành firmware (FR-DEV-003)
-      description: Xác minh chữ ký gói, tính SHA-256 và ghi audit OTA_RELEASED khi phát hành.
+      description: >-
+        Xác minh chữ ký gói (định dạng `bin_signing.py` của arduino-esp32: 512 byte chữ ký đệm
+        `0x00` ở cuối tệp `.bin`), tính SHA-256 trên toàn bộ tệp đã ký và ghi audit `OTA_RELEASED`
+        khi phát hành. ESP32 và STM32_BUNDLE được phép dùng cùng `versionTag`.
       parameters:
         - name: X-Step-Up-Token
           in: header
           required: true
-          description: Token còn hạn từ `/auth/step-up` với purpose `OTA_RELEASE`.
+          description: >-
+            Token còn hạn từ `/auth/step-up` với `purpose: OTA_RELEASE`, cùng `sub` với Bearer JWT.
           schema: { type: string, minLength: 1 }
       requestBody:
         required: true
@@ -584,8 +588,117 @@ paths:
               schema: { $ref: '#/components/schemas/FirmwareRelease' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { description: Phiên bản đã tồn tại }
-        '422': { description: 'Gói firmware, chữ ký hoặc thông tin phiên bản không hợp lệ' }
+        '409':
+          description: Cặp (versionTag, targetMcu) đã tồn tại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Tệp firmware vượt quá giới hạn dung lượng cho phép
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Gói firmware rỗng, sai chữ ký hoặc thông tin phiên bản không hợp lệ
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /devices/firmware-downloads/{releaseId}:
+    parameters:
+      - name: releaseId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: token
+        in: query
+        required: true
+        description: >-
+          Mã tải gói có hạn (HMAC-SHA256) gắn với `(releaseId, jobId, deviceMac, exp)` do lệnh OTA cấp.
+        schema: { type: string, minLength: 1 }
+      - name: Range
+        in: header
+        required: false
+        description: >-
+          Khoảng byte cần tải tiếp theo RFC 9110 (ví dụ `bytes=0-1023` hoặc `bytes=1024-`).
+        schema: { type: string }
+    get:
+      operationId: downloadFirmwareRelease
+      tags: [iot-device]
+      x-service: svc-iot-device
+      security: []
+      summary: Bo mạch tải gói firmware đã ký bằng đường dẫn có hạn (FR-DEV-003, NFR-SEC-003)
+      description: >-
+        Hỗ trợ tải tiếp qua `Accept-Ranges: bytes` (`206 Partial Content` / `416 Range Not Satisfiable`).
+      responses:
+        '200':
+          description: Toàn bộ gói nhị phân firmware đã ký
+          headers:
+            Accept-Ranges: { schema: { type: string, const: bytes } }
+            Content-Length: { schema: { type: integer, format: int64 } }
+            X-Firmware-Sha256: { schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+            ETag: { schema: { type: string } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '206':
+          description: Một phần gói nhị phân firmware theo header `Range`
+          headers:
+            Accept-Ranges: { schema: { type: string, const: bytes } }
+            Content-Range: { schema: { type: string } }
+            Content-Length: { schema: { type: integer, format: int64 } }
+            X-Firmware-Sha256: { schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+            ETag: { schema: { type: string } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '416':
+          description: Khoảng `Range` không hợp lệ hoặc vượt kích thước tệp
+          headers:
+            Content-Range: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    head:
+      operationId: headFirmwareReleaseDownload
+      tags: [iot-device]
+      x-service: svc-iot-device
+      security: []
+      summary: Bo mạch kiểm tra kích thước, ETag và khả năng tải tiếp (`Accept-Ranges`)
+      responses:
+        '200':
+          description: Metadata gói firmware đã ký
+          headers:
+            Accept-Ranges: { schema: { type: string, const: bytes } }
+            Content-Length: { schema: { type: integer, format: int64 } }
+            X-Firmware-Sha256: { schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+            ETag: { schema: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /devices/{mac}/firmware:
+    parameters:
+      - name: mac
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/MacAddress' }
+    get:
+      operationId: getDeviceFirmwareInfo
+      tags: [iot-device]
+      x-service: svc-iot-device
+      summary: Lấy phiên bản firmware đang chạy của ESP32 và STM32 trên thiết bị (FR-DEV-003)
+      responses:
+        '200':
+          description: Phiên bản firmware đang chạy và trạng thái kết nối thiết bị
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceFirmwareInfo' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
   /devices/{mac}/ota-jobs:
     parameters:
       - name: mac
@@ -596,13 +709,18 @@ paths:
       operationId: postDevicesOtaJobs
       tags: [iot-device]
       x-service: svc-iot-device
-      summary: Kích hoạt cập nhật firmware OTA (FR-DEV-003)
+      summary: Chủ ao kích hoạt cập nhật firmware OTA (FR-DEV-003)
+      description: >-
+        Chỉ `CUSTOMER` là chủ ao đang gắn thiết bị mới được kích hoạt. Chỉ chấp nhận khi thiết bị
+        `Online`, không đang xả thức ăn và không có tác vụ OTA nào đang chạy. Ghi audit
+        `OTA_TRIGGERED` và phát lệnh MQTT `OTA` (QoS 1).
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [releaseId]
               properties:
                 releaseId: { type: string, format: uuid }
@@ -615,8 +733,17 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: Thiết bị offline hoặc đang trong xung cho ăn }
+        '409':
+          description: Thiết bị offline, đang trong xung cho ăn hoặc đang có tác vụ OTA khác chạy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503':
+          description: Broker MQTT tạm thời không khả dụng (MQTT_UNAVAILABLE)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /devices/{mac}/ota-jobs/{jobId}:
     parameters:
@@ -1235,13 +1362,21 @@ components:
         firmware: { type: string, format: binary, minLength: 1, description: Tệp .bin đã ký }
     FirmwareRelease:
       type: object
-      required: [id, versionTag, targetMcu, releaseNotes, sha256]
+      required: [id, versionTag, targetMcu, releaseNotes, sha256, sizeBytes, createdAt]
       properties:
         id: { type: string, format: uuid }
         versionTag: { $ref: '#/components/schemas/VersionTag' }
         targetMcu: { $ref: '#/components/schemas/TargetMcu' }
         releaseNotes: { type: string }
-        sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$' }
+        sha256:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+          description: Mã băm SHA-256 tính trên toàn bộ tệp `.bin` đã ký
+        sizeBytes: { type: integer, format: int64, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+    OtaJobStatus:
+      type: string
+      enum: [PENDING, DOWNLOADING, VERIFYING, FLASHING, REBOOTING, SUCCEEDED, ROLLED_BACK, FAILED]
     OtaJob:
       type: object
       required: [id, deviceMac, releaseId, status, updatedAt]
@@ -1249,9 +1384,26 @@ components:
         id: { type: string, format: uuid }
         deviceMac: { $ref: '#/components/schemas/MacAddress' }
         releaseId: { type: string, format: uuid }
-        status: { type: string, enum: [PENDING, DOWNLOADING, FLASHING, SUCCEEDED, ROLLED_BACK, FAILED] }
+        targetMcu: { $ref: '#/components/schemas/TargetMcu' }
+        versionTag: { $ref: '#/components/schemas/VersionTag' }
+        status: { $ref: '#/components/schemas/OtaJobStatus' }
         progressPercent: { type: integer, minimum: 0, maximum: 100 }
-        errorCode: { type: string, description: Mã chẩn đoán khi hủy cập nhật hoặc rollback }
+        errorCode: { type: string, description: 'Mã chẩn đoán khi hủy cập nhật, quá hạn hoặc rollback' }
+        detail: { type: string, description: Mô tả ngắn về tiến trình hoặc lỗi từ bo mạch }
+        currentEsp32FwVersion: { type: [string, 'null'], description: Phiên bản ESP32 đang chạy gần nhất }
+        currentStm32FwVersion: { type: [string, 'null'], description: Phiên bản STM32 đang chạy gần nhất }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    DeviceFirmwareInfo:
+      type: object
+      required: [deviceMac, online, esp32FwVersion, stm32FwVersion, lastHeartbeatAt, updatedAt]
+      properties:
+        deviceMac: { $ref: '#/components/schemas/MacAddress' }
+        online: { type: boolean }
+        esp32FwVersion: { type: [string, 'null'] }
+        stm32FwVersion: { type: [string, 'null'] }
+        lastHeartbeatAt: { type: [string, 'null'], format: date-time }
         updatedAt: { type: string, format: date-time }
     HardwarePackage:
       type: object

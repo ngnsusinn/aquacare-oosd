@@ -1,6 +1,7 @@
 """Bộ giả lập bo mạch AquaCare qua MQTT và MQTTS (OOP-6, S3-13, S3-14)."""
 
 import argparse
+import hashlib
 import json
 import logging
 import math
@@ -10,11 +11,13 @@ import re
 import ssl
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event
+from threading import Event, Thread
 
 import paho.mqtt.client as mqtt
 from node import Node
@@ -122,14 +125,215 @@ class Sensors:
         return readings
 
 
-def heartbeat_payload(uptime_sec, relay_bitmap, adc_mask):
+def heartbeat_payload(
+    uptime_sec,
+    relay_bitmap,
+    adc_mask,
+    esp32_fw=FW_VERSION,
+    stm32_fw="sim-stm32-0.1.0",
+):
     return {
         "uptimeSec": uptime_sec,
-        "fwVersion": FW_VERSION,
+        "fwVersion": esp32_fw,
+        "stm32FwVersion": stm32_fw,
         "rssi": random.randint(-75, -45),
         "relayBitmap": relay_bitmap,
         "adcMask": adc_mask,
     }
+
+
+def download_ota_binary(url, *, resume=False, ca_cert=None):
+    """Tải gói firmware từ URL có hạn; chế độ resume chia làm 2 yêu cầu HTTP Range."""
+    ssl_ctx = build_ssl_context(ca_cert) if url.startswith("https://") else None
+    if not resume:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, context=ssl_ctx, timeout=15) as resp:
+            return resp.read()
+
+    head_req = urllib.request.Request(url, method="HEAD")
+    with urllib.request.urlopen(head_req, context=ssl_ctx, timeout=15) as resp:
+        total = int(resp.headers["Content-Length"])
+    mid = max(1, total // 2)
+    req1 = urllib.request.Request(url, headers={"Range": f"bytes=0-{mid - 1}"})
+    with urllib.request.urlopen(req1, context=ssl_ctx, timeout=15) as resp1:
+        if resp1.status != 206:
+            raise ValueError(f"Kỳ vọng HTTP 206 cho phần 1, nhận {resp1.status}")
+        part1 = resp1.read()
+    req2 = urllib.request.Request(url, headers={"Range": f"bytes={mid}-"})
+    with urllib.request.urlopen(req2, context=ssl_ctx, timeout=15) as resp2:
+        if resp2.status != 206:
+            raise ValueError(f"Kỳ vọng HTTP 206 cho phần 2, nhận {resp2.status}")
+        part2 = resp2.read()
+    return part1 + part2
+
+
+def parse_http_error_code(exc):
+    try:
+        raw = exc.read()
+        if not raw:
+            return None
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        code = data.get("code") if isinstance(data, dict) else None
+        return code if isinstance(code, str) and code.strip() else None
+    except Exception:
+        return None
+
+
+def parse_iso_utc(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    normalized = raw.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(normalized)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def simulate_ota(ota_cmd, args, events, current_esp32, current_stm32):
+    """Chạy luồng giả lập OTA (gồm success, resume, hash-fail, rollback, drop, expired-url)."""
+    job_id = ota_cmd["jobId"]
+    cmd_id = ota_cmd["commandId"]
+    target_mcu = ota_cmd["targetMcu"]
+    version_tag = ota_cmd["versionTag"]
+    url = ota_cmd["url"]
+    expected_sha256 = ota_cmd["sha256"].lower()
+    delay = args.ota_step_delay
+
+    def emit(status, progress, *, error_code=None, detail=None, esp32=None, stm32=None):
+        body = {
+            "jobId": job_id,
+            "commandId": cmd_id,
+            "status": status,
+            "progressPercent": progress,
+            "reportedAt": now_iso(),
+        }
+        if error_code:
+            body["errorCode"] = error_code
+        if detail:
+            body["detail"] = detail
+        if esp32:
+            body["esp32FwVersion"] = esp32
+        if stm32:
+            body["stm32FwVersion"] = stm32
+        events.put(("ota_progress", body))
+        if delay > 0:
+            time.sleep(delay)
+
+    mode = args.ota_mode
+    emit("DOWNLOADING", 25, detail="Bắt đầu tải gói OTA")
+    if mode == "drop":
+        emit("DOWNLOADING", 35, detail="Giả lập mất liên lạc giữa chừng")
+        events.put(("ota_drop", None))
+        return
+
+    if mode == "expired-url":
+        expires_at = parse_iso_utc(ota_cmd.get("expiresAt"))
+        if expires_at is None:
+            emit(
+                "FAILED",
+                25,
+                error_code="INVALID_OTA_EXPIRES_AT",
+                detail="Lệnh OTA thiếu hoặc sai định dạng expiresAt",
+            )
+            return
+        wait_seconds = (expires_at - datetime.now(UTC)).total_seconds() + 1.0
+        if wait_seconds > args.ota_max_wait:
+            emit(
+                "FAILED",
+                25,
+                error_code="EXPIRED_URL_WAIT_EXCEEDED",
+                detail=(
+                    f"Cần chờ {wait_seconds:.1f}s để URL hết hạn, vượt quá "
+                    f"--ota-max-wait={args.ota_max_wait:.1f}s"
+                ),
+            )
+            return
+        if wait_seconds > 0:
+            log.info("Chờ %.1fs cho URL tải OTA hết hạn thật rồi mới tải", wait_seconds)
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline:
+                time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        try:
+            # Giữ nguyên URL do service cấp để kiểm chứng đúng nhánh hết hạn.
+            download_ota_binary(url, resume=False, ca_cert=args.ota_ca_cert)
+        except urllib.error.HTTPError as exc:
+            err_code = parse_http_error_code(exc)
+            if exc.code == 401 and err_code == "DOWNLOAD_TOKEN_EXPIRED":
+                emit(
+                    "FAILED",
+                    25,
+                    error_code="DOWNLOAD_TOKEN_EXPIRED",
+                    detail="Xác nhận URL hết hạn bị từ chối bằng HTTP 401 DOWNLOAD_TOKEN_EXPIRED",
+                )
+            else:
+                emit(
+                    "FAILED",
+                    25,
+                    error_code=err_code or "UNEXPECTED_HTTP_ERROR",
+                    detail=f"Kỳ vọng HTTP 401 DOWNLOAD_TOKEN_EXPIRED nhưng nhận HTTP {exc.code}",
+                )
+            return
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            emit("FAILED", 25, error_code="DOWNLOAD_FAILED", detail=str(exc)[:200])
+            return
+        emit(
+            "FAILED",
+            25,
+            error_code="EXPIRY_CHECK_FAILED",
+            detail="URL đã quá hạn nhưng máy chủ vẫn cho phép tải gói",
+        )
+        return
+
+    try:
+        blob = download_ota_binary(
+            url, resume=(mode == "resume"), ca_cert=args.ota_ca_cert
+        )
+    except urllib.error.HTTPError as exc:
+        err_code = parse_http_error_code(exc) or "DOWNLOAD_FAILED"
+        emit("FAILED", 25, error_code=err_code, detail=f"Tải gói thất bại: HTTP {exc.code}")
+        return
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        emit("FAILED", 25, error_code="DOWNLOAD_FAILED", detail=str(exc)[:200])
+        return
+
+    emit("DOWNLOADING", 60, detail=f"Đã tải {len(blob)} byte")
+    emit("VERIFYING", 70, detail="Đang kiểm tra SHA-256 và chữ ký")
+    actual_sha256 = hashlib.sha256(blob).hexdigest().lower()
+    if mode == "hash-fail" or actual_sha256 != expected_sha256:
+        emit(
+            "FAILED",
+            70,
+            error_code="SHA256_MISMATCH",
+            detail="Mã băm gói tải về không khớp",
+        )
+        return
+
+    emit("FLASHING", 85, detail="Đang nạp vào phân vùng dự phòng")
+    emit("REBOOTING", 95, detail="Đang khởi động lại và tự kiểm tra")
+    if mode == "rollback":
+        emit(
+            "ROLLED_BACK",
+            95,
+            error_code="SELF_TEST_FAILED",
+            detail="Tự kiểm tra thất bại, đã quay lui về bản cũ",
+            esp32=current_esp32,
+            stm32=current_stm32,
+        )
+        return
+
+    new_esp32 = version_tag if target_mcu == "ESP32" else current_esp32
+    new_stm32 = version_tag if target_mcu == "STM32_BUNDLE" else current_stm32
+    events.put(("ota_version_update", (target_mcu, version_tag)))
+    emit(
+        "SUCCEEDED",
+        100,
+        detail="Cập nhật OTA hoàn tất",
+        esp32=new_esp32,
+        stm32=new_stm32,
+    )
 
 
 def parse_args(argv):
@@ -211,6 +415,33 @@ def parse_args(argv):
     p.add_argument(
         "--max-commands", type=int, default=4096, help="số ID lệnh tối đa mỗi MAC"
     )
+    p.add_argument("--fw-version", help="ghi đè phiên bản firmware ESP32 giả lập")
+    p.add_argument(
+        "--stm32-fw-version", help="ghi đè phiên bản firmware STM32 giả lập"
+    )
+    p.add_argument(
+        "--ota-mode",
+        default="success",
+        choices=["success", "resume", "hash-fail", "rollback", "drop", "expired-url"],
+        help="kịch bản giả lập khi nhận lệnh OTA (mặc định: success)",
+    )
+    p.add_argument(
+        "--ota-ca-cert",
+        type=ca_cert_arg,
+        help="chứng chỉ CA PEM khi tải gói OTA qua HTTPS (mặc định dùng kho CA hệ thống)",
+    )
+    p.add_argument(
+        "--ota-step-delay",
+        type=finite_arg,
+        default=0.2,
+        help="độ trễ giữa các bản tin ota-progress, giây (mặc định 0.2)",
+    )
+    p.add_argument(
+        "--ota-max-wait",
+        type=positive_arg,
+        default=180.0,
+        help="số giây chờ tối đa trong chế độ expired-url (mặc định 180)",
+    )
     p.add_argument(
         "--clock-lost",
         action="store_true",
@@ -223,6 +454,8 @@ def parse_args(argv):
         help="dịch đồng hồ nội thêm N giây để kiểm thử nhanh lịch hẹn giờ",
     )
     args = p.parse_args(argv)
+    if args.ota_step_delay < 0:
+        p.error("ota-step-delay không được âm")
     if min(args.max_records, args.max_commands) < 1:
         p.error("max-records và max-commands phải dương")
     if args.batch_size < 1 or args.count < 0 or args.drop_after < 0:
@@ -240,6 +473,8 @@ def run(args):
         args.seq_start,
         max_records=args.max_records,
         max_commands=args.max_commands,
+        fw_version=args.fw_version,
+        stm32_fw_version=args.stm32_fw_version,
     )
     prefix = f"aquacare/nodes/{args.mac}/"
     sensors = Sensors(
@@ -373,6 +608,8 @@ def run(args):
                                 int(now - start),
                                 node.relay_bitmap(),
                                 node.data["mask"],
+                                node.data["fw_version"],
+                                node.data["stm32_fw_version"],
                             )
                         ),
                     )
@@ -408,13 +645,44 @@ def run(args):
             if event == "fatal":
                 return value
             if event == "command":
-                ack = node.command(
+                ack, ota_cmd = node.apply_command(
                     value,
                     now_utc=time.time() + args.clock_offset,
                     clock_valid=clock_valid,
                 )
                 if ack and not args.no_ack:
                     delayed.append((time.monotonic() + args.ack_delay, ack))
+                if ota_cmd is not None:
+                    log.info(
+                        "Nhận lệnh OTA jobId=%s target=%s version=%s mode=%s",
+                        ota_cmd["jobId"],
+                        ota_cmd["targetMcu"],
+                        ota_cmd["versionTag"],
+                        args.ota_mode,
+                    )
+                    Thread(
+                        target=simulate_ota,
+                        args=(
+                            ota_cmd,
+                            args,
+                            events,
+                            node.data["fw_version"],
+                            node.data["stm32_fw_version"],
+                        ),
+                        daemon=True,
+                    ).start()
+            elif event == "ota_progress":
+                if online:
+                    client.publish(prefix + "ota-progress", encode(value), qos=1)
+            elif event == "ota_version_update":
+                target_mcu, new_ver = value
+                node.update_fw_version(target_mcu, new_ver)
+                next_heartbeat = now
+            elif event == "ota_drop":
+                log.warning("Giả lập mất mạng giữa chừng OTA và dừng gửi heartbeat")
+                client.disconnect()
+                client.loop_stop()
+                return 0
             elif event == "published":
                 mid, failed = value
                 if mid != pending:

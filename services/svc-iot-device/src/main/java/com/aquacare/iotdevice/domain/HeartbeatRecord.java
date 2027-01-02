@@ -12,7 +12,12 @@ import com.fasterxml.jackson.databind.JsonNode;
  * @param adcMask mặt nạ ADC thực tế trên bo (0..15, tùy chọn)
  */
 public record HeartbeatRecord(
-    long uptimeSec, String fwVersion, Integer rssi, Integer relayBitmap, Integer adcMask) {
+    long uptimeSec,
+    String fwVersion,
+    String stm32FwVersion,
+    Integer rssi,
+    Integer relayBitmap,
+    Integer adcMask) {
 
   public static final int MAX_FW_VERSION_LENGTH = 64;
 
@@ -27,6 +32,14 @@ public record HeartbeatRecord(
     if (fwVersion.length() > MAX_FW_VERSION_LENGTH) {
       throw new IllegalArgumentException("fwVersion không được vượt quá 64 ký tự");
     }
+    if (stm32FwVersion != null) {
+      stm32FwVersion = stm32FwVersion.trim();
+      if (stm32FwVersion.isEmpty()) {
+        stm32FwVersion = null;
+      } else if (stm32FwVersion.length() > MAX_FW_VERSION_LENGTH) {
+        throw new IllegalArgumentException("stm32FwVersion không được vượt quá 64 ký tự");
+      }
+    }
     if (relayBitmap != null && (relayBitmap < 0 || relayBitmap > 255)) {
       throw new IllegalArgumentException("relayBitmap phải nằm trong [0, 255]");
     }
@@ -35,8 +48,13 @@ public record HeartbeatRecord(
     }
   }
 
+  public HeartbeatRecord(
+      long uptimeSec, String fwVersion, Integer rssi, Integer relayBitmap, Integer adcMask) {
+    this(uptimeSec, fwVersion, null, rssi, relayBitmap, adcMask);
+  }
+
   public HeartbeatRecord(long uptimeSec, String fwVersion, Integer rssi) {
-    this(uptimeSec, fwVersion, rssi, null, null);
+    this(uptimeSec, fwVersion, null, rssi, null, null);
   }
 
   /**
@@ -68,11 +86,30 @@ public record HeartbeatRecord(
       throw new IllegalArgumentException("fwVersion phải có từ 1 đến 64 ký tự");
     }
 
+    String stm32FwVersion = parseOptionalVersion(root, "stm32FwVersion");
     Integer rssi = parseOptionalInt(root, "rssi");
     Integer relayBitmap = parseOptionalInt(root, "relayBitmap");
     Integer adcMask = parseOptionalInt(root, "adcMask");
 
-    return new HeartbeatRecord(uptimeSec, fwVersion, rssi, relayBitmap, adcMask);
+    return new HeartbeatRecord(uptimeSec, fwVersion, stm32FwVersion, rssi, relayBitmap, adcMask);
+  }
+
+  private static String parseOptionalVersion(JsonNode root, String field) {
+    JsonNode node = root.get(field);
+    if (node == null || node.isNull()) {
+      return null;
+    }
+    if (!node.isTextual()) {
+      throw new IllegalArgumentException(field + " phải là chuỗi");
+    }
+    String trimmed = node.asText().trim();
+    if (trimmed.isEmpty()) {
+      return null;
+    }
+    if (trimmed.length() > MAX_FW_VERSION_LENGTH) {
+      throw new IllegalArgumentException(field + " phải có từ 1 đến 64 ký tự");
+    }
+    return trimmed;
   }
 
   private static Integer parseOptionalInt(JsonNode root, String field) {

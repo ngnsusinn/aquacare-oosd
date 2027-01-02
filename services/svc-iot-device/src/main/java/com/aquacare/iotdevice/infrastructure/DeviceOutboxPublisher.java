@@ -41,6 +41,12 @@ public class DeviceOutboxPublisher {
   public static final String ROUTING_THRESHOLD_RECOVERED = "device.threshold.recovered";
   public static final String EVENT_THRESHOLD_RECOVERED = "ThresholdRecovered";
 
+  public static final String AGGREGATE_TYPE_OTA = "OTA";
+  public static final String ROUTING_AUDIT_SENSITIVE_ACTION = "audit.sensitive-action.performed";
+  public static final String EVENT_SENSITIVE_ACTION = "SensitiveActionPerformed";
+  public static final String AUDIT_ACTION_OTA_RELEASED = "OTA_RELEASED";
+  public static final String AUDIT_ACTION_OTA_TRIGGERED = "OTA_TRIGGERED";
+
   private final DeviceOutboxRepository outboxRepository;
   private final DeviceOutboxRelay outboxRelay;
   private final ObjectMapper objectMapper;
@@ -192,6 +198,75 @@ public class DeviceOutboxPublisher {
         thresholdAggregateId(pondId, channel),
         EVENT_THRESHOLD_RECOVERED,
         ROUTING_THRESHOLD_RECOVERED,
+        occurredAt,
+        body);
+  }
+
+  /**
+   * Ghi bản ghi kiểm toán {@code SensitiveActionPerformed} ({@code actionCode=OTA_RELEASED}) vào
+   * outbox trong cùng giao dịch lưu {@code firmware_releases} (NFR-SEC-004, OOP-57).
+   */
+  public UUID appendOtaReleasedAudit(
+      UUID releaseId,
+      UUID actorUserId,
+      String versionTag,
+      String targetMcu,
+      String sha256,
+      long sizeBytes,
+      String signatureAlgo,
+      Instant occurredAt) {
+    Map<String, Object> detail = new LinkedHashMap<>();
+    detail.put("releaseId", releaseId.toString());
+    detail.put("versionTag", versionTag);
+    detail.put("targetMcu", targetMcu);
+    detail.put("sha256", sha256);
+    detail.put("sizeBytes", sizeBytes);
+    detail.put("signatureAlgo", signatureAlgo);
+    return appendSensitiveActionAudit(
+        releaseId.toString(), actorUserId, AUDIT_ACTION_OTA_RELEASED, detail, occurredAt);
+  }
+
+  /**
+   * Ghi bản ghi kiểm toán {@code SensitiveActionPerformed} ({@code actionCode=OTA_TRIGGERED}) vào
+   * outbox trong cùng giao dịch tạo {@code ota_jobs} (NFR-SEC-004, OOP-57).
+   */
+  public UUID appendOtaTriggeredAudit(
+      UUID jobId,
+      String commandId,
+      UUID pondId,
+      String colonMac,
+      UUID releaseId,
+      String versionTag,
+      String targetMcu,
+      UUID actorUserId,
+      Instant occurredAt) {
+    Map<String, Object> detail = new LinkedHashMap<>();
+    detail.put("jobId", jobId.toString());
+    detail.put("commandId", commandId);
+    detail.put("pondId", pondId.toString());
+    detail.put("deviceMac", colonMac);
+    detail.put("releaseId", releaseId.toString());
+    detail.put("versionTag", versionTag);
+    detail.put("targetMcu", targetMcu);
+    return appendSensitiveActionAudit(
+        jobId.toString(), actorUserId, AUDIT_ACTION_OTA_TRIGGERED, detail, occurredAt);
+  }
+
+  private UUID appendSensitiveActionAudit(
+      String aggregateId,
+      UUID actorUserId,
+      String actionCode,
+      Map<String, Object> detail,
+      Instant occurredAt) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("actorUserId", actorUserId.toString());
+    body.put("actionCode", actionCode);
+    body.put("detail", detail);
+    return appendEvent(
+        AGGREGATE_TYPE_OTA,
+        aggregateId,
+        EVENT_SENSITIVE_ACTION,
+        ROUTING_AUDIT_SENSITIVE_ACTION,
         occurredAt,
         body);
   }

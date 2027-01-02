@@ -22,6 +22,7 @@ public record DeviceRuntimeState(
     Instant levelMaskUpdatedAt,
     int relayBitmap,
     String currentFwVersion,
+    String stm32FwVersion,
     Long lastUptimeSec,
     Integer lastRssi,
     boolean online,
