@@ -177,6 +177,129 @@ class BuildCommandTests(unittest.TestCase):
             "rtsps://CAM-02:pond2_secret_key@api.example.com:8322/cameras/CAM-02",
         )
 
+    def test_multiformat_stream_and_file_commands(self) -> None:
+        # 1. Local MPEG-TS (.ts) with auto sourceType & auto audioMode -> -re -stream_loop -1, -c:v copy -an
+        ts_cam = relay.CameraConfig(
+            camera_code="CAM-TS-01",
+            publish_key="key_ts_1234",
+            source_type="auto",
+            source_url="/videos/pond.ts",
+            audio_mode="auto",
+        )
+        ts_cmd = relay.build_ffmpeg_command(self.settings, ts_cam)
+        in_idx = ts_cmd.index("-i")
+        self.assertEqual(ts_cmd[in_idx - 3 : in_idx + 2], ["-re", "-stream_loop", "-1", "-i", "/videos/pond.ts"])
+        self.assertIn("-map", ts_cmd)
+        self.assertIn("-c:v", ts_cmd)
+        self.assertIn("-an", ts_cmd)
+
+        # 2. Local MPEG-TS (.ts) with explicit audio_mode="aac" keeps video copy and encodes audio to AAC
+        ts_aac_cam = relay.CameraConfig(
+            camera_code="CAM-TS-02",
+            publish_key="key_ts_5678",
+            source_type="file",
+            source_url="/videos/pond.ts",
+            audio_mode="aac",
+        )
+        ts_aac_cmd = relay.build_ffmpeg_command(self.settings, ts_aac_cam)
+        self.assertEqual(ts_aac_cmd[ts_aac_cmd.index("-c:v") + 1], "copy")
+        self.assertEqual(ts_aac_cmd[ts_aac_cmd.index("-c:a") + 1], "aac")
+
+        # 3. Remote HTTPS MPEG-DASH (.mpd) with auto sourceType -> stream, -rw_timeout, -c copy
+        mpd_cam = relay.CameraConfig(
+            camera_code="CAM-MPD-01",
+            publish_key="key_mpd_1234",
+            source_type="auto",
+            source_url="https://media.example.com/live/pond1/stream.mpd?token=topsecret",
+            audio_mode="auto",
+        )
+        mpd_cmd = relay.build_ffmpeg_command(self.settings, mpd_cam)
+        self.assertIn("-rw_timeout", mpd_cmd)
+        self.assertEqual(mpd_cmd[mpd_cmd.index("-rw_timeout") + 1], "10000000")
+        self.assertNotIn("-stream_loop", mpd_cmd)
+        self.assertNotIn("-re", mpd_cmd)
+        self.assertEqual(mpd_cmd[mpd_cmd.index("-c") + 1], "copy")
+
+        # 4. Remote HTTP progressive .ts / .mp4 -> -rw_timeout, -re, -stream_loop -1
+        http_mp4_cam = relay.CameraConfig(
+            camera_code="CAM-HTTP-MP4",
+            publish_key="key_http_mp4",
+            source_type="stream",
+            source_url="http://192.168.1.90:8080/videos/pond2.mp4",
+            audio_mode="auto",
+        )
+        http_mp4_cmd = relay.build_ffmpeg_command(self.settings, http_mp4_cam)
+        self.assertIn("-rw_timeout", http_mp4_cmd)
+        self.assertIn("-re", http_mp4_cmd)
+        self.assertIn("-stream_loop", http_mp4_cmd)
+        self.assertEqual(http_mp4_cmd[http_mp4_cmd.index("-c") + 1], "copy")
+
+        # 5. Remote HLS (.m3u8) with auto -> -rw_timeout, no -stream_loop, -c:v copy -an
+        hls_cam = relay.CameraConfig(
+            camera_code="CAM-HLS-01",
+            publish_key="key_hls_1234",
+            source_type="stream",
+            source_url="https://stream.example.com/pond/index.m3u8",
+            audio_mode="auto",
+        )
+        hls_cmd = relay.build_ffmpeg_command(self.settings, hls_cam)
+        self.assertIn("-rw_timeout", hls_cmd)
+        self.assertNotIn("-stream_loop", hls_cmd)
+        self.assertIn("-c:v", hls_cmd)
+        self.assertIn("-an", hls_cmd)
+
+        # 6. RTMP and SRT streams accepted cleanly
+        rtmp_cam = relay.CameraConfig(
+            camera_code="CAM-RTMP-01",
+            publish_key="key_rtmp_1234",
+            source_type="auto",
+            source_url="rtmp://192.168.1.77/live/pond1",
+        )
+        rtmp_cmd = relay.build_ffmpeg_command(self.settings, rtmp_cam)
+        self.assertIn("-rw_timeout", rtmp_cmd)
+        self.assertEqual(rtmp_cmd[rtmp_cmd.index("-c") + 1], "copy")
+
+        srt_cam = relay.CameraConfig(
+            camera_code="CAM-SRT-01",
+            publish_key="key_srt_1234",
+            source_type="auto",
+            source_url="srt://192.168.1.78:9000?mode=caller",
+        )
+        srt_cmd = relay.build_ffmpeg_command(self.settings, srt_cam)
+        self.assertNotIn("-rw_timeout", srt_cmd)
+        self.assertEqual(srt_cmd[srt_cmd.index("-c") + 1], "copy")
+
+        # 7. Local Windows path (C:\videos\demo.mpd) treated as local file, NOT URL scheme 'c'
+        win_cam = relay.CameraConfig(
+            camera_code="CAM-WIN-01",
+            publish_key="key_win_1234",
+            source_type="auto",
+            source_url=r"C:\videos\demo.mpd",
+        )
+        self.assertEqual(relay.resolve_source_kind(win_cam.source_type, win_cam.source_url), "file")
+        win_cmd = relay.build_ffmpeg_command(self.settings, win_cam)
+        self.assertIn("-re", win_cmd)
+        self.assertIn("-stream_loop", win_cmd)
+        self.assertEqual(win_cmd[win_cmd.index("-i") + 1], r"C:\videos\demo.mpd")
+
+    def test_redaction_covers_http_rtmp_and_query_tokens(self) -> None:
+        cam = relay.CameraConfig(
+            camera_code="CAM-SEC-01",
+            publish_key="pub_secret_xyz",
+            source_type="auto",
+            source_url="https://camuser:campass99@cdn.example.com/live/stream.mpd?token=BearerTokenSecret123",
+        )
+        secrets = relay.extract_secrets([cam])
+        line = (
+            "Opening https://camuser:campass99@cdn.example.com/live/stream.mpd?token=BearerTokenSecret123 "
+            "and pushing rtmp://user:pass@host/live with BearerTokenSecret123"
+        )
+        redacted = relay.redact_secrets(line, secrets)
+        self.assertNotIn("campass99", redacted)
+        self.assertNotIn("BearerTokenSecret123", redacted)
+        self.assertIn("https://***:***@cdn.example.com/live/stream.mpd?token=***", redacted)
+        self.assertIn("rtmp://***:***@host/live", redacted)
+
     def test_url_encoding_special_characters_in_publish_key(self) -> None:
         cam = relay.CameraConfig(
             camera_code="CAM-99",

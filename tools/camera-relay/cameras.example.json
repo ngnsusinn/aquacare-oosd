@@ -2,19 +2,19 @@
   "cameras": [
     {
       "cameraCode": "${CAMERA_1_CODE:-CAM-01}",
-      "label": "Ao 1 - Tapo C222 (LAN RTSP)",
-      "sourceType": "rtsp",
+      "label": "Ao 1 - Tapo C222 (LAN RTSP) hoac luong HTTP/HLS/DASH",
+      "sourceType": "${CAMERA_1_SOURCE_TYPE:-auto}",
       "sourceUrl": "${CAMERA_1_SOURCE_URL}",
       "publishKey": "${CAMERA_1_PUBLISH_KEY}",
-      "audioMode": "${CAMERA_1_AUDIO_MODE:-copy}"
+      "audioMode": "${CAMERA_1_AUDIO_MODE:-auto}"
     },
     {
       "cameraCode": "${CAMERA_2_CODE:-CAM-02}",
-      "label": "Ao 2 - Video demo ghi san (MP4)",
-      "sourceType": "file",
+      "label": "Ao 2 - File video/stream (.mp4, .ts, .mpd, .m3u8, .mkv, ...)",
+      "sourceType": "${CAMERA_2_SOURCE_TYPE:-auto}",
       "sourceUrl": "${CAMERA_2_VIDEO_FILE:-/videos/pond2-demo.mp4}",
       "publishKey": "${CAMERA_2_PUBLISH_KEY}",
-      "audioMode": "${CAMERA_2_AUDIO_MODE:-copy}"
+      "audioMode": "${CAMERA_2_AUDIO_MODE:-auto}"
     }
   ]
 }

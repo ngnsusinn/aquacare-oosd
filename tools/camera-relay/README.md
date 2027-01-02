@@ -1,33 +1,40 @@
 # AquaCare Edge Camera Relay (`tools/camera-relay`)
 
-Bộ relay FFmpeg đóng gói Docker chạy trên máy tính/thiết bị tại mạng LAN trại nuôi (hoặc laptop demo) để kéo luồng camera nội bộ (RTSP) / video MP4 demo và đẩy chủ động (**outbound-only**) lên MediaMTX trên VPS qua giao thức **RTSPS mã hóa (cổng `8322`)**.
+Bộ relay FFmpeg đóng gói Docker chạy trên máy tính/thiết bị tại mạng LAN trại nuôi (hoặc laptop demo) để kéo luồng camera/video đầu vào từ **nhiều định dạng và giao thức khác nhau** (RTSP/RTSPS, HTTP/HTTPS `.m3u8`/`.mpd`/`.ts`/`.mp4`, RTMP/RTMPS, SRT, UDP/RTP/TCP, hoặc file cục bộ `.mp4`, `.ts`, `.mpd`, `.m3u8`, `.mkv`, `.mov`, `.webm`, `.flv`, ...) và đẩy chủ động (**outbound-only**) lên MediaMTX trên VPS qua giao thức **RTSPS mã hóa (cổng `8322`)**.
 
 ---
 
 ## 1. Kiến trúc & Nguyên tắc Bảo mật
 
 ```text
-[Tapo C222 LAN RTSP :554] ──┐
-                            ├──▶ [Docker: camera-relay (FFmpeg -c copy)]
-[Video demo MP4 /videos/] ──┘              │
-                                           │ Outbound TCP + TLS (RTSPS :8322)
-                                           │ Không cần mở cổng (port forward) router trại!
-                                           ▼
-                         [VPS MediaMTX :8322 /cameras/{cameraCode}]
-                                           │
-                                           ▼
-                            [Chủ ao xem qua WebRTC / HLS / RTSPS]
+[Tapo C222 LAN RTSP :554] ──────────┐
+[HTTP/HLS/DASH (.m3u8, .mpd, .ts)] ─┼──▶ [Docker: camera-relay (FFmpeg stream copy)]
+[File local (.mp4, .ts, .mpd, ...)] ┘              │
+                                                   │ Outbound TCP + TLS (RTSPS :8322)
+                                                   │ Không cần mở cổng (port forward) router trại!
+                                                   ▼
+                                 [VPS MediaMTX :8322 /cameras/{cameraCode}]
+                                                   │
+                                                   ▼
+                                    [Chủ ao xem qua WebRTC / HLS / RTSPS]
 ```
 
+- **Hỗ trợ đa định dạng nguồn (`sourceType: "auto"` mặc định)**:
+  - **Camera / luồng mạng**: `rtsp://`, `rtsps://`, `http://`, `https://` (HLS `.m3u8`, MPEG-DASH `.mpd`, MPEG-TS `.ts`, progressive `.mp4`/`.mkv`/`.flv`/`.webm`), `rtmp://`, `rtmps://`, `srt://`, `udp://`, `rtp://`, `tcp://`.
+  - **File quay sẵn cục bộ**: `.mp4`, `.ts`, `.m2ts`, `.mpd`, `.m3u8`, `.mkv`, `.mov`, `.flv`, `.webm`, `.avi`, `.m4v`, ... (mọi định dạng FFmpeg đọc được).
+  - Giá trị `sourceType`: `"auto"` (tự nhận diện theo scheme/đường dẫn), `"rtsp"`, `"stream"`, hoặc `"file"`.
 - **Không mở cổng router tại trại**: Kết nối hoàn toàn một chiều đi ra ngoài (`outbound TCP :8322`), hoạt động bình thường sau NAT/CGNAT hoặc 4G hotspot.
-- **Zero re-encoding (`-c copy`)**: FFmpeg sao chép trực tiếp luồng H.264/H.265 + audio (`-c copy`, hoặc `-c:v copy -an` khi đặt `audioMode: "none"`), tiêu thụ CPU rất thấp và giữ độ trễ nhỏ nhất.
+- **Zero video re-encoding (`-c copy` / `-c:v copy`)**:
+  - `audioMode: "auto"` (mặc định): dùng `-c copy` cho RTSP/MP4/MPD/MKV/MOV/FLV/WEBM; riêng với MPEG-TS/HLS (`.ts`, `.m2ts`, `.m3u8`) tự chọn `-c:v copy -an` để tránh lỗi ADTS AAC không có global header của RTSP muxer mà vẫn không mã hóa lại video.
+  - Có thể chỉ định tường minh `audioMode`: `"copy"` (`-c copy`), `"none"` (`-c:v copy -an`), hoặc `"aac"` (`-c:v copy -c:a aac` nếu cần giữ âm thanh từ nguồn `.ts`/`.m3u8`).
+  - Hỗ trợ tùy chọn `loop` (`auto` | `true` | `false`) và `realtime` (`auto` | `true` | `false`) theo từng camera.
 - **Mã hóa & xác thực TLS nghiêm ngặt**: Mặc định từ chối `rtsp://` không mã hóa (chỉ cho phép `rtsps://` trừ khi cố ý bật `ALLOW_INSECURE_RTSP=true` lúc test loopback nội bộ) và bật `-tls_verify 1`.
 - **Cô lập nhiều camera đồng thời**: Mỗi camera chạy trong một worker thread riêng; camera Ao 1 mất điện hoặc đứt mạng **không bao giờ** làm gián đoạn luồng camera Ao 2.
 - **Tự động kết nối lại (Auto-reconnect)**:
-  - Đầu vào RTSP đặt `-rtsp_transport tcp -timeout <INPUT_TIMEOUT_SECONDS * 1_000_000>` (mặc định 10 giây) để FFmpeg thoát sớm khi camera mất nguồn/mất mạng thay vì treo vô hạn.
+  - Đầu vào RTSP đặt `-rtsp_transport tcp -timeout <INPUT_TIMEOUT_SECONDS * 1_000_000>` và đầu vào HTTP/RTMP/TCP đặt `-rw_timeout <INPUT_TIMEOUT_SECONDS * 1_000_000>` (mặc định 10 giây) để FFmpeg thoát sớm khi mất nguồn/mất mạng thay vì treo vô hạn.
   - Thử lại theo **exponential backoff** (`2s → 4s → 8s → 16s → 30s` kèm jitter nhẹ), và tự động reset về `2s` nếu phiên truyền chạy ổn định `>= 30s`.
   - Có watchdog tự ngắt và khởi động lại FFmpeg nếu tiến trình bị treo không xuất tiến độ quá `STALL_TIMEOUT_SECONDS`.
-- **Không rò rỉ thông tin nhạy cảm vào log**: Toàn bộ `publishKey` (cả bản thô lẫn bản URL-encoded) và mật khẩu trong URL `rtsp(s)://user:pass@...` đều được tự động che thành `***` / `rtsp(s)://***:***@` trước khi ghi log hoặc in stderr của FFmpeg.
+- **Không rò rỉ thông tin nhạy cảm vào log**: Toàn bộ `publishKey` (cả bản thô lẫn bản URL-encoded), thông tin đăng nhập trong mọi URL (`scheme://user:pass@...`) và các tham số truy vấn nhạy cảm (`?token=`, `?key=`, `?password=`, ...) đều được che thành `***` trước khi ghi log hoặc in stderr của FFmpeg.
 - **Container ít đặc quyền**: Chạy với non-root user `10001:10001` (`aquacare`), `read_only: true`, `no-new-privileges:true`, và `HEALTHCHECK` kiểm tra file heartbeat `/tmp/relay-healthy`.
 
 ---
@@ -123,7 +130,7 @@ Chạy các lệnh sau trong thư mục `tools/camera-relay/`:
    ```
    *(Trên PowerShell Windows: `Copy-Item .env.example .env; Copy-Item cameras.example.json cameras.json`)*
 
-2. Đặt một file video mẫu H.264/AAC (`.mp4`) vào:
+2. Đặt file video/stream mẫu (`.mp4`, `.ts`, `.mpd`, `.m3u8`, `.mkv`, ...) vào thư mục `tools/camera-relay/videos/` (ví dụ `tools/camera-relay/videos/pond2-demo.mp4` hoặc `pond2-demo.ts`), hoặc dùng trực tiếp URL HTTP/HTTPS (`.mpd`, `.m3u8`, `.ts`, `.mp4`), RTMP, SRT:
    ```text
    tools/camera-relay/videos/pond2-demo.mp4
    ```
@@ -131,10 +138,10 @@ Chạy các lệnh sau trong thư mục `tools/camera-relay/`:
 3. Mở `.env` và điền:
    - `VPS_INGEST_BASE_URL=rtsps://<API_DOMAIN>:8322`
    - `CAMERA_1_CODE=CAM-01`, `CAMERA_1_PUBLISH_KEY=<khóa CAM-01>`, `CAMERA_1_SOURCE_URL=rtsp://<user>:<pass>@<IP_TAPO>:554/stream1`
-   - `CAMERA_2_CODE=CAM-02`, `CAMERA_2_PUBLISH_KEY=<khóa CAM-02>`, `CAMERA_2_VIDEO_FILE=/videos/pond2-demo.mp4`
-   - Nếu audio của camera gây lỗi codec trên MediaMTX/WebRTC, đổi `CAMERA_1_AUDIO_MODE=none` (sẽ dùng `-c:v copy -an`).
+   - `CAMERA_2_CODE=CAM-02`, `CAMERA_2_PUBLISH_KEY=<khóa CAM-02>`, `CAMERA_2_VIDEO_FILE=/videos/pond2-demo.mp4` (hoặc `/videos/pond2.ts`, `/videos/dash/stream.mpd`, `https://.../stream.mpd`, `https://.../index.m3u8`, ...)
+   - `CAMERA_1_AUDIO_MODE=auto` (mặc định: giữ audio `-c copy` cho RTSP/MP4/MPD, bỏ audio `-c:v copy -an` cho `.ts`/`.m3u8`; có thể đổi sang `none`, `copy`, hoặc `aac`).
 
-> **Lưu ý:** File `.env`, `cameras.json` và các file video `videos/*.mp4` đều đã được đưa vào `.gitignore`. File `cameras.json` chỉ dùng placeholder `${...}` nên không lưu trực tiếp mật khẩu/khóa đẩy luồng.
+> **Lưu ý:** File `.env`, `cameras.json` và các file media trong `videos/` (`.mp4`, `.ts`, `.mpd`, `.m3u8`, `.m4s`, `.mkv`, `.mov`, `.webm`, `.flv`, `.avi`) đều đã được đưa vào `.gitignore`. File `cameras.json` chỉ dùng placeholder `${...}` nên không lưu trực tiếp mật khẩu/khóa đẩy luồng.
 
 ### Bước 4.2: Khởi chạy Docker Compose
 

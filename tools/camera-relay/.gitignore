@@ -3,5 +3,13 @@ cameras.json
 videos/*.mp4
 videos/*.mkv
 videos/*.ts
+videos/*.m2ts
+videos/*.mpd
+videos/*.m3u8
+videos/*.m4s
+videos/*.mov
+videos/*.webm
+videos/*.flv
+videos/*.avi
 __pycache__/
 *.pyc

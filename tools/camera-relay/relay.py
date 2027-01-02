@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """AquaCare Edge Camera Relay.
 
-Pulls local LAN RTSP camera streams or pre-recorded demo video files and pushes
-them outbound to the VPS MediaMTX ingest endpoint over encrypted RTSPS (:8322)
-using FFmpeg stream copy (-c copy) with zero re-encoding.
+Pulls local LAN cameras (RTSP/RTSPS), network media streams (HTTP/HTTPS HLS .m3u8,
+MPEG-DASH .mpd, MPEG-TS .ts, MP4, RTMP/RTMPS, SRT, UDP/RTP/TCP), or local video
+files (.mp4, .ts, .mpd, .mkv, .mov, .webm, .flv, etc.) and pushes them outbound to
+the VPS MediaMTX ingest endpoint over encrypted RTSPS (:8322) using FFmpeg stream
+copy (-c:v copy / -c copy) with zero video re-encoding.
 """
 
 from __future__ import annotations
@@ -25,12 +27,34 @@ from urllib.parse import quote, unquote, urlsplit
 
 CAMERA_CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{2,63}$")
 ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
-RTSP_CREDENTIAL_URL_RE = re.compile(r"(rtsps?://)([^/\s@]+)@", re.IGNORECASE)
+CREDENTIAL_URL_RE = re.compile(r"([a-z][a-z0-9+.-]*://)([^/\s@]+)@", re.IGNORECASE)
+SENSITIVE_QUERY_RE = re.compile(
+    r"([?&](?:token|password|pass|passphrase|key|publishkey|secret|auth|signature|sig)=)([^&\s'\"]+)",
+    re.IGNORECASE,
+)
+WINDOWS_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 INDEXED_CAMERA_ENV_RE = re.compile(r"^CAMERA_(\d+)_([A-Z0-9_]+)$")
 FFMPEG_STATS_LINE_RE = re.compile(r"^\s*(frame|size)=\s*(\d+|N/A)")
 
-VALID_SOURCE_TYPES = frozenset({"rtsp", "file"})
-VALID_AUDIO_MODES = frozenset({"copy", "none"})
+VALID_SOURCE_TYPES = frozenset({"auto", "rtsp", "stream", "file"})
+VALID_AUDIO_MODES = frozenset({"auto", "copy", "none", "aac"})
+VALID_TRI_STATES = frozenset({"auto", "true", "false"})
+
+SUPPORTED_NETWORK_SCHEMES = frozenset(
+    {"rtsp", "rtsps", "http", "https", "rtmp", "rtmps", "srt", "udp", "rtp", "tcp"}
+)
+RTSP_SCHEMES = frozenset({"rtsp", "rtsps"})
+HTTP_SCHEMES = frozenset({"http", "https"})
+RW_TIMEOUT_SCHEMES = frozenset({"http", "https", "rtmp", "rtmps", "tcp"})
+
+# Containers whose ADTS AAC audio lacks global headers required by FFmpeg's RTSP muxer.
+ADTS_AUDIO_EXTENSIONS = frozenset({".ts", ".m2ts", ".mts", ".m3u8"})
+# Finite container/VOD extensions paced in real-time by default over HTTP(S).
+FINITE_HTTP_EXTENSIONS = frozenset(
+    {".mp4", ".m4v", ".ts", ".m2ts", ".mts", ".mkv", ".mov", ".flv", ".webm", ".avi", ".mpg", ".mpeg"}
+)
+# Manifest extensions where FFmpeg demuxer may not support -stream_loop -1 reliably.
+NON_LOOPING_MANIFEST_EXTENSIONS = frozenset({".m3u8"})
 
 
 class ConfigError(ValueError):
@@ -64,12 +88,78 @@ class CameraConfig:
 
     camera_code: str
     publish_key: str
-    source_type: str
-    source_url: str
-    audio_mode: str = "copy"
+    source_type: str = "auto"
+    source_url: str = ""
+    audio_mode: str = "auto"
     label: str = ""
     input_timeout_seconds: int | None = None
+    loop: str = "auto"
+    realtime: str = "auto"
     enabled: bool = True
+
+
+def parse_tri_state(value: Any, *, field_name: str, default: str = "auto") -> str:
+    """Parse an 'auto' | 'true' | 'false' option from env string or JSON value."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = str(value).strip().lower()
+    if text == "":
+        return default
+    if text == "auto":
+        return "auto"
+    if text in {"1", "true", "yes", "on"}:
+        return "true"
+    if text in {"0", "false", "no", "off"}:
+        return "false"
+    raise ConfigError(
+        f"Invalid tri-state value for {field_name}: {value!r} (expected auto, true, or false)"
+    )
+
+
+def _extract_url_scheme(source_url: str) -> str:
+    """Return lowercase URL scheme, treating Windows drive paths (C:\\...) as local paths."""
+    if WINDOWS_DRIVE_PATH_RE.match(source_url):
+        return ""
+    return urlsplit(source_url).scheme.lower()
+
+
+def _extract_source_extension(source_url: str) -> str:
+    """Return lowercase file extension from a local path or URL path (ignoring query)."""
+    scheme = _extract_url_scheme(source_url)
+    path_part = urlsplit(source_url).path if scheme else source_url
+    return Path(path_part).suffix.lower()
+
+
+def resolve_source_kind(source_type: str, source_url: str) -> str:
+    """Resolve effective source kind ('rtsp', 'stream', or 'file') from type and URL."""
+    normalized_type = (source_type or "auto").strip().lower()
+    scheme = _extract_url_scheme(source_url)
+    if normalized_type == "file":
+        return "file"
+    if normalized_type == "rtsp":
+        return "rtsp"
+    if normalized_type == "stream":
+        return "rtsp" if scheme in RTSP_SCHEMES else "stream"
+    # auto
+    if scheme in RTSP_SCHEMES:
+        return "rtsp"
+    if scheme in SUPPORTED_NETWORK_SCHEMES:
+        return "stream"
+    return "file"
+
+
+def resolve_local_file_path(source_url: str) -> str:
+    """Convert a local path or file:// URI into a filesystem path."""
+    scheme = _extract_url_scheme(source_url)
+    if scheme == "file":
+        parsed = urlsplit(source_url)
+        raw_path = unquote(parsed.path)
+        if raw_path.startswith("/") and len(raw_path) >= 3 and raw_path[2] == ":":
+            raw_path = raw_path[1:]
+        return raw_path
+    return source_url
 
 
 def parse_bool(value: Any, *, field_name: str, default: bool = False) -> bool:
@@ -175,7 +265,7 @@ def validate_camera_config(camera: CameraConfig) -> CameraConfig:
             f"Camera {camera.camera_code}: publishKey must not contain newline characters"
         )
 
-    source_type = (camera.source_type or "").strip().lower()
+    source_type = (camera.source_type or "auto").strip().lower()
     if source_type not in VALID_SOURCE_TYPES:
         raise ConfigError(
             f"Camera {camera.camera_code}: sourceType must be one of {sorted(VALID_SOURCE_TYPES)}, "
@@ -186,19 +276,44 @@ def validate_camera_config(camera: CameraConfig) -> CameraConfig:
     if not source_url:
         raise ConfigError(f"Camera {camera.camera_code}: sourceUrl is required")
 
+    scheme = _extract_url_scheme(source_url)
     if source_type == "rtsp":
         parsed_src = urlsplit(source_url)
-        if parsed_src.scheme.lower() not in {"rtsp", "rtsps"} or not parsed_src.hostname:
+        if scheme not in RTSP_SCHEMES or not parsed_src.hostname:
             raise ConfigError(
                 f"Camera {camera.camera_code}: RTSP sourceUrl must be a valid rtsp:// or rtsps:// URL"
             )
+    elif source_type == "stream":
+        parsed_src = urlsplit(source_url)
+        if scheme not in SUPPORTED_NETWORK_SCHEMES or not parsed_src.hostname:
+            raise ConfigError(
+                f"Camera {camera.camera_code}: stream sourceUrl must use a supported scheme "
+                f"{sorted(SUPPORTED_NETWORK_SCHEMES)} with a valid hostname"
+            )
+    elif source_type == "auto":
+        if scheme and scheme != "file":
+            parsed_src = urlsplit(source_url)
+            if scheme not in SUPPORTED_NETWORK_SCHEMES or not parsed_src.hostname:
+                raise ConfigError(
+                    f"Camera {camera.camera_code}: unsupported sourceUrl scheme {scheme!r}; "
+                    f"use a local file path or one of {sorted(SUPPORTED_NETWORK_SCHEMES)}"
+                )
+    elif source_type == "file":
+        if scheme and scheme != "file":
+            raise ConfigError(
+                f"Camera {camera.camera_code}: file sourceUrl must be a local file path or file:// URI, "
+                f"got scheme {scheme!r} (use sourceType='stream' or 'auto' for network URLs)"
+            )
 
-    audio_mode = (camera.audio_mode or "copy").strip().lower()
+    audio_mode = (camera.audio_mode or "auto").strip().lower()
     if audio_mode not in VALID_AUDIO_MODES:
         raise ConfigError(
             f"Camera {camera.camera_code}: audioMode must be one of {sorted(VALID_AUDIO_MODES)}, "
             f"got {camera.audio_mode!r}"
         )
+
+    loop_mode = parse_tri_state(camera.loop, field_name="loop", default="auto")
+    realtime_mode = parse_tri_state(camera.realtime, field_name="realtime", default="auto")
 
     if camera.input_timeout_seconds is not None and camera.input_timeout_seconds < 1:
         raise ConfigError(
@@ -213,6 +328,8 @@ def validate_camera_config(camera: CameraConfig) -> CameraConfig:
         audio_mode=audio_mode,
         label=camera.label.strip() if camera.label else "",
         input_timeout_seconds=camera.input_timeout_seconds,
+        loop=loop_mode,
+        realtime=realtime_mode,
         enabled=camera.enabled,
     )
 
@@ -262,11 +379,15 @@ def _camera_from_dict(raw: Mapping[str, Any]) -> CameraConfig:
     return CameraConfig(
         camera_code=str(_pick_field(raw, "cameraCode", "camera_code", default="")).strip(),
         publish_key=str(_pick_field(raw, "publishKey", "publish_key", default="")),
-        source_type=str(_pick_field(raw, "sourceType", "source_type", default="rtsp")).strip(),
+        source_type=str(_pick_field(raw, "sourceType", "source_type", default="auto")).strip(),
         source_url=str(_pick_field(raw, "sourceUrl", "source_url", default="")).strip(),
-        audio_mode=str(_pick_field(raw, "audioMode", "audio_mode", default="copy")).strip(),
+        audio_mode=str(_pick_field(raw, "audioMode", "audio_mode", default="auto")).strip(),
         label=str(_pick_field(raw, "label", default="")).strip(),
         input_timeout_seconds=timeout_val,
+        loop=parse_tri_state(_pick_field(raw, "loop", default="auto"), field_name="loop"),
+        realtime=parse_tri_state(
+            _pick_field(raw, "realtime", default="auto"), field_name="realtime"
+        ),
         enabled=enabled,
     )
 
@@ -309,11 +430,21 @@ def _load_cameras_from_env(env: Mapping[str, str]) -> list[CameraConfig]:
                 CameraConfig(
                     camera_code=group.get("CODE", "").strip(),
                     publish_key=group.get("PUBLISH_KEY", ""),
-                    source_type=group.get("SOURCE_TYPE", "rtsp").strip(),
+                    source_type=group.get("SOURCE_TYPE", "auto").strip() or "auto",
                     source_url=group.get("SOURCE_URL", "").strip(),
-                    audio_mode=group.get("AUDIO_MODE", "copy").strip(),
+                    audio_mode=group.get("AUDIO_MODE", "auto").strip() or "auto",
                     label=group.get("LABEL", "").strip(),
                     input_timeout_seconds=timeout_val,
+                    loop=parse_tri_state(
+                        group.get("LOOP"),
+                        field_name=f"CAMERA_{idx}_LOOP",
+                        default="auto",
+                    ),
+                    realtime=parse_tri_state(
+                        group.get("REALTIME"),
+                        field_name=f"CAMERA_{idx}_REALTIME",
+                        default="auto",
+                    ),
                     enabled=True,
                 )
             )
@@ -338,11 +469,21 @@ def _load_cameras_from_env(env: Mapping[str, str]) -> list[CameraConfig]:
             CameraConfig(
                 camera_code=env.get("CAMERA_CODE", "").strip(),
                 publish_key=env.get("CAMERA_PUBLISH_KEY", ""),
-                source_type=env.get("CAMERA_SOURCE_TYPE", "rtsp").strip(),
+                source_type=env.get("CAMERA_SOURCE_TYPE", "auto").strip() or "auto",
                 source_url=env.get("CAMERA_SOURCE_URL", "").strip(),
-                audio_mode=env.get("CAMERA_AUDIO_MODE", "copy").strip(),
+                audio_mode=env.get("CAMERA_AUDIO_MODE", "auto").strip() or "auto",
                 label=env.get("CAMERA_LABEL", "").strip(),
                 input_timeout_seconds=timeout_val,
+                loop=parse_tri_state(
+                    env.get("CAMERA_LOOP"),
+                    field_name="CAMERA_LOOP",
+                    default="auto",
+                ),
+                realtime=parse_tri_state(
+                    env.get("CAMERA_REALTIME"),
+                    field_name="CAMERA_REALTIME",
+                    default="auto",
+                ),
                 enabled=True,
             )
         )
@@ -497,13 +638,13 @@ def load_config(
 
 
 def extract_secrets(cameras: Sequence[CameraConfig]) -> list[str]:
-    """Collect all sensitive tokens (publishKeys and RTSP passwords) for redaction."""
+    """Collect all sensitive tokens (publishKeys and source URL credentials) for redaction."""
     secrets: set[str] = set()
     for cam in cameras:
         if cam.publish_key:
             secrets.add(cam.publish_key)
             secrets.add(quote(cam.publish_key, safe=""))
-        if cam.source_type == "rtsp" and cam.source_url:
+        if cam.source_url and _extract_url_scheme(cam.source_url) in SUPPORTED_NETWORK_SCHEMES:
             parsed = urlsplit(cam.source_url)
             if parsed.password:
                 for candidate in (
@@ -513,15 +654,21 @@ def extract_secrets(cameras: Sequence[CameraConfig]) -> list[str]:
                 ):
                     if len(candidate) >= 4:
                         secrets.add(candidate)
+            for match in SENSITIVE_QUERY_RE.finditer(cam.source_url):
+                val = match.group(2)
+                for candidate in (val, unquote(val)):
+                    if len(candidate) >= 4:
+                        secrets.add(candidate)
     return sorted((s for s in secrets if s), key=len, reverse=True)
 
 
 def redact_secrets(text: str, secrets: Sequence[str] = ()) -> str:
-    """Mask RTSP/RTSPS credentials and configured secrets in arbitrary log text."""
+    """Mask URL credentials, sensitive query params, and configured secrets in log text."""
     if not text:
         return text
 
-    redacted = RTSP_CREDENTIAL_URL_RE.sub(r"\1***:***@", text)
+    redacted = CREDENTIAL_URL_RE.sub(r"\1***:***@", text)
+    redacted = SENSITIVE_QUERY_RE.sub(r"\1***", redacted)
 
     expanded_secrets: set[str] = set()
     for secret in secrets:
@@ -535,8 +682,9 @@ def redact_secrets(text: str, secrets: Sequence[str] = ()) -> str:
             redacted = redacted.replace(secret, "***")
 
     # Run URL credential redaction again in case a secret containing '/' was
-    # replaced above and left 'rtsps://<user>:***@host' exposed.
-    redacted = RTSP_CREDENTIAL_URL_RE.sub(r"\1***:***@", redacted)
+    # replaced above and left 'scheme://<user>:***@host' exposed.
+    redacted = CREDENTIAL_URL_RE.sub(r"\1***:***@", redacted)
+    redacted = SENSITIVE_QUERY_RE.sub(r"\1***", redacted)
     return redacted
 
 
@@ -593,6 +741,16 @@ def build_ffmpeg_command(settings: RelaySettings, camera: CameraConfig) -> list[
     validated_camera = validate_camera_config(camera)
     destination_url = build_destination_url(settings, validated_camera)
     dest_scheme = urlsplit(destination_url).scheme.lower()
+    source_kind = resolve_source_kind(validated_camera.source_type, validated_camera.source_url)
+    source_scheme = _extract_url_scheme(validated_camera.source_url)
+    source_ext = _extract_source_extension(validated_camera.source_url)
+
+    timeout_seconds = (
+        validated_camera.input_timeout_seconds
+        if validated_camera.input_timeout_seconds is not None
+        else settings.input_timeout_seconds
+    )
+    timeout_microseconds = timeout_seconds * 1_000_000
 
     cmd: list[str] = [
         settings.ffmpeg_bin,
@@ -605,13 +763,7 @@ def build_ffmpeg_command(settings: RelaySettings, camera: CameraConfig) -> list[
         "5",
     ]
 
-    if validated_camera.source_type == "rtsp":
-        timeout_seconds = (
-            validated_camera.input_timeout_seconds
-            if validated_camera.input_timeout_seconds is not None
-            else settings.input_timeout_seconds
-        )
-        timeout_microseconds = timeout_seconds * 1_000_000
+    if source_kind == "rtsp":
         cmd.extend(
             [
                 "-rtsp_transport",
@@ -622,21 +774,59 @@ def build_ffmpeg_command(settings: RelaySettings, camera: CameraConfig) -> list[
                 validated_camera.source_url,
             ]
         )
-    else:
-        cmd.extend(
-            [
-                "-re",
-                "-stream_loop",
-                "-1",
-                "-i",
-                validated_camera.source_url,
-            ]
+    elif source_kind == "stream":
+        if source_scheme in RW_TIMEOUT_SCHEMES:
+            cmd.extend(["-rw_timeout", str(timeout_microseconds)])
+        use_realtime = (
+            validated_camera.realtime == "true"
+            or (
+                validated_camera.realtime == "auto"
+                and source_scheme in HTTP_SCHEMES
+                and source_ext in FINITE_HTTP_EXTENSIONS
+            )
         )
-
-    if validated_camera.audio_mode == "none":
-        cmd.extend(["-c:v", "copy", "-an"])
+        use_loop = (
+            validated_camera.loop == "true"
+            or (
+                validated_camera.loop == "auto"
+                and source_scheme in HTTP_SCHEMES
+                and source_ext in FINITE_HTTP_EXTENSIONS
+            )
+        )
+        if use_realtime:
+            cmd.append("-re")
+        if use_loop:
+            cmd.extend(["-stream_loop", "-1"])
+        cmd.extend(["-i", validated_camera.source_url])
     else:
-        cmd.extend(["-c", "copy"])
+        local_path = resolve_local_file_path(validated_camera.source_url)
+        use_realtime = validated_camera.realtime != "false"
+        use_loop = validated_camera.loop == "true" or (
+            validated_camera.loop == "auto"
+            and source_ext not in NON_LOOPING_MANIFEST_EXTENSIONS
+        )
+        if use_realtime:
+            cmd.append("-re")
+        if use_loop:
+            cmd.extend(["-stream_loop", "-1"])
+        cmd.extend(["-i", local_path])
+
+    effective_audio_mode = validated_camera.audio_mode
+    if effective_audio_mode == "auto":
+        if source_ext in ADTS_AUDIO_EXTENSIONS:
+            # MPEG-TS/HLS ADTS AAC lacks global headers required by FFmpeg's RTSP muxer;
+            # drop audio by default so video stays pure -c:v copy with zero re-encoding.
+            effective_audio_mode = "none"
+        else:
+            effective_audio_mode = "copy"
+
+    cmd.extend(["-map", "0:v:0"])
+    if effective_audio_mode == "none":
+        cmd.extend(["-c:v", "copy", "-an"])
+    elif effective_audio_mode == "aac":
+        cmd.extend(["-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac"])
+    else:
+        cmd.extend(["-map", "0:a:0?", "-c", "copy"])
 
     cmd.extend(["-f", "rtsp", "-rtsp_transport", "tcp"])
 
@@ -803,9 +993,15 @@ class CameraWorker:
             stalled = False
 
             try:
-                if self.camera.source_type == "file" and not os.path.isfile(
-                    self.camera.source_url
-                ):
+                source_kind = resolve_source_kind(
+                    self.camera.source_type, self.camera.source_url
+                )
+                local_path = (
+                    resolve_local_file_path(self.camera.source_url)
+                    if source_kind == "file"
+                    else ""
+                )
+                if source_kind == "file" and not os.path.isfile(local_path):
                     self.logger.error(
                         "[%s] Source video file not found: %s",
                         code,
