@@ -39,18 +39,8 @@ struct RuntimeStatus {
 
 class PortalWeb {
  public:
-  using StatusProvider = std::function<RuntimeStatus()>;
-  using ConfigSaveCallback = std::function<bool(const DeviceConfig& newCfg)>;
-  using ActionCallback = std::function<void()>;
-
-  void begin(const String& apSsid,
-             const String& portalPass,
-             DeviceConfig* cfg,
-             StatusProvider statusFn,
-             ConfigSaveCallback onSave,
-             ActionCallback onReset,
-             ActionCallback onReboot);
-
+  using WifiSave = std::function<bool(const String&, const String&)>;
+  void begin(const String& ssid, const String& pass, WifiSave save);
   void startAp();
   void stopAp();
   void ensureServerStarted();
@@ -69,32 +59,8 @@ class PortalWeb {
   uint32_t lastActivityMs_ = 0;
   bool serverStarted_ = false;
   bool apActive_ = false;
-  DeviceConfig* cfg_ = nullptr;
-  StatusProvider statusFn_;
-  ConfigSaveCallback onSave_;
-  ActionCallback onReset_;
-  ActionCallback onReboot_;
-
-  void setupRoutes();
-  bool isFromSoftAp();
-  bool authorize();
-  void handleRoot();
-  void handleApiStatus();
-  void handleSave();
-  void handleReset();
-  void handleReboot();
-  void handleCaptiveRedirect();
-  void handleNotFound();
-  void sendNoCacheHeaders();
-  void sendActionPage(int httpCode,
-                      const char* variant,
-                      const char* badgeLabel,
-                      const char* title,
-                      const String& message,
-                      const String& detailHtml,
-                      int refreshSec);
-
-  static String htmlEscape(const String& in);
+  WifiSave save_;
+  bool fromAp();
 };
 
 }  // namespace aquacare
