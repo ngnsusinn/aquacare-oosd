@@ -789,7 +789,19 @@ public class DeviceCommandService {
         if (prev.status() == CommandStatus.PENDING && prev.expiresAt().isAfter(now)) {
           continue;
         }
-        if (prev.status() == CommandStatus.TIMEOUT) {
+        if (prev.status() == CommandStatus.REJECTED_LOCAL) {
+          // Bo đã từ chối cục bộ bản lịch này: không gửi lại vô hạn mỗi chu kỳ heartbeat.
+          LOG.warn(
+              "Dừng tự gửi lại SET_RELAY_SCHEDULE commandId={} relay={} cho MAC {} vì bo đã trả"
+                  + " REJECTED_LOCAL",
+              cmdId,
+              item.relayCode(),
+              state.colonMac());
+          continue;
+        }
+        if (prev.status() == CommandStatus.TIMEOUT || prev.status() == CommandStatus.PENDING) {
+          // Giữ nguyên commandId khi gửi lại cùng bản lịch (contracts/asyncapi.yaml), kể cả khi
+          // lệnh PENDING vừa quá hạn trước lúc scheduler kịp chuyển sang TIMEOUT.
           toSend =
               commandRepository
                   .reactivateTimedOutCommand(compactMac, cmdId, expiresAt)
@@ -798,7 +810,7 @@ public class DeviceCommandService {
             continue;
           }
         } else {
-          // Đã kết thúc với trạng thái khác (vd REJECTED_LOCAL/SUPERSEDED): tạo commandId mới
+          // Trạng thái SUPERSEDED/khác: đánh dấu lệnh cũ kết thúc nếu cần và cấp commandId mới.
           cmdId = UUID.randomUUID().toString();
           scheduleRepository.upsertSchedule(
               compactMac,
@@ -871,8 +883,9 @@ public class DeviceCommandService {
       return;
     }
     if (state.logicalPondId() != null) {
-      liveHub.publishCommandResult(
-          state.logicalPondId(), CommandResultEvent.from(command, state, command.createdAt()));
+      // WsCommandResult.cmd trong contracts/asyncapi.yaml chỉ nhận [RELAY, SET_MASK];
+      // đồng bộ lịch chỉ phát WsDeviceStatus để giữ đúng hợp đồng WebSocket.
+      liveHub.publishDeviceStatus(state.logicalPondId(), DeviceStatusSnapshot.from(state));
     }
   }
 
@@ -889,7 +902,8 @@ public class DeviceCommandService {
     DeviceRuntimeState state = outcome.runtimeState();
     DeviceCommand command = outcome.command();
     Instant now = command.completedAt() != null ? command.completedAt() : clock.instant();
-    if (outcome.broadcastCommandResult()) {
+    if (outcome.broadcastCommandResult()
+        && command.commandType() != DeviceCommandType.SET_RELAY_SCHEDULE) {
       liveHub.publishCommandResult(
           command.logicalPondId(), CommandResultEvent.from(command, state, now));
     }
@@ -1090,8 +1104,10 @@ public class DeviceCommandService {
           state.colonMac(),
           state.relayBitmap(),
           state.activeAdcMask());
-      liveHub.publishCommandResult(
-          cmd.logicalPondId(), CommandResultEvent.from(cmd, state, cmd.completedAt()));
+      if (cmd.commandType() != DeviceCommandType.SET_RELAY_SCHEDULE) {
+        liveHub.publishCommandResult(
+            cmd.logicalPondId(), CommandResultEvent.from(cmd, state, cmd.completedAt()));
+      }
       if (state.logicalPondId() != null) {
         liveHub.publishDeviceStatus(state.logicalPondId(), DeviceStatusSnapshot.from(state));
       }

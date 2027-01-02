@@ -289,16 +289,16 @@
 .db-configure:hover,.db-configure:focus-visible{background:var(--navy);color:white}
 .db-featured .db-configure{margin-left:4px}
 .db-featured:has(.db-configure) .db-sensor-head{padding-right:94px}
-.db-switch button{width:60px;max-width:100%;min-height:44px;padding:0;background:transparent;
+.db-switch button[role=switch]{width:60px;max-width:100%;min-height:44px;padding:0;background:transparent;
   color:var(--navy);border:none;position:relative;border-radius:22px;display:grid;align-items:center}
-.db-switch button::before,.db-switch button span{content:"";display:block;grid-area:1/1}
-.db-switch button::before{height:30px;border:2px solid;border-radius:20px;background:white}
-.db-switch button span{background:var(--navy);width:22px;height:22px;border-radius:50%;margin:0 6px;z-index:1}
-.db-switch button[aria-checked=true]::before{background:var(--navy)}
-.db-switch button[aria-checked=true] span{background:white;justify-self:end}
-.db-switch button:disabled::before{border-style:dashed}
-.db-switch button[data-unknown=true] span{justify-self:center;background:none;border:2px solid}
-.db-switch button[aria-busy=true]{cursor:progress}
+.db-switch button[role=switch]::before,.db-switch button[role=switch] span{content:"";display:block;grid-area:1/1}
+.db-switch button[role=switch]::before{height:30px;border:2px solid;border-radius:20px;background:white}
+.db-switch button[role=switch] span{background:var(--navy);width:22px;height:22px;border-radius:50%;margin:0 6px;z-index:1}
+.db-switch button[role=switch][aria-checked=true]::before{background:var(--navy)}
+.db-switch button[role=switch][aria-checked=true] span{background:white;justify-self:end}
+.db-switch button[role=switch]:disabled::before{border-style:dashed}
+.db-switch button[role=switch][data-unknown=true] span{justify-self:center;background:none;border:2px solid}
+.db-switch button[role=switch][aria-busy=true]{cursor:progress}
 .db-switch small,.db-sensor-head button{font-weight:600}
 body:has(.db-dialog[open]){overflow:hidden}
 .db-dialog{margin:auto;width:min(460px,calc(100% - 24px));max-height:90dvh;overflow:auto;
@@ -330,7 +330,8 @@ body:has(.db-dialog[open]){overflow:hidden}
 @container (max-width:260px){
   .db-sensor-head{justify-content:space-between}
   .db-featured:has(.db-configure) .db-sensor-head{padding-right:0;padding-top:28px}
-  .db-sensor-head .db-configure{width:36px;height:36px}
+  .db-sensor-head .db-configure:not(.db-sched-btn){width:36px;height:36px}
+  .db-sensor-head .db-sched-btn{width:auto;padding:0 10px;height:32px}
 }
 @container (max-width:172px){
   .db-sensor-head:has(.db-configure) h4 svg{display:none}

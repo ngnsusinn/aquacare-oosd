@@ -71,9 +71,10 @@ function hasOverlap(schedules: readonly RelaySchedule[]) {
 
 export default function RelayScheduleDialog({ pondId, relay, bound, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const saveKeyRef = useRef<string | null>(null);
+  const saveKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -93,12 +94,15 @@ export default function RelayScheduleDialog({ pondId, relay, bound, close }: Pro
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoaded(false);
     setError('');
     try {
       const res = await getRelaySchedules(pondId, relay);
       setItems(res.schedules ?? []);
+      setLoaded(true);
     } catch (err) {
       setError(await describe(err, 'read'));
+      setLoaded(false);
     } finally {
       setLoading(false);
     }
@@ -173,19 +177,30 @@ export default function RelayScheduleDialog({ pondId, relay, bound, close }: Pro
   function removeItem(index: number) {
     setItems(prev => prev.filter((_, idx) => idx !== index));
     if (editingIndex === index) resetForm();
+    else if (editingIndex !== null && index < editingIndex) setEditingIndex(editingIndex - 1);
     saveKeyRef.current = null;
     setError('');
     setNotice('');
   }
 
   async function persist(nextSchedules: RelaySchedule[], successMessage: string) {
-    if (busy || !bound) return;
+    if (busy || !bound || !loaded) return;
     if (hasOverlap(nextSchedules)) {
       setError('Các khung giờ hẹn không được chồng nhau.');
       return;
     }
-    const key = saveKeyRef.current ?? commandKey();
-    saveKeyRef.current = key;
+    const signature = JSON.stringify(
+      nextSchedules.map(item => ({
+        startTime: item.startTime,
+        durationSeconds: item.durationSeconds,
+        daysOfWeek: [...item.daysOfWeek].sort((a, b) => a - b),
+      })),
+    );
+    const key =
+      saveKeyRef.current && saveKeyRef.current.signature === signature
+        ? saveKeyRef.current.key
+        : commandKey();
+    saveKeyRef.current = { signature, key };
     setBusy(true);
     setError('');
     setNotice('');
@@ -233,6 +248,12 @@ export default function RelayScheduleDialog({ pondId, relay, bound, close }: Pro
 
       {loading ? (
         <p role="status">Đang tải lịch hiện tại…</p>
+      ) : !loaded ? (
+        <div className="row">
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void load()}>
+            Thử lại
+          </button>
+        </div>
       ) : (
         <>
           <div className="db-sched-list">
@@ -361,7 +382,7 @@ export default function RelayScheduleDialog({ pondId, relay, bound, close }: Pro
         <button
           type="button"
           className="btn btn-primary"
-          disabled={loading || busy || !bound}
+          disabled={loading || !loaded || busy || !bound}
           onClick={() =>
             void persist(
               items,

@@ -136,7 +136,8 @@ public class DeviceCommandRepository {
         jdbc.query(
             "UPDATE iot_device_schema.device_commands "
                 + "SET status = 'PENDING', detail = NULL, completed_at = NULL, expires_at = ? "
-                + "WHERE device_mac = ? AND command_id = ? AND status = 'TIMEOUT' "
+                + "WHERE device_mac = ? AND command_id = ? "
+                + "AND status IN ('TIMEOUT', 'PENDING') "
                 + "RETURNING "
                 + COLUMNS,
             ROW_MAPPER,

@@ -113,18 +113,32 @@ class Node:
                 "mask": 15,
                 "relays": {"PUMP": False, "AERATOR": False},
                 "schedules": {"PUMP": [], "AERATOR": []},
+                "schedule_state": {
+                    "PUMP": {"activeWindow": 0, "overriddenWindow": 0},
+                    "AERATOR": {"activeWindow": 0, "overriddenWindow": 0},
+                },
                 "commands": [],
                 "records": [],
                 "batch": None,
             }
-        # Tương thích ngược file trạng thái cũ chưa có trường schedules
+        # Tương thích ngược file trạng thái cũ chưa có trường schedules / schedule_state
         schedules = self.data.setdefault("schedules", {})
+        schedule_state = self.data.setdefault("schedule_state", {})
         for relay in SCHEDULABLE_RELAYS:
             schedules.setdefault(relay, [])
+            st = schedule_state.setdefault(
+                relay, {"activeWindow": 0, "overriddenWindow": 0}
+            )
+            st.setdefault("activeWindow", 0)
+            st.setdefault("overriddenWindow", 0)
         self.data.setdefault("relays", {"PUMP": False, "AERATOR": False})
 
-        self._active_window = {"PUMP": 0, "AERATOR": 0}
-        self._overridden_window = {"PUMP": 0, "AERATOR": 0}
+        self._active_window = {
+            r: int(schedule_state[r]["activeWindow"]) for r in SCHEDULABLE_RELAYS
+        }
+        self._overridden_window = {
+            r: int(schedule_state[r]["overriddenWindow"]) for r in SCHEDULABLE_RELAYS
+        }
         self._clock_error_logged = False
 
         if seq_start is not None:
@@ -138,6 +152,12 @@ class Node:
         )
 
     def save(self):
+        schedule_state = self.data.setdefault("schedule_state", {})
+        for relay in SCHEDULABLE_RELAYS:
+            schedule_state[relay] = {
+                "activeWindow": self._active_window[relay],
+                "overriddenWindow": self._overridden_window[relay],
+            }
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, allow_nan=False), encoding="utf8")
         # Windows có thể tạm khóa file đích khi tiến trình khác đang đọc.
@@ -256,7 +276,7 @@ class Node:
         if win_key != 0:
             if self._overridden_window[relay] == win_key:
                 return False
-            if prev_key != win_key:
+            if prev_key != win_key or not self.data["relays"].get(relay, False):
                 self._active_window[relay] = win_key
                 self._overridden_window[relay] = 0
                 if not self.data["relays"].get(relay, False):
@@ -268,6 +288,7 @@ class Node:
                         self.relay_bitmap(),
                     )
                     return True
+                return True
             return False
         # Đang nằm ngoài mọi khung lịch
         if prev_key != 0:
