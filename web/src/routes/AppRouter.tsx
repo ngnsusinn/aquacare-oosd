@@ -14,11 +14,13 @@ import PondPage from '../features/pond/PondPage';
 import HomePage from '../features/home/HomePage';
 import StaffPortal from '../features/portals/StaffPortal';
 
-function pondIdFrom(path: string) {
-  const segment = path.split('/')[3];
-  if (!segment) return undefined;
-  try { return decodeURIComponent(segment); }
-  catch { return segment; }
+function pondRouteFrom(path: string): { id?: string; view: 'dashboard' | 'history' } {
+  const segments = path.split('/');
+  const segment = segments[3];
+  const view = segments[4] === 'history' ? 'history' : 'dashboard';
+  if (!segment) return { id: undefined, view: 'dashboard' };
+  try { return { id: decodeURIComponent(segment), view }; }
+  catch { return { id: segment, view }; }
 }
 
 function Workspace() {
@@ -63,7 +65,10 @@ function Workspace() {
         <div className="wrap page"><section className="panel lost">
           <p role="alert">Tài khoản {portal.name} không thể mở trang này.</p>
           <Link className="btn btn-primary" to={home}>Về cổng {portal.name} →</Link></section></div></>
-      : user.role === 'CUSTOMER' ? <Ponds id={pondIdFrom(path)}/>
+      : user.role === 'CUSTOMER' ? (() => {
+        const route = pondRouteFrom(path);
+        return <Ponds id={route.id} view={route.view}/>;
+      })()
       : <StaffPortal portal={portal}/>}
   </AppShell>;
 }

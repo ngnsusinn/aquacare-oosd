@@ -14,7 +14,8 @@ export type Pond = {
   sensors?: import('../../api/generated').SensorChannelConfig[];
 };
 export function permitted(role: Role, path: string) {
-  return path === homes[role] || (role === 'CUSTOMER' && /^\/farmer\/ponds(\/[^/]+)?$/.test(path));
+  return path === homes[role] || (role === 'CUSTOMER'
+    && (/^\/farmer\/ponds(\/[^/]+)?$/.test(path) || /^\/farmer\/ponds\/[^/]+\/history$/.test(path)));
 }
 export function macOf(raw: string) {
   const mac = raw.trim().toUpperCase();

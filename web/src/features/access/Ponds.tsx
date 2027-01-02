@@ -3,6 +3,7 @@ import { onBindingChange, useDeviceStatus } from '../pond/usePondPh';
 import { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Dashboard from '../dashboard/Dashboard';
+import HistoryView from '../history/HistoryView';
 import { useOtherLayouts } from '../dashboard/useLayout';
 import { types, macOf, type Pond } from './model';
 import { bindMac, unbindMac, createPond, describe, editPond, listPonds, status } from './session';
@@ -97,7 +98,7 @@ function PondPicker({rows, current, disabled, select}: {
   </>;
 }
 
-export default function Ponds({ id }: { id?: string }) {
+export default function Ponds({ id, view = 'dashboard' }: { id?: string; view?: 'dashboard' | 'history' }) {
   const navigate = useNavigate();
   const [rows, setRows] = useState<Pond[]>([]);
   const [revision, setRevision] = useState(0);
@@ -174,8 +175,10 @@ export default function Ponds({ id }: { id?: string }) {
     action.current = selected && { id: selected.id, mac: selected.deviceMac };
     setMode(value); setError(''); setNote(''); setUncertain(false); setSyncNote('');
   }
-  function select(next: string) {
-    open(); navigate('/farmer/ponds/' + encodeURIComponent(next));
+  function select(next: string, nextView: 'dashboard' | 'history' = view) {
+    open();
+    const suffix = nextView === 'history' ? '/history' : '';
+    navigate('/farmer/ponds/' + encodeURIComponent(next) + suffix);
   }
   if (loading || failure) return <div className="wrap page ponds">
     <section className="panel wait">
@@ -242,7 +245,7 @@ export default function Ponds({ id }: { id?: string }) {
             next = {...selected, deviceMac: mac || undefined};
           }
           setRows(old => mode === 'create' && !old.some(p => p.id === next.id) ? [...old, next] : old.map(p => p.id === next.id ? next : p));
-          select(next.id); setNote(titles[mode] + ' thành công.');
+          select(next.id, 'dashboard'); setNote(titles[mode] + ' thành công.');
         } catch (e) {
           if (mode === 'unbind' && [409, 412, 404, 405].includes(status(e))) {
             // Never fall back to an unconditional DELETE, even on an older gateway.
@@ -274,7 +277,10 @@ export default function Ponds({ id }: { id?: string }) {
         </button>}
         <div className="row"><button disabled={blocked} className="btn btn-primary">{busy ? 'Đang lưu…' : mode === 'unbind' ? 'Xác nhận gỡ' : 'Lưu'}</button>
           <button className="btn" disabled={busy} type="button" onClick={() => open()}>Hủy</button></div>
-      </form> : selected ? <section className="pond-detail">
+      </form> : selected && view === 'history' ? <section className="pond-detail">
+        <HistoryView key={selected.id} summary={selected}
+          onOpenDashboard={() => navigate('/farmer/ponds/' + encodeURIComponent(selected.id))}/>
+      </section> : selected ? <section className="pond-detail">
         <Dashboard key={selected.id} summary={selected} mac={selected.deviceMac} name={selected.pondName}
           info={<>{types[selected.pondType]} · <Badge row={selected}/></>}
           onEditing={setArranging} onEditPond={() => open('edit')}/>

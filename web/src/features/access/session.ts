@@ -4,9 +4,24 @@ import { REST_API_BASE_URL } from '../../api/gateway';
 import { knownRole, renewalDelay, types, type Pond } from './model';
 
 const key = 'aquacare.session.v1';
+function fetchWithTimeout(url: RequestInfo | URL, init?: RequestInit) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15000);
+  const caller = init?.signal;
+  const onAbort = () => controller.abort(caller?.reason);
+  if (caller) {
+    if (caller.aborted) controller.abort(caller.reason);
+    else caller.addEventListener('abort', onAbort, { once: true });
+  }
+  return fetch(url, { ...init, signal: controller.signal }).finally(() => {
+    window.clearTimeout(timer);
+    caller?.removeEventListener('abort', onAbort);
+  });
+}
+
 const config = new Configuration({
   basePath: REST_API_BASE_URL,
-  fetchApi: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(15000) }),
+  fetchApi: fetchWithTimeout,
 });
 const identity = new IdentityApi(config);
 const ponds = new PondConfigApi(config);
@@ -227,10 +242,10 @@ export function dashboardOwner() {
 
 // Preserve generated headers (especially Idempotency-Key) on the initial call and JWT retry.
 const iot = new IotDeviceApi(config);
-const bearer = (token: string) => async ({ init }: { init: RequestInit }) => {
+const bearer = (token: string, signal?: AbortSignal) => async ({ init }: { init: RequestInit }) => {
   const headers = new Headers(init.headers);
   headers.set('Authorization', 'Bearer ' + token);
-  return { headers };
+  return signal ? { headers, signal } : { headers };
 };
 
 // On a phone using a LAN development URL, randomUUID may require HTTPS.
@@ -255,4 +270,17 @@ export function changeSensor(pondId: string, channel: SensorChannel, patch: Patc
   return authorized(token => ponds.patchPondsSensors({
     pondId, channel, idempotencyKey, patchPondsSensorsRequest: patch,
   }, bearer(token)));
+}
+
+export function fetchTelemetryHistory(
+  pondId: string,
+  channel: SensorChannel,
+  from: Date,
+  to: Date,
+  signal?: AbortSignal,
+) {
+  return authorized(token => iot.getPondsTelemetry(
+    { pondId, channel, from, to },
+    bearer(token, signal),
+  ));
 }
